@@ -461,13 +461,18 @@ For initialized servers, Switch holds the exact installed Minecraft game version
 version comes from the selected server's startup log and can be reviewed while
 the server is stopped. The destination runtime, loader and image are verified
 for that same version. Changing Minecraft version is a separate Version
-operation. The destination stays pinned to the reviewed Minecraft version.
+operation. The destination stays pinned to the reviewed Minecraft version,
+loader, image digest and publisher build where the server software supports a
+build pin. Apply checks the reviewed runtime and the current source evidence.
+If either changes, refresh Switch and review the new plan.
 
 A stopped Java source with an exact committed pin can also qualify for Clone
 before its first Minecraft initialization. Switch verifies the registered
 configuration and storage, checks retained startup history, and inspects the
-entire data tree for known initial files and allowed plugin, mod and configuration
-content. A missing log alone does not establish that a source is uninitialized.
+entire data tree. A newly provisioned empty tree can qualify, as can a tree
+containing only known initial files and allowed plugin, mod and configuration
+content. Initialized or damaged worlds require verified installed-version
+evidence.
 World directories, damaged world data and other ambiguous evidence block this
 path. The review shows the configured pin as the Minecraft version and the
 installed-version evidence stays empty. Convert remains unavailable on this path.
@@ -538,6 +543,11 @@ Switch keeps the attempted software card selected while following an operation
 and showing its result. Opening Switch reconnects to work in progress or an
 operation that requires recovery. Administrators can find Switch progress,
 failure details and recovery results in **System Settings → Logs → Migration**.
+Switch records which part of a review changed, which world-layout check refused
+the move, and whether a publisher lookup or the maintenance lock blocked progress.
+After a verified transient NeoForge installer download failure, Switch can start
+the same runtime one more time if the failed invocation and terminal container
+state are verified. Startup verification remains required after that attempt.
 
 Spigot remains outside the verified Switch paths. Java and native Bedrock world
 and runtime conversion is unsupported. See [server software](server-software.md)
@@ -588,10 +598,15 @@ Agent records the interruption and preserves the evidence for explicit
 recovery.
 
 Exact release classification uses the Setup publisher resolvers and records
-`AVAILABLE`, `UNSUPPORTED`, `UNAVAILABLE`, or `UNVERIFIED`. An incomplete
-publisher lookup or inconclusive metadata produces `UNVERIFIED`. Pufferfish
-exact pins can use verified archived builds from the same Jenkins job. A
-complete retained inventory with no matching artifact reports `UNAVAILABLE`.
+`AVAILABLE`, `UNSUPPORTED`, `UNAVAILABLE`, `NO_ELIGIBLE_STABLE_ARTIFACT`, or
+`UNVERIFIED`. A publisher catalog containing only beta loader releases for the
+exact version reports `NO_ELIGIBLE_STABLE_ARTIFACT` under the existing stable
+loader selection policy. Request failures, invalid evidence and inconclusive
+responses carry distinct `UNVERIFIED` diagnostics. Pufferfish exact pins can
+use verified archived builds from the same Jenkins job. The search checks up to
+64 retained builds in descending order. A complete inventory with no matching
+artifact reports `UNAVAILABLE`. The oldest and newest retained build references
+must corroborate the history before it can prove absence.
 Setup and the matrix choose the numerically newest eligible stable Quilt loader
 from the publisher catalog and verify the exact game and loader artifact.
 Switch still verifies the running game and loader in the current session.
@@ -628,13 +643,18 @@ missing startup evidence, an image mismatch, or an unexpected published port.
 Discovery records confirmed release absence separately from request failures
 and unverified selections. For managed cross-play, the manifest records the
 source and destination checks where applicable and distinguishes exact stack
-incompatibility from inconclusive publisher and artifact checks.
+incompatibility from inconclusive publisher and artifact checks. A confirmed
+Geyser Java-version mismatch on Fabric or NeoForge is enough to rule out that
+cross-play selection before resolving its loader. Java-only Clone eligibility
+is assessed independently.
 
-The runner can retry a transient fixture shutdown or idle-job check once using
-verified retirement under the active maintenance reservation. It continues after
-verified closure. The report keeps the original failure stage and closure
-reason alongside the final cleanup and recovery results. Unresolved closure
-retains the reservation for **Recover Switch Test**.
+The runner records an execution failure before recovery and fixture retirement.
+It can retry a classified transient shutdown or retirement-job check once under
+the active maintenance reservation. The report preserves the original failure
+and diagnostics alongside recovery and cleanup results. An isolated case
+failure leaves unrelated pending cases eligible after verified closure.
+Unverified ownership, journal or storage evidence prevents continuation.
+Unresolved closure retains the reservation for **Recover Switch Test**.
 
 Cases run sequentially with a fresh source and at most one clone. Fixtures use
 private local data and backup directories, loopback-only published ports, and no
@@ -653,8 +673,11 @@ The runner verifies exact current-session software, game, loader and applicable
 managed cross-play components. Cross-play cases probe the Bedrock endpoint in
 addition to checking the port mappings. The matrix records source and
 destination cross-play independently, so a Java-only clone from a cross-play
-source is reported as Java-only. The runner checks chunk readiness, marker
-writes, comparisons and save confirmation in the Overworld, Nether and End.
+source is reported as Java-only. The runner requests a force-loaded chunk in
+each dimension and checks the actual loaded position and expected block.
+Overworld, Nether and End marker writes, save confirmation and persistence
+checks are required. The informational force-load reply can use the dimension
+name supplied by that runtime.
 The report records the marker stage, dimension and sanitized outcome when a
 command fails. Clone cases also compare the reviewed
 destination executable inventory after verification and check the original
@@ -671,17 +694,36 @@ matrix report when it is available. Download the JSON report for the
 authoritative manifest and case results. Its counters distinguish failed
 execution from unsupported and blocked cases. The unfinished count includes
 interrupted, cancelled and not-run cases. **Stop Test** records the request
-immediately. The admitted case completes
-or recovers and retires its fixtures before the runner stops. An Agent restart
-preserves the manifest and marks interrupted work. **Recover Switch Test**
-verifies fixture closure and leaves interrupted or unstarted cases unfinished.
-An already stopped source fixture can proceed to retirement after its
-transaction ownership and committed state are verified.
-It can also restore an older Clone source's original empty firewall encoding
-when the saved Clone record reproduces the fixture receipt exactly and the live
-definitions and storage identities still match. The historical case outcome is
-preserved.
-Unresolved cleanup keeps maintenance reserved and leaves recovery available.
+immediately. The admitted case completes or recovers and retires its fixtures
+before the runner stops. After an Agent restart or appliance reboot, a
+development build checks the committed manifest, the running Agent executable
+and booted deployment identity, and the persistent maintenance reservation.
+It verifies child recovery and fixture retirement before continuing the
+original manifest. Completed rows and recorded failures are preserved. An
+interrupted case with no recorded result can be retried once after verified
+closure. A second interruption of the same case leaves it unfinished. The
+report records interruption counts and recovery results. Each run allows
+three automatic restart recovery attempts.
+
+A recorded Stop Test request survives restart and closes the run after
+verified cleanup. An unavailable or failed required smoke case, a shared
+fixture infrastructure failure, or an unavailable targeted selection halts
+admission. An uncommitted or changed manifest, unverified or changed
+implementation, exhausted restart recovery budget, inconsistent case evidence, or unresolved cleanup
+retains the reservation and records the available recovery diagnostics.
+**Recover Switch Test** remains available for exceptional cleanup, including
+older reports with compatible recovery evidence. It closes the run and
+preserves its recorded results. Reports from older implementations are
+historical evidence only and do not establish acceptance of a newer build.
+
+A stopped fixture can proceed to retirement after its transaction ownership,
+committed definition and storage identities are verified. The recovery path
+can restore an older Clone source's original empty firewall encoding when
+the saved record reproduces the receipt exactly. It can also normalize an
+older private managed cross-play receipt from the exact Management Agent
+group after verifying the stopped instance, receipt, and installed artifact
+hashes. New cross-play receipts and rollback publications are root-owned
+with mode `0600`.
 
 Fixture retirement uses the immutable instances recorded by the parent.
 It verifies stopped state, committed configuration, storage identity and

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,7 +14,7 @@ import (
 
 func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 	for _, scenario := range []string{"managed_fabric", "foreign_instance", "interrupted_metadata", "interrupted_delete", "unsafe_metadata", "substituted_storage", "unresolved_switch", "unresolved_restore", "unexpected_file",
-		"created_before_binding", "candidate_mismatch", "binding_before_backup", "binding_after_backup", "binding_publish_retry", "unproven_backup"} {
+		"created_before_binding", "candidate_mismatch", "binding_before_backup", "binding_without_mod_ownership", "binding_after_backup", "binding_publish_retry", "unproven_backup", "runner_unproven_backup"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := newDeleteFixtureWithPlacement(t, true)
 			b := d.f.backend
@@ -42,6 +44,9 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 			// These runtime/storage command stubs only exercise the cleanup
 			// protocol. The backup and mod workers have separate shell fixtures.
 			o.mu.Lock()
+			if scenario == "runner_unproven_backup" {
+				j.PlanFingerprint = switchMatrixRunnerFingerprint()
+			}
 			j.MatrixFixtures = []string{id}
 			err = o.persist(j)
 			o.operations[j.OperationID] = j
@@ -71,7 +76,7 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 					owned.CandidateSHA256 = strings.Repeat("a", 64)
 				}
 				owned.Backups = switchMatrixBackups{}
-			case "binding_before_backup", "binding_publish_retry", "unproven_backup":
+			case "binding_before_backup", "binding_without_mod_ownership", "binding_publish_retry", "unproven_backup", "runner_unproven_backup":
 				owned.Stage, owned.Backups = "binding", switchMatrixBackups{}
 			case "binding_after_backup":
 				owned.Stage = "binding"
@@ -80,9 +85,30 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			modPath := filepath.Join(dir, "crossplay-mods.json")
-			fresh := scenario == "created_before_binding" || scenario == "binding_before_backup"
+			fresh := scenario == "created_before_binding" || scenario == "binding_before_backup" || scenario == "binding_without_mod_ownership"
 			if !fresh {
 				if err = os.WriteFile(modPath, []byte(`{"schema":1,"platform":"fabric","artifacts":{"fabric-api.jar":"fixture"}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "binding_without_mod_ownership" {
+				mods := filepath.Join(record.Storage.DataPath, "mods")
+				if err := os.Mkdir(mods, 0750); err != nil {
+					t.Fatal(err)
+				}
+				jar, err := os.Create(filepath.Join(mods, "renamed-geyser.jar"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				archive := zip.NewWriter(jar)
+				descriptor, err := archive.Create("fabric.mod.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := descriptor.Write([]byte(`{"id":"geyser-fabric"}`)); err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(archive.Close(), jar.Close()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -90,18 +116,33 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 			if err = os.WriteFile(unrelated, []byte("preserve unrelated archive"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			verifications, backupRetirements, absenceChecks := 0, 0, 0
+			verifications, modAbsenceChecks, backupRetirements, absenceChecks := 0, 0, 0, 0
 			preparations, publications := 0, 0
 			base := b.command
 			b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 				if command == "nsenter" && len(args) >= 4 {
 					switch args[2] {
 					case matrixCrossplayOwnershipHelper:
-						verifications++
-						if len(args) != 8 || args[3] != "retire-verify" || args[4] != "fabric" ||
-							args[5] != record.Storage.DataPath || args[6] != modPath || args[7] != "true" {
+						action := "retire-verify"
+						if fresh {
+							action = "retire-absent"
+						}
+						if !slices.Equal(args, []string{"--mount=/proc/1/ns/mnt", "--", matrixCrossplayOwnershipHelper,
+							action, "fabric", record.Storage.DataPath, modPath, "true"}) ||
+							filepath.Base(filepath.Dir(args[6])) != id || filepath.Base(filepath.Dir(args[5])) != id {
 							t.Fatal("mod verification escaped the owned fixture", args)
 						}
+						if fresh {
+							modAbsenceChecks++
+							helper := "../../../mjust/libexec/managed-crossplay-mod-ownership"
+							out, err := exec.CommandContext(ctx, "bash", append([]string{helper}, args[3:]...)...).CombinedOutput()
+							if (err != nil) != (scenario == "binding_without_mod_ownership") ||
+								err != nil && !strings.Contains(string(out), "Duplicate managed mod identity") {
+								t.Fatalf("unexpected mod absence result: %v %s", err, out)
+							}
+							return nil, err
+						}
+						verifications++
 						if scenario == "unsafe_metadata" {
 							return nil, errInstanceRecovery
 						}
@@ -112,6 +153,9 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 						}
 						return nil, nil
 					case instanceDeleteHelper:
+						if len(args) != 13 || args[4] != id || args[5] != record.Storage.Root || args[6] != record.Storage.DataPath {
+							t.Fatal("data identity check escaped the owned fixture", args)
+						}
 						if args[3] == "matrix-retry" {
 							return nil, nil
 						}
@@ -147,7 +191,7 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 					return nil, nil
 				case "matrix-absent":
 					absenceChecks++
-					if scenario == "unproven_backup" {
+					if scenario == "unproven_backup" || scenario == "runner_unproven_backup" {
 						return nil, errInstanceRecovery
 					}
 					return nil, nil
@@ -213,7 +257,18 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 				}
 			}
 			err = o.retireSwitchMatrixFixture(ctx, j.OperationID, id)
-			if slices.Contains([]string{"unsafe_metadata", "substituted_storage", "unresolved_switch", "unresolved_restore", "unexpected_file", "candidate_mismatch", "unproven_backup"}, scenario) {
+			if scenario == "binding_without_mod_ownership" {
+				current, journalErr := o.get(j.OperationID)
+				if err == nil || modAbsenceChecks != 1 || backupRetirements != 0 || d.removed ||
+					journalErr != nil || current.State != operationNeedsAttention {
+					t.Fatalf("unowned executable mod did not retain maintenance: %v %v %s", err, journalErr, current.State)
+				}
+				if _, err := os.Stat(filepath.Join(record.Storage.DataPath, "mods", "renamed-geyser.jar")); err != nil {
+					t.Fatal("unowned executable mod was changed", err)
+				}
+				return
+			}
+			if slices.Contains([]string{"unsafe_metadata", "substituted_storage", "unresolved_switch", "unresolved_restore", "unexpected_file", "candidate_mismatch", "unproven_backup", "runner_unproven_backup"}, scenario) {
 				if err == nil || backupRetirements != 0 || d.removed {
 					t.Fatal("uncertain retirement was accepted")
 				}
@@ -226,10 +281,22 @@ func TestSwitchMatrixFixtureRetirement(t *testing.T) {
 						t.Fatal("ambiguous interruption released attention", current.State, err)
 					}
 				}
+				if scenario == "runner_unproven_backup" {
+					current, err := o.currentMinecraftMaintenance()
+					if err != nil || current == nil || current.OperationID != j.OperationID || current.State != operationRunning {
+						t.Fatal("retirement changed the runner's active reservation", current, err)
+					}
+					if _, err := o.transition(j.OperationID, operationVerifying, "closure", "Verifying fixture closure."); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := o.transition(j.OperationID, operationSucceeded, "complete", "Fixture retirement complete."); err == nil {
+						t.Fatal("runner could close with unproven backup ownership")
+					}
+				}
 				return
 			}
-			if (scenario == "binding_before_backup" || scenario == "created_before_binding") && (absenceChecks != 2 || backupRetirements != 0) {
-				t.Fatal("retirement should verify absent backups without creating a namespace")
+			if fresh && (modAbsenceChecks != 1 || absenceChecks != 2 || backupRetirements != 0) {
+				t.Fatal("retirement should verify absent mods and backups without creating a namespace")
 			}
 			if scenario == "interrupted_metadata" || scenario == "interrupted_delete" || scenario == "binding_after_backup" {
 				if err == nil || d.removed {

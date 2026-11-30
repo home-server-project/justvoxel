@@ -21,11 +21,15 @@ if [[ ${1:-} == matrix-release ]]; then
     resolve_switch_matrix_java_release "$2" "$3"
     exit
 fi
-if [[ ${1:-} == matrix-crossplay ]]; then
+if [[ ${1:-} == matrix-crossplay || ${1:-} == matrix-crossplay-preflight ]]; then
     [[ $# == 4 ]] || exit 1
     software="$2" game="$3" loader="$4"
     image="$(setup_java_image "${game}")"
-    validate_java_server_selection "${software}" pinned "${game}" "${loader}" "${image}" || exit 1
+    if [[ $1 == matrix-crossplay-preflight ]]; then
+        [[ ( ${software} == fabric || ${software} == neoforge ) && -z ${loader} ]] || exit 1
+    else
+        validate_java_server_selection "${software}" pinned "${game}" "${loader}" "${image}" || exit 1
+    fi
     geyser_status=0
     geyser="$(resolve_geyser_supported_java_version)" || geyser_status=$?
     case "${geyser_status}" in
@@ -176,44 +180,67 @@ if [[ ${switch_preview} != no ]]; then
     else
         [[ $2 == "${installed}" ]] || exit 1
     fi
-    resolved="$(resolve_setup_java_runtime "${target_type}" pinned "$2")" || exit 1
+    switch_unverified() {
+        jq -n --arg reason "$1" '{switch_verification:$reason}'
+        exit 0
+    }
+    if resolved="$(classify_exact_release=1 retry_exact_release_transport=1 switch_exact_preview=1 \
+        resolve_setup_java_runtime "${target_type}" pinned "$2")"; then
+        :
+    else
+        case "$?" in
+            3) switch_unverified target_publisher_unsupported ;;
+            4) switch_unverified target_publisher_timeout ;;
+            5) switch_unverified target_publisher_request_failed ;;
+            6) switch_unverified target_publisher_invalid ;;
+            8) switch_unverified target_artifact_unavailable ;;
+            9) switch_unverified target_stable_artifact_unavailable ;;
+            10) switch_unverified target_publisher_transient ;;
+            *) switch_unverified target_publisher_unverified ;;
+        esac
+    fi
     candidate="$(jq -er .game <<< "${resolved}")"
     [[ ${candidate} == "$2" ]] || exit 1
     loader="$(jq -r '.loader // empty' <<< "${resolved}")"
     image="$(jq -er .image <<< "${resolved}")"
-    digest="$(jv_remote_platform_digest "${JV_MINECRAFT_IMAGE_REPO}:${image}")" || exit 1
+    channel="$(jq -r '.channel // empty' <<< "${resolved}")"
+    digest="$(jv_remote_platform_digest "${JV_MINECRAFT_IMAGE_REPO}:${image}")" || switch_unverified target_image_unverified
     geyser=''
-    supported_version=''
-    reason=''
-    crossplay_compatible=true
     managed_artifacts='{}'
     if [[ ${BEDROCK_ENABLED} == yes ]]; then
-        geyser="$(resolve_geyser_supported_java_version || true)"
-        if [[ ${switch_crossplay} == preserve ]]; then
-            MINECRAFT_VERSION="${candidate}" MINECRAFT_LOADER_VERSION="${loader}"
-            managed_artifacts="$(jv_crossplay_switch_review "${geyser}")" || exit 1
-        elif ! jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "${geyser}"; then
-            crossplay_compatible=false
-            reason="Managed cross-play compatibility could not be confirmed for Minecraft ${candidate}."
-            recommended=''
-            latest=''
-            if [[ -n ${geyser} && ${target_type} != leaf ]]; then
-                recommended="$(resolve_recommended_server_version || true)"
-                if [[ ${target_type} == paper || ${target_type} == purpur ]]; then
-                    latest="$(resolve_latest_server_version || true)"
-                fi
-            fi
-            supported_version="$(find_crossplay_supported_version "${candidate}" "${geyser}" "${recommended}" "${latest}" || true)"
+        if server_supports_viaversion "${target_type}"; then
+            geyser="$(classify_exact_release=1 retry_exact_release_transport=1 resolve_geyser_supported_java_version)" || {
+                case "$?" in 4|10) switch_unverified target_crossplay_publisher_transient ;; esac
+                switch_unverified target_crossplay_unverified
+            }
+        else
+            # The mod preparation helper checks the official Geyser game
+            # release itself and verifies the exact downloaded artifacts.
+            geyser="${candidate}"
         fi
+        crossplay_review=replace
+        if server_supports_viaversion "${configured_type}" && server_supports_viaversion "${target_type}"; then
+            crossplay_review=retain
+        fi
+        managed_artifacts="$(MINECRAFT_VERSION="${candidate}" MINECRAFT_LOADER_VERSION="${loader}" \
+            classify_exact_release=1 retry_exact_release_transport=1 \
+            jv_crossplay_switch_review "${geyser}" "${crossplay_review}")" || {
+                case "$?" in 4|10) switch_unverified target_crossplay_publisher_transient ;; esac
+                switch_unverified target_crossplay_unverified
+            }
     fi
-    fingerprint="sha256:$(printf '%s' "${target_type}:${resolved}:${digest}:${BEDROCK_ENABLED}:${crossplay_compatible}${source_evidence}" | sha256sum | cut -d ' ' -f1)"
+    fingerprint="sha256:$(jq -Sc --arg target "${target_type}" --arg digest "${digest}" --arg enabled "${BEDROCK_ENABLED}" \
+        --arg geyser "${geyser}" --arg source "${source_evidence}" --argjson artifacts "${managed_artifacts}" \
+        '[ $target, ., $digest, $enabled, $geyser, $source, $artifacts ]' <<< "${resolved}" | sha256sum | cut -d ' ' -f1)"
     jq -n --argjson resolved "${resolved}" --arg type "${target_type}" --arg game "${candidate}" --arg image "${image}" \
         --arg loader "${loader}" --arg digest "${digest}" --arg fingerprint "${fingerprint}" --arg installed "${installed}" --argjson artifacts "${managed_artifacts}" \
-        --arg geyser "${geyser}" --arg supported_version "${supported_version}" --arg reason "${reason}" \
-        --argjson enabled "$([[ ${BEDROCK_ENABLED} == yes ]] && printf true || printf false)" --argjson compatible "${crossplay_compatible}" \
+        --arg geyser "${geyser}" --arg channel "${channel}" \
+        --argjson enabled "$([[ ${BEDROCK_ENABLED} == yes ]] && printf true || printf false)" \
         '{server_type:$type,installed:$installed,selected_candidate:$game,image_tag:$image,loader_version:$loader,server_supported:true,stack_state:"updates_available",update_available:true,plan_fingerprint:$fingerprint,managed_image_digest:$digest,managed_artifacts:$artifacts,
-          crossplay_enabled:$enabled,crossplay_compatible:$compatible,geyser_supported_version:$geyser,crossplay_supported_version:$supported_version,reason:$reason}
-          + ($resolved | with_entries(select(.key == "pufferfish_build")))'
+          crossplay_enabled:$enabled,crossplay_compatible:true,geyser_supported_version:$geyser,candidate_channel:$channel}
+          + ($resolved | with_entries(select(.key == "pufferfish_build")))
+          + (if $type == "leaf" then {switch_leaf_build:$resolved.build,switch_leaf_digest:$resolved.digest} else {} end)
+          + (if $resolved.publisher_build then {switch_publisher_build:$resolved.publisher_build} else {} end)'
     exit 0
 fi
 if (( $# == 3 )) && [[ ${target_type} == bedrock ]]; then

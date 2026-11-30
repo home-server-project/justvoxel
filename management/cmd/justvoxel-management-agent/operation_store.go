@@ -1619,7 +1619,15 @@ func (s *operationStore) transition(id string, next operationState, stage, statu
 	}
 	matrixPhase := journal.OperationType == operationTypeSwitchMatrix && journal.State == operationRunning &&
 		next == operationRunning && (stage == "fixtures" || stage == "switch" || stage == "retirement")
-	if !matrixPhase && !setupCommitForward && !dataMigrationRecovery && !setupRecovery && !queuedPluginCancellation && !operationTransitionAllowed(journal.State, next) {
+	matrixResume := switchMatrixDevelopment && journal.OperationType == operationTypeSwitchMatrix &&
+		journal.State == operationNeedsAttention && journal.Stage == "interrupted" && next == operationRunning &&
+		stage == "fixtures" && s.currentMinecraftResetID == id && s.switchMatrixExclusion != nil
+	if matrixResume {
+		if err := s.verifySwitchMatrixClosure(journal); err != nil {
+			return operationJournal{}, err
+		}
+	}
+	if !matrixPhase && !matrixResume && !setupCommitForward && !dataMigrationRecovery && !setupRecovery && !queuedPluginCancellation && !operationTransitionAllowed(journal.State, next) {
 		return operationJournal{}, fmt.Errorf("invalid operation transition %s -> %s", journal.State, next)
 	}
 	recoveryFailed := journal.OperationType == operationTypeSetup && journal.State == operationRollingBack && (journal.Stage == "storage_recovery" || journal.Stage == "runtime_recovery") && next == operationNeedsAttention && (stage == "storage_rollback" || stage == "runtime_rollback")

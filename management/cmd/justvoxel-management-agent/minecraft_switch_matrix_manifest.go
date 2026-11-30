@@ -99,7 +99,11 @@ type switchMatrixReleaseKey struct{ Software, Version string }
 func verifySwitchMatrixCrossplaySelection(ctx context.Context, software, version string, r *switchMatrixRuntime) string {
 	probe, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	raw, err := instanceRuntimeCommand(probe, switchMatrixVersionHelper, "matrix-crossplay", software, version, r.Loader)
+	action, loader := "matrix-crossplay-preflight", ""
+	if r != nil {
+		action, loader = "matrix-crossplay", r.Loader
+	}
+	raw, err := instanceRuntimeCommand(probe, switchMatrixVersionHelper, action, software, version, loader)
 	if probe.Err() != nil {
 		return "crossplay_probe_timeout"
 	}
@@ -137,18 +141,14 @@ func decodeSwitchMatrixCrossplayCheck(raw []byte) string {
 }
 
 func switchMatrixCrossplayPairReason(source, target string) string {
-	unsupported := false
 	for _, check := range []string{source, target} {
 		switch check {
-		case "":
 		case "geyser_java_target_mismatch", "viaversion_exact_release_unsupported":
-			unsupported = true
-		default:
-			return "managed_crossplay_stack_unverified"
+			return "managed_crossplay_stack_unsupported"
 		}
 	}
-	if unsupported {
-		return "managed_crossplay_stack_unsupported"
+	if source != "" || target != "" {
+		return "managed_crossplay_stack_unverified"
 	}
 	return ""
 }
@@ -170,6 +170,21 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 	slices.Sort(software)
 	cached := map[switchMatrixReleaseKey]switchMatrixRelease{}
 	stacks := map[switchMatrixReleaseKey]string{}
+	preflight := map[switchMatrixReleaseKey]string{}
+	precheck := func(name, version string) bool {
+		if managed == nil || (name != "fabric" && name != "neoforge") {
+			return false
+		}
+		key := switchMatrixReleaseKey{name, version}
+		if _, known := preflight[key]; !known && ctx.Err() == nil {
+			preflight[key] = managed(ctx, name, version, nil)
+		}
+		if preflight[key] == "geyser_java_target_mismatch" {
+			stacks[key] = preflight[key]
+			return true
+		}
+		return false
+	}
 	get := func(name, version string) switchMatrixRelease {
 		key := switchMatrixReleaseKey{name, version}
 		if result, ok := cached[key]; ok {
@@ -188,7 +203,7 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 			return diagnostic
 		}
 		diagnostic := "crossplay_discovery_deadline"
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && managed != nil {
 			diagnostic = managed(ctx, name, version, r)
 		}
 		stacks[key] = diagnostic
@@ -231,8 +246,10 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 				if !requested(pair, false) {
 					continue
 				}
-				pair.Version, pair.SourceRelease, pair.TargetRelease, pair.ReleaseReason =
-					selectSwitchMatrixPair(versions[family], source, target, get, nil)
+				if requested(pair, true) {
+					pair.Version, pair.SourceRelease, pair.TargetRelease, pair.ReleaseReason =
+						selectSwitchMatrixPair(versions[family], source, target, get, nil)
+				}
 				for _, crossplay := range []bool{false, true} {
 					if crossplay && !javaServerCrossplay(source) {
 						continue
@@ -254,7 +271,7 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 							// Loader destinations exercise installing a new cross-play stack.
 							c.TargetCrossplay = false
 						}
-						if crossplay && pair.ReleaseReason == "" && !convertPolicyBlocked {
+						if crossplay && !convertPolicyBlocked {
 							c.Version, c.SourceRelease, c.TargetRelease, c.ReleaseReason =
 								selectSwitchMatrixPair(versions[family], source, target, get, func(version string, a, b *switchMatrixRuntime) string {
 									from := stackCheck(source, version, a)
@@ -263,6 +280,10 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 										to = stackCheck(target, version, b)
 									}
 									return switchMatrixCrossplayPairReason(from, to)
+								}, func(version string) bool {
+									from := precheck(source, version)
+									to := c.TargetCrossplay && precheck(target, version)
+									return from || to
 								})
 							if c.ReleaseReason == "managed_crossplay_stack_unverified" || c.ReleaseReason == "managed_crossplay_stack_unsupported" {
 								c.SourceCrossplayCheck = stacks[switchMatrixReleaseKey{source, c.Version}]
@@ -282,7 +303,7 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 							c.Disposition, c.Reason = matrixBlocked, "switch_crossplay_target_loader_policy"
 						case c.Reason == "exact_release_unsupported" || c.Reason == "managed_crossplay_stack_unsupported":
 							c.Disposition = matrixUnsupported
-						case c.Reason == "exact_release_unavailable":
+						case c.Reason == "exact_release_unavailable" || c.Reason == "no_eligible_stable_artifact":
 							c.Disposition = matrixBlocked
 						case c.Reason != "":
 							c.Disposition = matrixFailed
@@ -302,7 +323,7 @@ func buildSwitchMatrixCases(ctx context.Context, versions map[string][]string, l
 }
 
 func selectSwitchMatrixPair(versions []string, source, target string, get func(string, string) switchMatrixRelease,
-	compatible func(string, *switchMatrixRuntime, *switchMatrixRuntime) string) (string, switchMatrixRelease, switchMatrixRelease, string) {
+	compatible func(string, *switchMatrixRuntime, *switchMatrixRuntime) string, preflight ...func(string) bool) (string, switchMatrixRelease, switchMatrixRelease, string) {
 	unverified := switchMatrixRelease{Outcome: switchMatrixReleaseUnverified}
 	if len(versions) == 0 {
 		return "", unverified, unverified, "publisher_catalog_unverified"
@@ -312,6 +333,13 @@ func selectSwitchMatrixPair(versions []string, source, target string, get func(s
 	var reason string
 	priority := -1
 	for _, version := range versions {
+		if len(preflight) == 1 && preflight[0](version) {
+			if priority < 1 {
+				selected, from, to = version, switchMatrixRelease{}, switchMatrixRelease{}
+				reason, priority = "managed_crossplay_stack_unsupported", 1
+			}
+			continue
+		}
 		a, b := get(source, version), get(target, version)
 		nextReason, nextPriority := "", 0
 		switch {
@@ -319,6 +347,8 @@ func selectSwitchMatrixPair(versions []string, source, target string, get func(s
 			nextReason = "exact_release_unsupported"
 		case a.Outcome == switchMatrixReleaseUnavailable || b.Outcome == switchMatrixReleaseUnavailable:
 			nextReason, nextPriority = "exact_release_unavailable", 2
+		case a.Outcome == switchMatrixReleaseNoStable || b.Outcome == switchMatrixReleaseNoStable:
+			nextReason, nextPriority = "no_eligible_stable_artifact", 2
 		case a.Outcome != switchMatrixReleaseAvailable || b.Outcome != switchMatrixReleaseAvailable || a.Runtime == nil || b.Runtime == nil:
 			nextReason, nextPriority = "exact_release_unverified", 3
 		default:

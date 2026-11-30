@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -346,27 +347,43 @@ const matrixCrossplayOwnershipHelper = "/usr/libexec/justvoxel/mjust/managed-cro
 
 // Verify the exact canonical mod evidence in the host mount namespace. Empty
 // evidence is meaningful only where the existing managed stack permits it.
-func (f switchMatrixFixture) crossplayOwnership(ctx context.Context, record instanceRuntimeRecord) (string, error) {
-	b := instanceRuntimes
-	path := filepath.Join(b.root, f.ID, "crossplay-mods.json")
-	raw, err := b.readPrivate(path)
+func (b *instanceRuntimeBackend) retiringCrossplayOwnership(ctx context.Context, record instanceRuntimeRecord, expected string) (string, error) {
+	path := filepath.Join(b.root, record.Runtime.ID, "crossplay-mods.json")
+	_, err := os.Lstat(path)
 	isModPlatform := record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge"
-	if errors.Is(err, os.ErrNotExist) && (!isModPlatform || !record.Runtime.BedrockEnabled) {
+	if errors.Is(err, os.ErrNotExist) {
+		if !isModPlatform || !record.Runtime.BedrockEnabled {
+			return "", nil
+		}
+		if _, err = b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", matrixCrossplayOwnershipHelper,
+			"retire-absent", record.Runtime.Software, record.Storage.DataPath, path, "true"); err != nil {
+			return "", errInstanceRecovery
+		}
 		return "", nil
 	}
 	if err != nil || !isModPlatform {
 		return "", errInstanceRecovery
 	}
-	_, err = b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", matrixCrossplayOwnershipHelper,
-		"retire-verify", record.Runtime.Software, record.Storage.DataPath, path, strconv.FormatBool(record.Runtime.BedrockEnabled))
+	before, readErr := b.readPrivate(path)
+	mode := "retire-verify"
+	if readErr != nil {
+		mode = "retire-recover"
+	}
+	args := []string{"--mount=/proc/1/ns/mnt", "--", matrixCrossplayOwnershipHelper,
+		mode, record.Runtime.Software, record.Storage.DataPath, path, strconv.FormatBool(record.Runtime.BedrockEnabled)}
+	if mode == "retire-recover" {
+		args = append(args, expected)
+	}
+	raw, err := b.command(ctx, "nsenter", args...)
 	if err != nil {
 		return "", errInstanceRecovery
 	}
 	after, err := b.readPrivate(path)
-	if err != nil || instanceHash(raw) != instanceHash(after) {
+	if err != nil || mode == "retire-verify" && !bytes.Equal(before, after) ||
+		mode == "retire-recover" && string(bytes.TrimSpace(raw)) != instanceHash(after) {
 		return "", errInstanceRecovery
 	}
-	return instanceHash(raw), nil
+	return instanceHash(after), nil
 }
 
 // The verified Switch recovery path may retire a failed clone before the
@@ -388,9 +405,7 @@ func (s *operationStore) retireFailedMatrixCloneMods(ctx context.Context, child 
 	} else if err != nil {
 		return err
 	}
-	f := switchMatrixFixture{Parent: p.OperationID, ID: e.CloneID}
-	mods, err := f.crossplayOwnership(ctx, record)
-	if err != nil || mods == "" {
+	if !validSwitchClonePlacement(e) || !switchCloneRecordMatches(record, *e.CloneRecord) || b.verifyLive(record) != nil {
 		return errInstanceRecovery
 	}
 	config, err := switchMatrixConfigHash(e.CloneID)
@@ -400,6 +415,10 @@ func (s *operationStore) retireFailedMatrixCloneMods(ctx context.Context, child 
 	data, err := inspectSwitchMatrixData(ctx, record)
 	if err != nil {
 		return err
+	}
+	mods, err := b.retiringCrossplayOwnership(ctx, record, "")
+	if err != nil || mods == "" {
+		return errInstanceRecovery
 	}
 	intent := struct {
 		Child, Clone, Config, Mods string
@@ -446,13 +465,12 @@ func (s *operationStore) retireSwitchMatrixFixture(ctx context.Context, parent, 
 	status := "Fixture retirement verified"
 	if err != nil {
 		status = "Fixture retirement incomplete; evidence preserved"
-		_, retryable := err.(*switchMatrixRetryableClosure)
-		if p.State == operationRunning && (!retryable || p.PlanFingerprint != switchMatrixRunnerFingerprint()) {
+	}
+	if p.PlanFingerprint != switchMatrixRunnerFingerprint() {
+		if err != nil && p.State == operationRunning {
 			_, transitionErr := s.transition(parent, operationNeedsAttention, "fixture_retirement", status)
 			err = errors.Join(err, transitionErr)
 		}
-	}
-	if p.PlanFingerprint != switchMatrixRunnerFingerprint() {
 		_ = s.appendOperationDiagnostic(parent, operationTypeSwitchMatrix, "fixture_retirement", status, map[string]string{"instance_id": id})
 	}
 	return err
@@ -508,6 +526,9 @@ func retireSwitchMatrixFixtureLocked(ctx context.Context, parent, id string) err
 		}
 		return err
 	}
+	if err = b.recoverRetiringCrossplayStaging(ctx, record); err != nil {
+		return err
+	}
 	// Refuse unknown private state before changing anything. Ordinary deletion
 	// keeps its original allowlist and never consumes cross-play ownership.
 	dir, _, _ := b.paths(id)
@@ -533,16 +554,6 @@ func retireSwitchMatrixFixtureLocked(ctx context.Context, parent, id string) err
 	}
 	modPath := filepath.Join(dir, "crossplay-mods.json")
 	if f.Stage == "owned" || f.Stage == "binding" {
-		f.ModSHA256, err = f.crossplayOwnership(ctx, record)
-		if err != nil {
-			// A loader fixture can fail before installing managed mods. Missing
-			// ownership is safe only with a positively verified empty data tree.
-			_, statErr := os.Lstat(modPath)
-			if (f.Stage != "binding" && !record.Runtime.MatrixFixture) ||
-				!errors.Is(statErr, os.ErrNotExist) || b.storage(ctx, "version-empty", record) != nil {
-				return err
-			}
-		}
 		if f.Stage == "owned" {
 			f.Backups, err = f.backupStorage(ctx, "matrix-inventory")
 		} else {
@@ -550,6 +561,16 @@ func retireSwitchMatrixFixtureLocked(ctx context.Context, parent, id string) err
 		}
 		if err != nil {
 			return err
+		}
+		f.ModSHA256, err = b.retiringCrossplayOwnership(ctx, record, "")
+		if err != nil {
+			// Preserve retirement for a loader fixture that never installed
+			// managed mods when storage independently proves the tree is empty.
+			_, statErr := os.Lstat(modPath)
+			if (f.Stage != "binding" && !record.Runtime.MatrixFixture) ||
+				!errors.Is(statErr, os.ErrNotExist) || b.storage(ctx, "version-empty", record) != nil {
+				return err
+			}
 		}
 		f.Stage = "intent"
 		if err = f.save(true); err != nil {
@@ -561,7 +582,7 @@ func retireSwitchMatrixFixtureLocked(ctx context.Context, parent, id string) err
 	_, err = os.Lstat(modPath)
 	hasModOwnership := err == nil
 	if hasModOwnership {
-		modHash, verifyErr := f.crossplayOwnership(ctx, record)
+		modHash, verifyErr := b.retiringCrossplayOwnership(ctx, record, f.ModSHA256)
 		if verifyErr != nil || modHash == "" || modHash != f.ModSHA256 {
 			return errInstanceRecovery
 		}

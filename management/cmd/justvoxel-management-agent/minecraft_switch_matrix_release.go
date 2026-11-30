@@ -11,6 +11,7 @@ const (
 	switchMatrixReleaseAvailable   switchMatrixReleaseOutcome = "AVAILABLE"
 	switchMatrixReleaseUnsupported switchMatrixReleaseOutcome = "UNSUPPORTED"
 	switchMatrixReleaseUnavailable switchMatrixReleaseOutcome = "UNAVAILABLE"
+	switchMatrixReleaseNoStable    switchMatrixReleaseOutcome = "NO_ELIGIBLE_STABLE_ARTIFACT"
 	switchMatrixReleaseUnverified  switchMatrixReleaseOutcome = "UNVERIFIED"
 )
 
@@ -77,7 +78,7 @@ func decodeSwitchMatrixRelease(software, version string, raw []byte) switchMatri
 			}
 		}
 		return unverified
-	case switchMatrixReleaseUnsupported, switchMatrixReleaseUnavailable:
+	case switchMatrixReleaseUnsupported, switchMatrixReleaseUnavailable, switchMatrixReleaseNoStable:
 		if result.Runtime == nil && reply.Verification == "" {
 			return result
 		}

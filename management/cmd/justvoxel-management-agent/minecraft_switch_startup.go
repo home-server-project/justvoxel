@@ -176,26 +176,27 @@ func (b *instanceRuntimeBackend) sendSwitchStartupAnswer(ctx context.Context, re
 	return nil
 }
 
-func switchStartupAuthorized(j operationJournal, e minecraftSwitchEvidence, p minecraftSwitchPlan) bool {
+func switchStartupAuthorized(j operationJournal, e minecraftSwitchEvidence, p minecraftSwitchPlan, request minecraftSwitchRequest) bool {
 	return j.OperationID == e.OperationID && j.InstanceID == e.Source && j.OperationType == operationTypeMinecraftSwitch &&
 		j.State == operationRunning && j.Stage == "converting" && p.InstanceID == e.Source && p.Target == e.Target && p.Version == e.Version &&
 		operationFingerprintPattern.MatchString(p.Fingerprint) &&
-		j.PlanFingerprint == switchActionFingerprint(minecraftSwitchRequest{Fingerprint: p.Fingerprint, Action: e.Action, Target: e.Target})
+		request.Confirm && request.Fingerprint == p.Fingerprint && request.Action == e.Action && request.Target == e.Target &&
+		j.PlanFingerprint == switchActionFingerprint(request)
 }
 
 // Only the live reviewed worker calls this after verifying its Restore or cold
 // backup. A recovery worker has no path to the confirmation branch.
-func (s *server) confirmSwitchStartupMigration(ctx context.Context, e minecraftSwitchEvidence, p minecraftSwitchPlan, record instanceRuntimeRecord, archive string, launched time.Time) (switchStartupSession, error) {
+func (s *server) confirmSwitchStartupMigration(ctx context.Context, e minecraftSwitchEvidence, p minecraftSwitchPlan, record instanceRuntimeRecord, archive string, launched time.Time, request minecraftSwitchRequest) (switchStartupSession, error) {
 	if !switchLeafStartupMigration(p.Target, p.Version) {
 		return switchStartupSession{}, nil
 	}
 	b := instanceRuntimes
-	failure := errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationSession})
+	failure := errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationAuthorization})
 	if s.operations == nil || launched.IsZero() || !validInstanceRestoreArchive(archive) {
 		return switchStartupSession{}, failure
 	}
 	j, err := s.operations.get(e.OperationID)
-	if err != nil || !switchStartupAuthorized(j, e, p) {
+	if err != nil || !switchStartupAuthorized(j, e, p, request) {
 		return switchStartupSession{}, failure
 	}
 	saved, err := readSwitchEvidence(j)
@@ -271,7 +272,7 @@ func (b *instanceRuntimeBackend) waitForSwitchStartupMigration(ctx context.Conte
 			break
 		}
 	}
-	return switchStartupSession{}, failure
+	return switchStartupSession{}, errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationStartup})
 }
 
 func (b *instanceRuntimeBackend) verifySwitchStartupSession(ctx context.Context, record instanceRuntimeRecord, expected switchStartupSession) error {

@@ -28,9 +28,11 @@ jv_crossplay_mod_compatible() {
 jv_crossplay_metadata() {
     local project="$1" metadata
     case "${project}" in geyser|floodgate) ;; *) return 1 ;; esac
-    metadata="$(curl --connect-timeout 5 --max-time 15 -fsSL --proto '=https' --proto-redir '=https' \
+    local transport=curl
+    [[ ${retry_exact_release_transport:-0} != 1 ]] || transport=java_exact_publisher_response
+    metadata="$("${transport}" --connect-timeout 5 --max-time 15 -fsSL --proto '=https' --proto-redir '=https' \
         -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-        "https://download.geysermc.org/v2/projects/${project}/versions/latest/builds/latest")" || return 1
+        "https://download.geysermc.org/v2/projects/${project}/versions/latest/builds/latest")" || return "$?"
     jv_crossplay_parse_metadata "${project}" "${metadata}"
 }
 
@@ -118,20 +120,26 @@ jv_crossplay_switch_digests() {
 }
 
 jv_crossplay_switch_review() (
-    local geyser="$1" staging project
+    local geyser="$1" mode="${2:-replace}" staging project
     [[ -n ${geyser} ]] || return 1
     if [[ $(jv_crossplay_directory) == plugins ]]; then
-        jv_managed_crossplay_compatible "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" "${geyser}" || return 1
+        if [[ ${mode} == retain ]]; then
+            jv_managed_crossplay_compatible "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" "${geyser}" || return 1
+        else
+            [[ $(printf '%s\n' "${MINECRAFT_VERSION}" "${geyser}" | sort -V | tail -n1) == "${geyser}" ]] || return 1
+        fi
         {
             for project in geyser floodgate; do
-                jv_crossplay_metadata "${project}" || return 1
+                jv_crossplay_metadata "${project}" || return "$?"
             done
-            jv_crossplay_viaversion_supports "${MINECRAFT_VERSION}" "${geyser}" artifact || return 1
+            if [[ ${mode} == replace ]]; then
+                jv_crossplay_viaversion_supports "${MINECRAFT_VERSION}" "${geyser}" artifact || return "$?"
+            fi
         } | jv_crossplay_switch_digests
     else
         staging="$(mktemp -d)" || return 1
         trap 'rm -rf -- "${staging}"' EXIT
-        jv_crossplay_prepare "${staging}" || return 1
+        jv_crossplay_prepare "${staging}" || return "$?"
         jv_crossplay_switch_digests "${staging}"/*.json
     fi
 )
@@ -152,7 +160,14 @@ jv_crossplay_preserve() {
             : > "${staging}/previous/${project}.absent" || return 1
         fi
     done
-    : > "${staging}/replacement-started"
+    if [[ ${JV_CROSSPLAY_DURABLE_STAGING:-no} == yes ]]; then
+        chown 0:0 -- "${staging}/previous" "${staging}/previous/"* || return 1
+        chmod 0600 -- "${staging}/previous/"* || return 1
+        install -o 0 -g 0 -m0600 -- /dev/null "${staging}/replacement-started" || return 1
+        sync -f "${staging}"
+    else
+        : > "${staging}/replacement-started"
+    fi
 }
 
 jv_crossplay_rollback() {

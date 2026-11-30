@@ -3,20 +3,35 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 type switchDefinitionVerificationKey struct{}
+type switchSourceSoftwareProofKey struct{}
+type switchSourceSoftwareProof struct {
+	config    minecraftInstanceRuntimeConfig
+	installed string
+}
+type switchTargetSoftwareProofKey struct{}
 
 func (b *instanceRuntimeBackend) switchTargetConfig(ctx context.Context, source minecraftInstanceRuntimeConfig, p minecraftSwitchPlan, forClone bool) (minecraftInstanceRuntimeConfig, error) {
 	c := source
 	c.Software, c.Version, c.VersionPolicy = p.Target, p.Version, "pinned"
 	c.LoaderVersion, c.PufferfishBuild = p.Runtime.LoaderVersion, p.Runtime.PufferfishBuild
-	c.MatrixLeafBuild = p.MatrixLeafBuild
+	c.SwitchPublisherBuild = p.Runtime.SwitchPublisherBuild
+	c.MatrixLeafBuild, c.SwitchLeafBuild = "", ""
+	if c.MatrixFixture {
+		c.MatrixLeafBuild = p.MatrixLeafBuild
+	} else {
+		c.SwitchLeafBuild = p.MatrixLeafBuild
+	}
 	c.ImageTag, c.ImageDigest = p.Runtime.ImageTag, p.RuntimeDigest
 	c.PreserveContent = true
 	c.BedrockEnabled = p.Runtime.CrossplayEnabled
@@ -37,11 +52,19 @@ func (b *instanceRuntimeBackend) switchTargetConfig(ctx context.Context, source 
 		!operationFingerprintPattern.MatchString(c.ImageDigest) || !validPufferfishBuild(c.Software, c.PufferfishBuild) {
 		return c, errInstanceRecovery
 	}
-	channel, err := b.command(ctx, instanceRuntimeHelper, "channel", c.Software, c.Version, c.VersionPolicy)
-	if err != nil {
-		return c, err
+	c.PaperChannel = "default"
+	if c.Software == "paper" && p.Runtime.CandidateChannel != "STABLE" {
+		if p.Runtime.CandidateChannel == "" {
+			// A plan without channel evidence must use the ordinary verifier.
+			channel, err := b.command(ctx, instanceRuntimeHelper, "channel", c.Software, c.Version, c.VersionPolicy)
+			if err != nil {
+				return c, switchSoftwareDiagnostic("target", err)
+			}
+			c.PaperChannel = strings.TrimSpace(string(channel))
+		} else {
+			c.PaperChannel = "experimental"
+		}
 	}
-	c.PaperChannel = strings.TrimSpace(string(channel))
 	return c, nil
 }
 
@@ -95,7 +118,12 @@ func (b *instanceRuntimeBackend) prepareSwitchTarget(ctx context.Context, source
 	if err = b.storage(ctx, storageCheck, next); err != nil {
 		return next, snapshot, err
 	}
-	return next, snapshot, b.validateSoftware(ctx, next.Runtime)
+	if _, ok := ctx.Value(switchSourceSoftwareProofKey{}).(switchSourceSoftwareProof); !ok {
+		if err = b.validateSoftware(ctx, next.Runtime); err != nil {
+			return next, snapshot, switchSoftwareDiagnostic("target", err)
+		}
+	}
+	return next, snapshot, nil
 }
 
 // itzg can reuse a Pufferfish jar by filename even when the selected CI build
@@ -125,4 +153,98 @@ func verifySwitchPufferfishCache(data string) error {
 		}
 	}
 	return nil
+}
+
+func switchTargetSoftwareContext(ctx context.Context, candidate minecraftInstanceRuntimeConfig) context.Context {
+	if _, ok := ctx.Value(switchSourceSoftwareProofKey{}).(switchSourceSoftwareProof); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, switchTargetSoftwareProofKey{}, candidate)
+}
+
+func switchSourceSoftwareMatches(ctx context.Context, candidate minecraftInstanceRuntimeConfig, installed string) bool {
+	proof, ok := ctx.Value(switchSourceSoftwareProofKey{}).(switchSourceSoftwareProof)
+	if !ok || proof.installed != installed {
+		return false
+	}
+	source := proof.config
+	if source == candidate {
+		return true
+	}
+	source.PreserveContent = true
+	if source.Version == installed || source.Version == "LATEST" {
+		source.Version, source.VersionPolicy = installed, "pinned"
+	}
+	return source == candidate
+}
+
+func switchTargetBuildMatches(c minecraftInstanceRuntimeConfig, p minecraftSwitchPlan) bool {
+	leaf := c.SwitchLeafBuild
+	if c.MatrixFixture {
+		leaf = c.MatrixLeafBuild
+	}
+	return leaf == p.MatrixLeafBuild && c.SwitchPublisherBuild == p.Runtime.SwitchPublisherBuild &&
+		c.PufferfishBuild == p.Runtime.PufferfishBuild
+}
+
+func verifyReviewedSwitchLeaf(path string, p minecraftSwitchPlan) error {
+	if p.Target != "leaf" || p.Runtime.SwitchLeafDigest == "" {
+		return nil
+	}
+	if err := verifySwitchLeafArtifact(path, p.Version, p.MatrixLeafBuild, p.Runtime.SwitchLeafDigest); err != nil {
+		return switchFailure("target_leaf_artifact_identity_mismatch", err)
+	}
+	return nil
+}
+
+func verifySwitchLeafArtifact(path, game, build, digest string) error {
+	if !instanceRuntimeVersionPattern.MatchString(game) || !switchMatrixBuildPattern.MatchString(build) ||
+		!operationFingerprintPattern.MatchString(digest) {
+		return errInstanceRecovery
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	name := "leaf-" + game + "-" + build + ".jar"
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
+		return errInstanceRecovery
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	current, err := file.Stat()
+	if err != nil || !os.SameFile(info, current) {
+		file.Close()
+		return errInstanceRecovery
+	}
+	hash := sha256.New()
+	n, copyErr := io.Copy(hash, io.LimitReader(file, (256<<20)+1))
+	if errors.Join(copyErr, file.Close()) != nil || n != info.Size() ||
+		"sha256:"+hex.EncodeToString(hash.Sum(nil)) != digest {
+		return errInstanceRecovery
+	}
+	return nil
+}
+
+// itzg skips downloading a Leaf JAR when the target filename already exists.
+// Prove its bytes before permitting that cache hit.
+func verifySwitchLeafCache(path string, p minecraftSwitchPlan) error {
+	if p.Target != "leaf" || p.Runtime.SwitchLeafDigest == "" {
+		return nil
+	}
+	name := "leaf-" + p.Version + "-" + p.MatrixLeafBuild + ".jar"
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	_, err = root.Lstat(filepath.Base(name))
+	root.Close()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return verifyReviewedSwitchLeaf(path, p)
 }

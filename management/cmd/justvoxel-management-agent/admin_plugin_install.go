@@ -2186,10 +2186,10 @@ func placePluginArtifact(root *os.File, directory, id string, a pluginInstallArt
 		err = errors.New("Staged artifact changed")
 	}
 	if err == nil {
-		err = f.Sync()
+		err = unix.Fchmod(fd, 0644)
 	}
 	if err == nil {
-		err = unix.Fchmod(fd, 0644)
+		err = f.Sync()
 	}
 	closeErr := f.Close()
 	if err != nil {

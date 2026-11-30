@@ -515,6 +515,9 @@ func (b *instanceRuntimeBackend) validateSoftware(ctx context.Context, c minecra
 		}
 		return nil
 	}
+	if verified, ok := ctx.Value(switchTargetSoftwareProofKey{}).(minecraftInstanceRuntimeConfig); ok && verified == c {
+		return validateJavaServerSelection(c.Software, c.VersionPolicy, c.Version, c.LoaderVersion, c.ImageTag, c.BedrockEnabled)
+	}
 	args := []string{"version", c.Software, c.Version, c.PaperChannel}
 	if c.Software != "paper" && c.Software != "purpur" && c.Software != "vanilla" {
 		if err := validateJavaServerSelection(c.Software, c.VersionPolicy, c.Version, c.LoaderVersion, c.ImageTag, c.BedrockEnabled); err != nil {
@@ -530,7 +533,7 @@ func (b *instanceRuntimeBackend) validateSoftware(ctx context.Context, c minecra
 		_, err = b.command(ctx, instanceRuntimeHelper, "crossplay", c.Software, c.Version, c.LoaderVersion)
 	}
 	if err != nil {
-		return instanceRuntimeFailure("Selected Minecraft software/version could not be verified.")
+		return switchSoftwareDiagnostic("", err)
 	}
 	return nil
 }
@@ -866,7 +869,9 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	createVerified := hasCreateProof && !maintenance && previous.EnvironmentSHA256 == "" && next.EnvironmentSHA256 == "" &&
 		validated == previous.Runtime && validated == next.Runtime
 	stage = matrixFixtureSoftware
-	if !bootOnly && !whitelistOnly && !containerOnly && !createVerified {
+	source, hasSwitchSource := ctx.Value(switchSourcePublicationKey{}).(switchRuntimeApplyAuthorization)
+	sourceVerified := maintenance && hasSwitchSource && reflect.DeepEqual(source.previous, previous) && reflect.DeepEqual(source.next, next)
+	if !bootOnly && !whitelistOnly && !containerOnly && !createVerified && !sourceVerified {
 		if err = b.validateSoftware(ctx, next.Runtime); err != nil {
 			return err
 		}

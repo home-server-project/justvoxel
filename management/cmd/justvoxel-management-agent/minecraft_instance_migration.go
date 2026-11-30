@@ -73,6 +73,9 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 		} else if previous.Runtime.Software != "paper" && previous.Runtime.Software != "purpur" {
 			return next, errInstanceRecovery
 		}
+		if portable.Version != previous.Runtime.Version {
+			next.Runtime.SwitchLeafBuild, next.Runtime.SwitchPublisherBuild = "", ""
+		}
 		next.Runtime.Version = portable.Version
 		next.Runtime.VersionPolicy = "pinned"
 		if portable.Version == "LATEST" || validateJavaServerSelection(next.Runtime.Software, "pinned", portable.Version, next.Runtime.LoaderVersion, next.Runtime.ImageTag, next.Runtime.BedrockEnabled) != nil {

@@ -277,6 +277,10 @@ jv_crossplay_mod_compatible() {
 }
 curl() {
     case "${*: -1}" in
+        https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)
+            jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg newer "${NEWER}" '
+                {latest:{release:$newer},versions:([$newer,$target,$older] | map({id:.,type:"release"}))}'
+            ;;
         "${JV_GEYSER_VERSIONS_URL}")
             printf 'geyser\n' >> "${DATA_PATH}.publisher-checks"
             [[ ${GEYSER_UNAVAILABLE:-no} != yes ]] || return 1
@@ -372,6 +376,9 @@ for series in 47 58; do
     for software in vanilla forge quilt; do
         preview="$(bash "${fixture_dir}/status" --server-type "${software}" recommended '' no)"
         jq -e '(.managed_crossplay_available | not) and (.crossplay_enabled | not) and (.crossplay_compatible | not)' <<< "${preview}" >/dev/null
+        if [[ ${software} == vanilla ]]; then
+            jq -e --arg newer "${NEWER}" '.server_supported and .selected_candidate == $newer' <<< "${preview}" >/dev/null
+        fi
     done
 done
 

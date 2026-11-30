@@ -40,6 +40,9 @@ type minecraftInstanceRuntimeConfig struct {
 	// Internal only. Switch copies this policy to the reserved clone.
 	MatrixFixture   bool   `json:"matrix_fixture,omitempty"`
 	MatrixLeafBuild string `json:"matrix_leaf_build,omitempty"`
+	// Production Switch pins the Leaf build; the matrix field remains readable for existing fixtures.
+	SwitchLeafBuild      string `json:"switch_leaf_build,omitempty"`
+	SwitchPublisherBuild string `json:"switch_publisher_build,omitempty"`
 	// Internal Switch startup guard; never accepted from public settings.
 	PreserveContent bool `json:"preserve_content,omitempty"`
 	// A reviewed Clone exclusion also suppresses automatic content after later Version updates.
@@ -441,6 +444,13 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 			c.MatrixLeafBuild != "" && (!c.MatrixFixture || c.Software != "leaf") {
 			return nil, errInstanceRecovery
 		}
+		if c.SwitchLeafBuild != "" && (c.MatrixFixture || c.Software != "leaf" || !switchMatrixBuildPattern.MatchString(c.SwitchLeafBuild)) {
+			return nil, errInstanceRecovery
+		}
+		if c.SwitchPublisherBuild != "" && (c.Software != "paper" && c.Software != "purpur" ||
+			!switchMatrixBuildPattern.MatchString(c.SwitchPublisherBuild) || c.Version == "LATEST" || c.VersionPolicy != "pinned") {
+			return nil, errInstanceRecovery
+		}
 		if c.Software == "paper" && c.Version == "LATEST" && c.PaperChannel != "experimental" {
 			return nil, errors.New("latest Paper requires the experimental channel")
 		}
@@ -535,6 +545,12 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 			if c.MatrixLeafBuild != "" {
 				f.Environment = append(f.Environment, []byte("LEAF_BUILD="+c.MatrixLeafBuild+"\n")...)
 			}
+		}
+		if c.SwitchPublisherBuild != "" {
+			f.Environment = append(f.Environment, []byte(strings.ToUpper(c.Software)+"_BUILD="+c.SwitchPublisherBuild+"\n")...)
+		}
+		if c.SwitchLeafBuild != "" {
+			f.Environment = append(f.Environment, []byte("LEAF_BUILD="+c.SwitchLeafBuild+"\n")...)
 		}
 		if c.Software != "vanilla" && !capabilities.ManagedCrossplay {
 			f.Quadlet = bytes.Replace(f.Quadlet, []byte("/instance-crossplay-start "), []byte("/validate-instance-start-memory "), 1)

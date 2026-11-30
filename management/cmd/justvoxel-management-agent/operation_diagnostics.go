@@ -365,18 +365,23 @@ func (s *operationStore) diagnosticCategoryDirectory(category string) string {
 
 // These statuses are reserved by verify-minecraft-stack in Switch mode.
 const (
-	switchVerificationConfiguration = 40
-	switchVerificationInspection    = 41
-	switchVerificationIdentity      = 42
-	switchVerificationSession       = 43
-	switchVerificationStartup       = 44
-	switchVerificationImage         = 45
-	switchVerificationStatus        = 46
-	switchVerificationVersion       = 47
-	switchVerificationSoftware      = 48
-	switchVerificationRCON          = 49
-	switchVerificationCrossplay     = 50
-	switchVerificationTerminalStart = 51
+	switchVerificationConfiguration  = 40
+	switchVerificationInspection     = 41
+	switchVerificationIdentity       = 42
+	switchVerificationSession        = 43
+	switchVerificationAuthorization  = 52
+	switchVerificationStartup        = 44
+	switchVerificationImage          = 45
+	switchVerificationStatus         = 46
+	switchVerificationVersion        = 47
+	switchVerificationSoftware       = 48
+	switchVerificationRCON           = 49
+	switchVerificationCrossplay      = 50
+	switchVerificationTerminalStart  = 51
+	switchVerificationStartupOOM     = 53
+	switchVerificationStartupExit    = 54
+	switchVerificationStartupSignal  = 55
+	switchVerificationStartupTimeout = 56
 )
 
 // Command output is only retained for non-Switch plugin diagnostics.
@@ -397,6 +402,8 @@ func (e *pluginRuntimeVerificationError) diagnosticCode() string {
 		return "container_session_inspection_failed"
 	case switchVerificationIdentity:
 		return "container_session_identity_invalid"
+	case switchVerificationAuthorization:
+		return "startup_authorization_unverified"
 	case switchVerificationSession:
 		return "container_session_changed"
 	case switchVerificationStartup:
@@ -415,12 +422,27 @@ func (e *pluginRuntimeVerificationError) diagnosticCode() string {
 		return "managed_crossplay_verification_failed"
 	case switchVerificationTerminalStart:
 		return "runtime_startup_terminated"
+	case switchVerificationStartupOOM:
+		return "runtime_startup_systemd_oom"
+	case switchVerificationStartupExit:
+		return "runtime_startup_systemd_exit_code"
+	case switchVerificationStartupSignal:
+		return "runtime_startup_systemd_signal"
+	case switchVerificationStartupTimeout:
+		return "runtime_startup_systemd_timeout"
 	default:
 		return "exact_runtime_unverified"
 	}
 }
 
 func switchRuntimeDiagnostic(err error) string {
+	if errors.Is(err, errPluginRuntimeLockBusy) {
+		return "maintenance_lock_contended"
+	}
+	var failure *switchDiagnosticError
+	if errors.As(err, &failure) {
+		return failure.code
+	}
 	var verification *pluginRuntimeVerificationError
 	if errors.As(err, &verification) {
 		return verification.diagnosticCode()
@@ -599,14 +621,14 @@ func sanitizeOperationDiagnosticDetail(line, hostname string) string {
 }
 
 func (s *operationStore) recordSwitchFailure(e minecraftSwitchEvidence, cause error) {
-	var start *pluginStartError
-	reason := cause
-	if errors.As(cause, &start) {
-		reason = errors.Join(reason, start.cause)
-	}
 	code := switchRuntimeDiagnostic(cause)
 	if code == "" {
-		code = s.switchDiagnosticReason(e, reason)
+		var start *pluginStartError
+		if errors.As(cause, &start) {
+			code = "target_runtime_start_failed"
+		} else {
+			code = s.switchDiagnosticReason(e, cause)
+		}
 	}
 	values := map[string]string{
 		"reason": code,
@@ -616,9 +638,6 @@ func (s *operationStore) recordSwitchFailure(e minecraftSwitchEvidence, cause er
 		values["clone_id"] = e.CloneID
 	}
 	_ = s.appendOperationDiagnostic(e.OperationID, operationTypeMinecraftSwitch, "switch_failure", "Minecraft Switch failed before recovery", values)
-	if start != nil {
-		s.recordSwitchCommandEvidence(e, "systemctl_start", start.output)
-	}
 }
 
 func (s *operationStore) recordSwitchCloneExclusions(e minecraftSwitchEvidence, p minecraftSwitchPlan) {
@@ -658,38 +677,35 @@ func (s *operationStore) switchDiagnosticReason(e minecraftSwitchEvidence, cause
 	return strings.Join(lines, " ")
 }
 
-func (s *operationStore) recordSwitchCloneRuntime(e minecraftSwitchEvidence) {
-	if !instanceIDPattern.MatchString(e.CloneID) || e.CloneID == e.Source {
+func (s *operationStore) recordSwitchTargetRuntime(e minecraftSwitchEvidence) {
+	id := e.CloneID
+	if e.Action == "convert" && e.WorldChanged {
+		id = e.Source
+	}
+	if !instanceIDPattern.MatchString(id) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	unit := "minecraft-" + e.CloneID + ".service"
-	for _, command := range []struct {
-		name, stage string
-		args        []string
-	}{
-		{"systemctl", "service_state", []string{"show", "--no-pager", "--property=LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus", "--", unit}},
-		{"journalctl", "service_journal", []string{"-b", "-u", unit, "--no-pager", "-n", "80"}},
-	} {
-		output, err := runFailedUnitCommand(ctx, command.name, command.args...)
-		if err != nil || len(output) > failedUnitOutputLimit {
-			_ = s.appendOperationDiagnostic(e.OperationID, operationTypeMinecraftSwitch, command.stage, "Startup evidence command unavailable", nil)
+	unit := "minecraft-" + id + ".service"
+	raw, err := runFailedUnitCommand(ctx, "systemctl", "show", "--no-pager",
+		"--property=LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus", "--", unit)
+	if err != nil || len(raw) > 4096 {
+		_ = s.appendOperationDiagnostic(e.OperationID, operationTypeMinecraftSwitch, "service_state", "Startup evidence command unavailable", nil)
+		return
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || len(value) > 32 || strings.Trim(value, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 			continue
 		}
-		s.recordSwitchCommandEvidence(e, command.stage, string(output))
+		switch key {
+		case "LoadState", "ActiveState", "SubState", "Result", "ExecMainCode", "ExecMainStatus":
+			values[strings.ToLower(key)] = value
+		}
 	}
-}
-
-func (s *operationStore) recordSwitchCommandEvidence(e minecraftSwitchEvidence, stage, output string) {
-	output = redactSwitchDiagnosticSecrets(e, output)
-	// Keep whole lines at the limit so sensitive markers on a trailing
-	// partial line cannot be cut off before command-output redaction.
-	if len(output) > 64<<10 {
-		end := strings.LastIndexByte(output[:64<<10], '\n')
-		output = output[:max(end, 0)]
-	}
-	recordPluginCommandEvidence(s, e.OperationID, operationTypeMinecraftSwitch, stage, []byte(output))
+	_ = s.appendOperationDiagnostic(e.OperationID, operationTypeMinecraftSwitch, "service_state", "Target service terminal evidence", values)
 }
 
 func redactSwitchDiagnosticSecrets(e minecraftSwitchEvidence, value string) string {

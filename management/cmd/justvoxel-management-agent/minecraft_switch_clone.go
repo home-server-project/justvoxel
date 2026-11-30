@@ -92,7 +92,7 @@ func switchCloneName(instances []minecraftRegisteredInstance, source, target str
 	}
 }
 
-func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvidence, p minecraftSwitchPlan, lock *pluginMaintenanceLock) (result error) {
+func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvidence, p minecraftSwitchPlan, lock *pluginMaintenanceLock, request minecraftSwitchRequest) (result error) {
 	b := instanceRuntimes
 	source, err := b.readRecord(e.Source)
 	if err != nil {
@@ -100,6 +100,9 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 	}
 	if source.NetworkMember {
 		return instanceRuntimeFailure("Remove the source from Minecraft Network before cloning its standalone settings.")
+	}
+	if e.SourceRecord == nil || !reflect.DeepEqual(source, *e.SourceRecord) {
+		return switchFailure("review_source_configuration_changed", nil)
 	}
 	target, snapshot, err := b.prepareSwitchTarget(ctx, source, p, true)
 	if err != nil {
@@ -110,7 +113,7 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 	}
 	state, err := b.observe(ctx, e.Source)
 	if err != nil || (state.State != "running" && state.State != "stopped") || p.SourceUninitialized && state.State != "stopped" {
-		return errInstanceBusy
+		return switchFailure("source_state_unverified", err)
 	}
 	e.OriginallyRunning = state.State == "running"
 	e.Stage = "source_copy"
@@ -174,11 +177,11 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 			if !p.SourceUninitialized && switchNeedsWorldMove(p.Current, p.Target) {
 				moves, layoutErr := inspectSwitchWorld(stoppedRecord.Storage.DataPath, p.Version)
 				if layoutErr != nil || instanceHash(mustSwitchJSON(moves)) != p.WorldFingerprint {
-					contentErr = errInstanceRecovery
+					backupErr = switchFailure("review_world_evidence_changed", layoutErr)
 				}
 			}
-			if contentErr != nil || contentHash != p.ContentFingerprint {
-				backupErr = instanceRuntimeFailure("Plugins & Mods changed before the consistent copy. Review Switch again.")
+			if backupErr == nil && (contentErr != nil || contentHash != p.ContentFingerprint) {
+				backupErr = switchFailure("review_content_inventory_changed", instanceRuntimeFailure("Plugins & Mods changed before the consistent copy. Review Switch again."))
 			}
 		}
 	}
@@ -201,7 +204,7 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 		return err
 	}
 	name := switchCloneName(names, e.Source, p.Target)
-	_, err = b.createTrackedCandidate(ctx, target.Runtime, name, snapshot, func(record instanceRuntimeRecord) error {
+	_, err = b.createTrackedCandidate(switchTargetSoftwareContext(ctx, target.Runtime), target.Runtime, name, snapshot, func(record instanceRuntimeRecord) error {
 		if record.Runtime.ID != target.Runtime.ID || record.Runtime.ID == e.Source {
 			return errInstanceID
 		}
@@ -216,7 +219,7 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 		return saveSwitchEvidence(*e)
 	})
 	if err != nil {
-		return err
+		return switchFailure("target_clone_publication_failed", err)
 	}
 	e.Stage = "copying_clone"
 	if err = saveSwitchEvidence(*e); err != nil {
@@ -276,18 +279,18 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 			return err
 		}
 	}
-	if _, err = verifySwitchCloneContent(target.Storage.DataPath, manifestHash, expectedContent, p.CrossplayInstall); err != nil {
+	if err = verifySwitchLeafCache(target.Storage.DataPath, p); err != nil {
+		return err
+	}
+	startContent, err := verifySwitchCloneContent(target.Storage.DataPath, manifestHash, expectedContent, p.CrossplayInstall)
+	if err != nil {
 		return err
 	}
 	e.Stage = "verifying_clone"
 	if err = saveSwitchEvidence(*e); err != nil {
 		return err
 	}
-	launched := time.Now()
-	if err = lock.start(ctx, e.CloneID); err != nil {
-		return err
-	}
-	session, err := s.confirmSwitchStartupMigration(ctx, *e, p, *e.CloneRecord, archive.Archive, launched)
+	session, err := s.startSwitchTarget(ctx, *e, p, lock, *e.CloneRecord, archive.Archive, startContent, request)
 	if err != nil {
 		return err
 	}
@@ -295,6 +298,9 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 		return err
 	}
 
+	if err = verifyReviewedSwitchLeaf(target.Storage.DataPath, p); err != nil {
+		return err
+	}
 	if err = b.verifySwitchStartupSession(ctx, *e.CloneRecord, session); err != nil {
 		return err
 	}
@@ -334,16 +340,13 @@ func (b *instanceRuntimeBackend) verifySwitchCloneRuntime(ctx context.Context, e
 	if err != nil || e.CloneRecord == nil || e.CloneID == e.Source || record.Runtime.ID != e.CloneID ||
 		record.Runtime.Software != p.Target || record.Runtime.Version != p.Version || record.Runtime.VersionPolicy != "pinned" ||
 		record.Runtime.ImageTag != p.Runtime.ImageTag || record.Runtime.ImageDigest != p.RuntimeDigest ||
-		record.Runtime.LoaderVersion != p.Runtime.LoaderVersion || record.Runtime.PufferfishBuild != p.Runtime.PufferfishBuild ||
+		record.Runtime.LoaderVersion != p.Runtime.LoaderVersion || !switchTargetBuildMatches(record.Runtime, p) ||
 		record.Runtime.BedrockEnabled != e.CloneRecord.Runtime.BedrockEnabled || !record.Runtime.PreserveContent ||
 		record.NetworkMember || record.Storage != e.CloneRecord.Storage {
 		return errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationConfiguration})
 	}
 	if err := b.verifyLive(record); err != nil {
 		return errors.Join(err, &pluginRuntimeVerificationError{switchStatus: switchVerificationConfiguration})
-	}
-	if err := verifyPluginRuntimeMode(ctx, e.CloneID, p.Version, "--switch"); err != nil {
-		return err
 	}
 	state, err := b.observeRaw(ctx, e.CloneID)
 	if err != nil {
@@ -667,7 +670,8 @@ func (b *instanceRuntimeBackend) verifySwitchCloneSource(ctx context.Context, e 
 		source.Runtime.PreserveContent != saved.PreserveContent || source.Runtime.StartOnBoot != saved.StartOnBoot ||
 		source.Runtime.LoaderVersion != saved.LoaderVersion || source.Runtime.PufferfishBuild != saved.PufferfishBuild ||
 		source.Runtime.ImageTag != saved.ImageTag || source.Runtime.ImageDigest != saved.ImageDigest ||
-		source.Runtime.MatrixFixture != saved.MatrixFixture ||
+		source.Runtime.MatrixFixture != saved.MatrixFixture || source.Runtime.MatrixLeafBuild != saved.MatrixLeafBuild ||
+		source.Runtime.SwitchLeafBuild != saved.SwitchLeafBuild || source.Runtime.SwitchPublisherBuild != saved.SwitchPublisherBuild ||
 		source.Runtime.UID != saved.UID || source.Runtime.GID != saved.GID {
 		return switchRecoveryRefusal("source verification failed")
 	}
@@ -1035,7 +1039,14 @@ func (s *server) clearSwitchSourceContent(ctx context.Context, e *minecraftSwitc
 	if err != nil {
 		return err
 	}
-	if err = b.applyVersion(context.WithValue(ctx, switchDefinitionVerificationKey{}, true), current, instanceReplaceRecord(records, next), snapshot, true); err != nil {
+	ctx = context.WithValue(ctx, switchDefinitionVerificationKey{}, true)
+	if _, reviewed := ctx.Value(switchSourceSoftwareProofKey{}).(switchSourceSoftwareProof); reviewed {
+		if !switchSourceSoftwareMatches(ctx, next.Runtime, e.Version) || !switchSourceSoftwareMatches(ctx, current.Runtime, e.Version) {
+			return switchFailure("review_source_configuration_changed", nil)
+		}
+		ctx = context.WithValue(ctx, switchSourcePublicationKey{}, switchRuntimeApplyAuthorization{previous: current, next: next})
+	}
+	if err = b.applyVersion(ctx, current, instanceReplaceRecord(records, next), snapshot, true); err != nil {
 		return err
 	}
 	if err = rebindSwitchSourceRestore(ctx, e); err != nil {
@@ -1055,11 +1066,21 @@ func (b *instanceRuntimeBackend) prepareSwitchSourceCopy(ctx context.Context, id
 	// The operation is fixed to the installed game version even if the source
 	// normally follows releases. Normal policy is restored after the copy.
 	next.Runtime.VersionPolicy = "pinned"
-	channel, err := b.command(ctx, instanceRuntimeHelper, "channel", next.Runtime.Software, version, "pinned")
-	if err != nil {
-		return err
+	if _, reviewed := ctx.Value(switchSourceSoftwareProofKey{}).(switchSourceSoftwareProof); reviewed {
+		if !switchSourceSoftwareMatches(ctx, current.Runtime, version) || !switchSourceSoftwareMatches(ctx, next.Runtime, version) {
+			return switchFailure("review_source_configuration_changed", nil)
+		}
+		if err := b.verifyLive(current); err != nil {
+			return switchFailure("source_configuration_unverified", err)
+		}
+		ctx = context.WithValue(ctx, switchSourcePublicationKey{}, switchRuntimeApplyAuthorization{previous: current, next: next})
+	} else {
+		channel, err := b.command(ctx, instanceRuntimeHelper, "channel", next.Runtime.Software, version, "pinned")
+		if err != nil {
+			return switchSoftwareDiagnostic("source", err)
+		}
+		next.Runtime.PaperChannel = strings.TrimSpace(string(channel))
 	}
-	next.Runtime.PaperChannel = strings.TrimSpace(string(channel))
 	snapshot, _, _, err := b.snapshot(ctx)
 	if err != nil {
 		return err
@@ -1068,5 +1089,11 @@ func (b *instanceRuntimeBackend) prepareSwitchSourceCopy(ctx context.Context, id
 	if err != nil {
 		return err
 	}
-	return b.applyVersion(ctx, current, instanceReplaceRecord(records, next), snapshot, true)
+	if err = b.applyVersion(ctx, current, instanceReplaceRecord(records, next), snapshot, true); err != nil {
+		if switchRuntimeDiagnostic(err) != "" {
+			return switchFailure("source_"+switchRuntimeDiagnostic(err), err)
+		}
+		return switchFailure("source_runtime_publication_failed", err)
+	}
+	return nil
 }

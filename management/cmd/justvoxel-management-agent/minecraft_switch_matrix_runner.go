@@ -4,11 +4,55 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"time"
 )
+
+// Include the booted deployment because production helpers outside the Agent
+// participate in each case. Hash the mapped executable even if its path was replaced.
+func switchMatrixImplementation() (string, error) {
+	executable, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return "", err
+	}
+	defer executable.Close()
+	hash := sha256.New()
+	if _, err = io.Copy(hash, executable); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var doc bootcStatusDocument
+	raw, err := runBootcStatus(ctx)
+	if err != nil || json.Unmarshal(raw, &doc) != nil || doc.APIVersion != "org.containers.bootc/v1" || doc.Status.Booted == nil {
+		return "", errInstanceRecovery
+	}
+	deployment := doc.Status.Booted.Image.ImageDigest
+	if !operationFingerprintPattern.MatchString(deployment) {
+		ostree := doc.Status.Booted.Ostree
+		if ostree == nil || !instanceSHA256Pattern.MatchString(ostree.Checksum) {
+			return "", errInstanceRecovery
+		}
+		deployment = "ostree:" + ostree.Checksum
+	}
+	_, _ = io.WriteString(hash, deployment)
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func switchMatrixManifestHash(r switchMatrixRun) string {
+	return instanceHash(mustSwitchJSON(struct {
+		Cases        []switchMatrixCase
+		Catalog      map[string][]string
+		CatalogIssue string
+		Targeted     bool
+	}{r.Cases, r.Catalog, r.CatalogIssue, r.Targeted}))
+}
 
 // The Management API authorizes this appliance-wide operation. No request
 // context, server selection, runtime options, or resource IDs enter the worker.
@@ -24,12 +68,17 @@ func (s *server) startSwitchMatrixRun(selected ...string) (operationJournal, err
 	if o == nil || !o.switchMatrixWorkerMu.TryLock() {
 		return operationJournal{}, errInstanceBusy
 	}
+	implementation, err := switchMatrixImplementation()
+	if err != nil {
+		o.switchMatrixWorkerMu.Unlock()
+		return operationJournal{}, err
+	}
 	j, err := o.beginSwitchMatrix(switchMatrixRunnerFingerprint())
 	if err != nil {
 		o.switchMatrixWorkerMu.Unlock()
 		return j, err
 	}
-	if err = o.saveSwitchMatrixRun(switchMatrixRun{Schema: 1, ID: j.OperationID, State: "preparing", Targeted: targeted}); err != nil {
+	if err = o.saveSwitchMatrixRun(switchMatrixRun{Schema: 1, ID: j.OperationID, State: "preparing", Targeted: targeted, Implementation: implementation}); err != nil {
 		o.holdSwitchMatrixRun(j.OperationID)
 		o.switchMatrixWorkerMu.Unlock()
 		return j, err
@@ -65,6 +114,7 @@ func (s *server) runSwitchMatrix(j operationJournal, selected ...string) error {
 		r.Catalog, r.Cases, r.State = catalog, cases, "running"
 		r.CatalogIssue = catalogIssue
 		r.Results = newSwitchMatrixResults(cases)
+		r.ManifestSHA256 = switchMatrixManifestHash(*r)
 		return nil
 	}); err != nil {
 		return err
@@ -72,43 +122,214 @@ func (s *server) runSwitchMatrix(j operationJournal, selected ...string) error {
 	if _, err := o.transition(id, operationRunning, "fixtures", "Switch matrix manifest recorded."); err != nil {
 		return err
 	}
-	return o.runSwitchMatrixCases(id, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
-		return s.executeSwitchMatrixCase(id, c)
+	return s.continueSwitchMatrix(id)
+}
+
+func (s *server) continueSwitchMatrix(id string) error {
+	return s.operations.runSwitchMatrixCases(id, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
+		return s.executeSwitchMatrixCase(id, c, s.operations.persistSwitchMatrixCaseFailure(id, c.ID))
 	}, func() (operationJournal, error) {
 		return s.recoverSwitchMatrixClosure(id, true)
 	})
+}
+
+// Journal the original case failure before cleanup can alter the fixture or
+// be interrupted. A successful case becomes durable only after closure.
+func (o *operationStore) persistSwitchMatrixCaseFailure(id, caseID string) func(switchMatrixCaseResult) error {
+	return func(result switchMatrixCaseResult) error {
+		return o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
+			for i, prior := range r.Results {
+				if prior.CaseID == caseID && prior.Outcome == matrixExecuting {
+					result.StartedAt = prior.StartedAt
+					result.DurationMS = max(0, o.now().Sub(prior.StartedAt).Milliseconds())
+					result.InterruptedAttempts, result.InterruptedClosure, result.InterruptedChild =
+						prior.InterruptedAttempts, prior.InterruptedClosure, prior.InterruptedChild
+					result.AutoClosureAttempts = prior.AutoClosureAttempts
+					result.Cleanup = "unresolved"
+					r.Results[i] = result
+					if r.SmokeCase == caseID {
+						r.HaltReason = "smoke_case_failed"
+					} else if switchMatrixCommonFixtureFailure(result) {
+						r.HaltReason = "common_fixture_infrastructure_failed"
+					}
+					return nil
+				}
+			}
+			return errInstanceRecovery
+		})
+	}
+}
+
+const switchMatrixRestartLimit = 3
+
+func (s *server) startInterruptedSwitchMatrix() {
+	o := s.operations
+	o.mu.Lock()
+	j := o.operations[o.currentMinecraftResetID]
+	o.mu.Unlock()
+	if j.OperationType != operationTypeSwitchMatrix || j.State != operationNeedsAttention ||
+		j.Stage != "interrupted" || j.PlanFingerprint != switchMatrixRunnerFingerprint() ||
+		!o.switchMatrixWorkerMu.TryLock() {
+		return
+	}
+	go func() {
+		defer o.switchMatrixWorkerMu.Unlock()
+		implementation, err := switchMatrixImplementation()
+		if err != nil {
+			implementation = ""
+		}
+		if err = s.resumeInterruptedSwitchMatrix(j.OperationID, implementation, s.continueSwitchMatrix); err != nil {
+			o.holdSwitchMatrixRun(j.OperationID)
+		}
+	}()
+}
+
+func (s *server) resumeInterruptedSwitchMatrix(id, implementation string, run func(string) error) error {
+	o := s.operations
+	o.mu.Lock()
+	j, reservationErr := o.switchMatrixParent(id, "retirement", true)
+	o.mu.Unlock()
+	if reservationErr != nil || j.State != operationNeedsAttention || j.Stage != "interrupted" ||
+		j.PlanFingerprint != switchMatrixRunnerFingerprint() {
+		return errInstanceRecovery
+	}
+	refused := false
+	err := o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
+		switch {
+		case implementation == "" || r.Implementation != implementation:
+			r.ResumeRefusal = "implementation_unverified_or_changed"
+		case r.ManifestSHA256 == "" && (!r.CancelRequested || len(j.MatrixFixtures) != 0):
+			r.ResumeRefusal = "manifest_not_committed"
+		case r.ManifestSHA256 != "" && r.ManifestSHA256 != switchMatrixManifestHash(*r):
+			r.ResumeRefusal = "manifest_identity_unverified"
+		case r.RestartRecoveries >= switchMatrixRestartLimit || r.RestartRecoveries < 0:
+			r.ResumeRefusal = "automatic_restart_recovery_limit"
+		default:
+			unresolved := 0
+			for i, result := range r.Results {
+				if result.Cleanup == "unresolved" {
+					unresolved++
+				}
+				if result.CaseID != r.Cases[i].ID || result.Outcome == matrixExecuting ||
+					result.Outcome == matrixPassed && !result.verifiedPass(r.Cases[i]) {
+					r.ResumeRefusal = "case_evidence_unverified"
+				}
+			}
+			if unresolved > 1 {
+				r.ResumeRefusal = "case_evidence_unverified"
+			}
+			if r.ResumeRefusal == "" {
+				r.RestartRecoveries++
+			}
+		}
+		refused = r.ResumeRefusal != ""
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if refused {
+		return errInstanceRecovery
+	}
+	child, cleanupErr := s.recoverSwitchMatrixClosure(id, true)
+	err = o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
+		for i := range r.Results {
+			result := &r.Results[i]
+			if result.Cleanup != "unresolved" {
+				continue
+			}
+			result.recordClosureRecovery(child, cleanupErr)
+			if cleanupErr == nil && !r.CancelRequested && r.HaltReason == "" &&
+				result.Outcome == matrixInterrupted && result.InterruptedAttempts == 1 {
+				*result = switchMatrixCaseResult{Outcome: matrixPending, InterruptedAttempts: result.InterruptedAttempts,
+					InterruptedClosure: "verified", InterruptedChild: result.ChildOperation, AutoClosureAttempts: result.AutoClosureAttempts}
+			}
+		}
+		if cleanupErr != nil {
+			r.State = "needs_attention"
+		} else if r.State == "interrupted" {
+			r.State = "running"
+		}
+		return nil
+	})
+	if err != nil || cleanupErr != nil {
+		return errors.Join(err, cleanupErr)
+	}
+	if _, err = o.transition(id, operationRunning, "fixtures", "Interrupted Switch matrix closure verified."); err != nil {
+		return err
+	}
+	return run(id)
 }
 
 type switchMatrixCaseWorker func(switchMatrixCase) (switchMatrixCaseResult, error)
 
 var errSwitchMatrixStopAdmission = errors.New("Switch matrix cancellation requested")
 
+func retryableSwitchMatrixClosure(err error) bool {
+	var retryable *switchMatrixRetryableClosure
+	if !errors.As(err, &retryable) {
+		return false
+	}
+	for err != nil {
+		switch x := err.(type) {
+		case interface{ Unwrap() []error }:
+			return len(x.Unwrap()) > 0 && !slices.ContainsFunc(x.Unwrap(), func(cause error) bool {
+				return !retryableSwitchMatrixClosure(cause)
+			})
+		default:
+			if err == retryable {
+				return true
+			}
+			err = errors.Unwrap(err)
+		}
+	}
+	return false
+}
+
 func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCaseWorker, recoverClosure ...func() (operationJournal, error)) error {
 	manifest, err := o.readSwitchMatrixRun(id)
 	if err != nil {
 		return err
 	}
-	smoke, haltReason := -1, ""
+	smoke, haltReason := -1, manifest.HaltReason
 	var order []int
-	if manifest.Targeted {
+	switch {
+	case manifest.CancelRequested || haltReason != "" || manifest.State == "completed" || manifest.State == "cancelled" || manifest.State == "halted":
+	case manifest.Targeted:
 		for i, result := range manifest.Results {
-			if result.Outcome != matrixPending {
+			if result.Stage == "manifest" {
 				haltReason = "targeted_selection_unavailable"
 				order = nil
 				break
 			}
-			order = append(order, i)
+			if result.Outcome == matrixPending {
+				order = append(order, i)
+			}
 		}
-	} else {
-		smoke, haltReason = selectSwitchMatrixSmoke(manifest)
+	default:
+		// Derive the gate from the immutable manifest, even after its result
+		// is no longer pending.
+		admission := manifest
+		admission.Results = newSwitchMatrixResults(manifest.Cases)
+		smoke, haltReason = selectSwitchMatrixSmoke(admission)
+		if manifest.SmokeCase != "" && (smoke < 0 || manifest.Cases[smoke].ID != manifest.SmokeCase) {
+			return errInstanceRecovery
+		}
 		if smoke >= 0 {
+			if r := manifest.Results[smoke]; r.Outcome != matrixPending && (r.Outcome != matrixPassed || !r.verifiedPass(manifest.Cases[smoke])) {
+				haltReason = "smoke_case_failed"
+			}
+		}
+		if smoke >= 0 && haltReason == "" {
 			if err := o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
 				r.SmokeCase = r.Cases[smoke].ID
 				return nil
 			}); err != nil {
 				return err
 			}
-			order = append(order, smoke)
+			if manifest.Results[smoke].Outcome == matrixPending {
+				order = append(order, smoke)
+			}
 			for i, result := range manifest.Results {
 				if manifest.Cases[i].Profile != "" && result.Outcome == matrixPending {
 					order = append(order, i)
@@ -130,7 +351,7 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 			if r.CancelRequested {
 				return errSwitchMatrixStopAdmission
 			}
-			r.Results[i] = switchMatrixCaseResult{Outcome: matrixExecuting, StartedAt: started}
+			r.Results[i].Outcome, r.Results[i].StartedAt = matrixExecuting, started
 			return nil
 		})
 		if errors.Is(err, errSwitchMatrixStopAdmission) {
@@ -140,6 +361,10 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 			return err
 		}
 		result, unresolved := execute(c)
+		prior := manifest.Results[i]
+		result.InterruptedAttempts, result.InterruptedClosure, result.InterruptedChild =
+			prior.InterruptedAttempts, prior.InterruptedClosure, prior.InterruptedChild
+		result.AutoClosureAttempts = prior.AutoClosureAttempts
 		if result.Outcome == matrixPassed && (unresolved != nil || !result.verifiedPass(c)) {
 			result.Outcome, result.Stage, result.Reason = matrixFailed, "verification", "case_verification_incomplete"
 		}
@@ -156,8 +381,11 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 		case switchMatrixCommonFixtureFailure(result):
 			haltReason = "common_fixture_infrastructure_failed"
 		}
-		_, retryable := unresolved.(*switchMatrixRetryableClosure)
-		autoRecover := len(recoverClosure) == 1 && retryable && !switchMatrixCommonFixtureFailure(result)
+		autoRecover := len(recoverClosure) == 1 && retryableSwitchMatrixClosure(unresolved) &&
+			result.AutoClosureAttempts == 0 && !switchMatrixCommonFixtureFailure(result)
+		if autoRecover {
+			result.AutoClosureAttempts++
+		}
 		result.StartedAt, result.DurationMS = started, max(0, o.now().Sub(started).Milliseconds())
 		err = o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
 			r.Results[i] = result
@@ -203,16 +431,16 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 	halted := false
 	if err = o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
 		r.State = "completed"
-		if haltReason != "" && (!r.CancelRequested || r.HaltReason != "") {
-			r.State, r.HaltReason = "halted", haltReason
-			halted = true
-		} else if r.CancelRequested {
+		if r.CancelRequested {
+			r.State = "cancelled"
 			for i := range r.Results {
 				if r.Results[i].Outcome == matrixPending {
-					r.Results[i] = switchMatrixCaseResult{Outcome: matrixCancelled, Reason: "stop_requested"}
-					r.State = "cancelled"
+					r.Results[i].Outcome, r.Results[i].Reason = matrixCancelled, "stop_requested"
 				}
 			}
+		} else if haltReason != "" {
+			r.State, r.HaltReason = "halted", haltReason
+			halted = true
 		}
 		return nil
 	}); err != nil {
@@ -303,6 +531,8 @@ func (o *operationStore) holdSwitchMatrixRun(id string) {
 // Explicit recovery never calls the case runner or the publisher discovery.
 // The operation ID is the only input. IDs of fixtures and children come from
 // the parent and child evidence under the existing reservation.
+// The implementation and manifest identities are required only for resumption.
+// Older reports can be closed using the same verified fixture receipts.
 func (s *server) recoverSwitchMatrixRun(id string) error {
 	o := s.operations
 	if o == nil || !o.switchMatrixWorkerMu.TryLock() {
@@ -339,6 +569,14 @@ func (s *server) recoverSwitchMatrixRun(id string) error {
 		}
 		if cleanupErr == nil {
 			run.State = "recovered"
+			if run.CancelRequested {
+				run.State = "cancelled"
+				for i := range run.Results {
+					if run.Results[i].Outcome == matrixPending {
+						run.Results[i].Outcome, run.Results[i].Reason = matrixCancelled, "stop_requested"
+					}
+				}
+			}
 		} else if r.State != "interrupted" {
 			run.State = "needs_attention"
 		}

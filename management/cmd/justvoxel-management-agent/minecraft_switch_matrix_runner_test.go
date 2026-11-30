@@ -286,9 +286,10 @@ func TestSwitchMatrixExecution(t *testing.T) {
 						return []byte("No chunks were marked for force loading"), nil
 					}
 					forced[m.Dimension] = true
-					return []byte("Marked chunk [0, 0] in minecraft:" + m.Dimension + " to be force loaded"), nil
-				case prefix + "run forceload query 8 8", prefix + "run forceload query 9 9", prefix + "run forceload query 10 10":
-					return []byte("Chunk at [0, 0] in minecraft:" + m.Dimension + " is marked for force loading"), nil
+					// NeoForge 1.21.11 and 26.3.x ForceLoadCommand pass a
+					// dimension description component in place of its registry ID.
+					dimension := map[string]string{"overworld": "Overworld", "the_nether": "The Nether", "the_end": "The End"}[m.Dimension]
+					return []byte("Marked chunk [0, 0] in " + dimension + " to be force loaded"), nil
 				case prefix + "if loaded " + m.Position:
 					return []byte("Test passed"), nil
 				case prefix + "run setblock " + m.Position + " minecraft:" + m.Block + " replace":
@@ -442,6 +443,10 @@ func TestSwitchMatrixRuntimeVerificationDiagnostics(t *testing.T) {
 		{49, "runtime_rcon_failed"},
 		{50, "managed_crossplay_verification_failed"},
 		{51, "runtime_startup_terminated"},
+		{53, "runtime_startup_systemd_oom"},
+		{54, "runtime_startup_systemd_exit_code"},
+		{55, "runtime_startup_systemd_signal"},
+		{56, "runtime_startup_systemd_timeout"},
 		{99, "exact_runtime_unverified"},
 	} {
 		commandErr = matrixRuntimeTestExit{status: tc.status, error: private}
@@ -586,9 +591,108 @@ func TestSwitchMatrixInterruptedRecovery(t *testing.T) {
 	}
 	r, err = reopened.readSwitchMatrixRun(j.OperationID)
 	active, activeErr := reopened.currentMinecraftMaintenance()
-	if err != nil || activeErr != nil || active != nil || r.State != "recovered" || r.Progress.Unfinished != 2 ||
-		r.Results[1].Outcome != matrixInterrupted || r.Results[1].Cleanup != "verified" || r.Results[2].Outcome != matrixPending {
+	if err != nil || activeErr != nil || active != nil || r.State != "cancelled" || r.Progress.Unfinished != 2 ||
+		r.Results[1].Outcome != matrixInterrupted || r.Results[1].Cleanup != "verified" || r.Results[2].Outcome != matrixCancelled {
 		t.Fatalf("explicit recovery reran cases or lost closure: %+v %v %v", r, err, activeErr)
+	}
+}
+
+func TestSwitchMatrixStartupResumesVerifiedManifest(t *testing.T) {
+	for _, variant := range []struct {
+		name, implementation, stopReason string
+		cancelled                        bool
+		attempts                         int
+	}{
+		{"same", strings.Repeat("a", 64), "", false, 0},
+		{"changed", strings.Repeat("b", 64), "implementation_unverified_or_changed", false, 0},
+		{"stop", strings.Repeat("a", 64), "", true, 0},
+		{"budget", strings.Repeat("a", 64), "automatic_restart_recovery_limit", false, switchMatrixRestartLimit},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			s, j, r := newMatrixRunnerTest(t, 3)
+			o := s.operations
+			r.Implementation = strings.Repeat("a", 64)
+			r.ManifestSHA256 = switchMatrixManifestHash(r)
+			r.RestartRecoveries = variant.attempts
+			r.SmokeCase = r.Cases[0].ID
+			r.Results[0] = matrixRunnerPassed(r.Cases[0])
+			r.Results[1] = switchMatrixCaseResult{Outcome: matrixExecuting, StartedAt: time.Now()}
+			r.CancelRequested = variant.cancelled
+			if err := o.saveSwitchMatrixRun(r); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := openOperationStore(o.baseDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.close()
+			s.operations = reopened
+			var admitted []string
+			err = s.resumeInterruptedSwitchMatrix(j.OperationID, variant.implementation, func(id string) error {
+				return reopened.runSwitchMatrixCases(id, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
+					admitted = append(admitted, c.ID)
+					if c.ID == r.Cases[1].ID {
+						return switchMatrixCaseResult{Outcome: matrixFailed, Reason: "original_failure", Cleanup: "verified"}, nil
+					}
+					return matrixRunnerPassed(c), nil
+				})
+			})
+			got, readErr := reopened.readSwitchMatrixRun(j.OperationID)
+			if readErr != nil || !reflect.DeepEqual(got.Cases, r.Cases) || got.Results[0].Outcome != matrixPassed {
+				t.Fatalf("restart lost manifest or completed result: %v", readErr)
+			}
+			switch {
+			case variant.stopReason != "":
+				if err == nil || got.ResumeRefusal != variant.stopReason || len(admitted) != 0 {
+					t.Fatalf("unsafe resumption: reason=%q admitted=%v err=%v", got.ResumeRefusal, admitted, err)
+				}
+			case variant.cancelled:
+				if err != nil || got.State != "cancelled" || got.Results[1].Cleanup != "verified" ||
+					got.Results[2].Outcome != matrixCancelled || len(admitted) != 0 {
+					t.Fatalf("Stop Test was lost across restart: %+v %v", got.Results, err)
+				}
+			default:
+				if err != nil || got.State != "completed" || !slices.Equal(admitted, []string{r.Cases[1].ID, r.Cases[2].ID}) ||
+					got.Results[1].Reason != "original_failure" || got.Results[1].InterruptedAttempts != 1 ||
+					got.Results[1].InterruptedClosure != "verified" || got.Results[2].Outcome != matrixPassed {
+					t.Fatalf("verified recovery did not continue the manifest: %+v admissions=%v err=%v", got.Results, admitted, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSwitchMatrixWrappedClosureRetry(t *testing.T) {
+	s, j, _ := newMatrixRunnerTest(t, 3)
+	o := s.operations
+	transient := &switchMatrixRetryableClosure{reason: "fixture_shutdown_unverified", cause: errInstanceBusy}
+	wrapped := fmt.Errorf("retirement: %w", errors.Join(transient))
+	if retryableSwitchMatrixClosure(errors.Join(wrapped, errInstanceRecovery)) {
+		t.Fatal("retryable shutdown masked unverified ownership")
+	}
+	admitted, retries := 0, 0
+	err := o.runSwitchMatrixCases(j.OperationID, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
+		admitted++
+		if admitted == 2 {
+			return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_world", Reason: "original_failure",
+				Cleanup: "unresolved", ClosureReason: transient.reason}, wrapped
+		}
+		return matrixRunnerPassed(c), nil
+	}, func() (operationJournal, error) {
+		retries++
+		got, err := o.readSwitchMatrixRun(j.OperationID)
+		if err != nil || got.Results[1].Reason != "original_failure" || got.Results[1].AutoClosureAttempts != 1 {
+			t.Fatal("retry began before persisting the failure and attempt")
+		}
+		return operationJournal{}, nil
+	})
+	got, readErr := o.readSwitchMatrixRun(j.OperationID)
+	if err != nil || readErr != nil || admitted != 3 || retries != 1 || got.Results[1].Outcome != matrixFailed ||
+		got.Results[1].Reason != "original_failure" || got.Results[1].Cleanup != "verified" {
+		t.Fatalf("wrapped closure recovery lost the failure or blocked later cases: %v %v %+v", err, readErr, got.Results)
 	}
 }
 
@@ -818,7 +922,6 @@ func TestSwitchMatrixMarkerDiagnostics(t *testing.T) {
 	}{
 		{"forceload_add", "transport_error", "rcon_transport_failure", "", errors.New("private transport output")},
 		{"forceload_add", "unknown_dimension", "dimension_unavailable", "Unknown dimension 'minecraft:overworld'", nil},
-		{"forceload_add", "ticket_unverified", "chunk_loading_failed", "", nil},
 		{"chunk_ready", "command_deadline", "timeout", "", context.DeadlineExceeded},
 		{"setblock", "block_change_unconfirmed", "setblock_rejected", "Could not set the block", nil},
 		{"setblock", "unexpected_response", "setblock_unverified", "", nil},

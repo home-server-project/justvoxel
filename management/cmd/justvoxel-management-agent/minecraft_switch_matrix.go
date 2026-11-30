@@ -267,6 +267,9 @@ func (s *server) switchMatrixApply(ctx context.Context, parent, id, target, vers
 		return operationJournal{}, release, errSwitchMatrixProfile
 	}
 	refused := action == "clone" && !plan.Clone || action == "convert" && !plan.Convert
+	if refused && plan.Diagnostic != "" {
+		release.Verification = plan.Diagnostic
+	}
 	profile := len(reviewed) == 1 && reviewed[0].Profile != ""
 	if refused && plan.MatrixPolicyBlocked && !profile {
 		return operationJournal{}, release, errSwitchMatrixPolicy

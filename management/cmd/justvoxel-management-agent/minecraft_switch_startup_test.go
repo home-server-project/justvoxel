@@ -60,12 +60,42 @@ func TestSwitchStartupPromptSession(t *testing.T) {
 func TestSwitchStartupConfirmationRequiresLiveReview(t *testing.T) {
 	e := minecraftSwitchEvidence{OperationID: "child", Source: "jv-a1b2c3", Action: "clone", Target: "leaf", Version: "26.3"}
 	p := minecraftSwitchPlan{InstanceID: e.Source, Target: e.Target, Version: e.Version, Fingerprint: testMinecraftResetFingerprint, Clone: true}
+	request := minecraftSwitchRequest{Action: e.Action, Target: e.Target, Fingerprint: p.Fingerprint, Confirm: true}
 	j := operationJournal{OperationID: e.OperationID, InstanceID: e.Source, OperationType: operationTypeMinecraftSwitch,
 		State: operationRunning, Stage: "converting",
-		PlanFingerprint: switchActionFingerprint(minecraftSwitchRequest{Action: e.Action, Target: e.Target, Fingerprint: p.Fingerprint})}
-	if !switchStartupAuthorized(j, e, p) {
+		PlanFingerprint: switchActionFingerprint(request)}
+	if !switchStartupAuthorized(j, e, p, request) {
 		t.Fatal("the reviewed live Switch did not authorize startup")
 	}
+	for _, matrix := range []bool{false, true} {
+		for _, crossplay := range []string{"", "java", "preserve"} {
+			for _, exclusions := range []bool{false, true} {
+				reviewed, journal := request, j
+				reviewed.Crossplay, reviewed.AcceptExclusions = crossplay, exclusions
+				journal.PlanFingerprint = switchActionFingerprint(reviewed)
+				if matrix {
+					journal.MatrixParent = "01234567-89ab-4cde-8fab-0123456789ab"
+				}
+				if !switchStartupAuthorized(journal, e, p, reviewed) {
+					t.Fatalf("valid review refused: matrix=%t crossplay=%q exclusions=%t", matrix, crossplay, exclusions)
+				}
+				changed := reviewed
+				changed.AcceptExclusions = !changed.AcceptExclusions
+				if switchStartupAuthorized(journal, e, p, changed) {
+					t.Fatal("changed exclusion consent authorized startup")
+				}
+				changed = reviewed
+				changed.Crossplay = "java"
+				if crossplay == "java" {
+					changed.Crossplay = "preserve"
+				}
+				if switchStartupAuthorized(journal, e, p, changed) {
+					t.Fatal("changed cross-play choice authorized startup")
+				}
+			}
+		}
+	}
+
 	for _, change := range []func(*operationJournal){
 		func(j *operationJournal) { j.State = operationNeedsAttention },
 		func(j *operationJournal) { j.Stage = "queued" },
@@ -74,12 +104,12 @@ func TestSwitchStartupConfirmationRequiresLiveReview(t *testing.T) {
 	} {
 		foreign := j
 		change(&foreign)
-		if switchStartupAuthorized(foreign, e, p) {
+		if switchStartupAuthorized(foreign, e, p, request) {
 			t.Fatal("startup accepted missing or foreign review authority")
 		}
 	}
 	s := &server{}
-	if _, err := s.confirmSwitchStartupMigration(context.Background(), e, p, instanceRuntimeRecord{}, "Survival-backup-vanilla-2026-03-06-0015.tar.gz", time.Now()); err == nil {
+	if _, err := s.confirmSwitchStartupMigration(context.Background(), e, p, instanceRuntimeRecord{}, "Survival-backup-vanilla-2026-03-06-0015.tar.gz", time.Now(), request); switchRuntimeDiagnostic(err) != "startup_authorization_unverified" {
 		t.Fatal("startup accepted missing operation evidence")
 	}
 }

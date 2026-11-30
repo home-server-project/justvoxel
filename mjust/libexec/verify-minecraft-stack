@@ -44,7 +44,16 @@ case "${MINECRAFT_SERVER_TYPE-paper}" in spigot|forge|neoforge|fabric|quilt) rco
 if [[ ${switch_verification} == yes ]]; then rcon_timeout=900; fi
 wait_for_rcon "${rcon_timeout}" || {
     if [[ $? == 2 ]]; then
-        verification_failed 51 'ERROR: Minecraft service stopped before RCON became ready.'
+        result=51
+        if [[ ${switch_verification} == yes ]]; then
+            case $(timeout 5s systemctl show --property=Result --value -- "${JV_INSTANCE_UNIT}" 2>/dev/null) in
+                oom-kill) result=53 ;;
+                exit-code) result=54 ;;
+                signal|core-dump) result=55 ;;
+                timeout) result=56 ;;
+            esac
+        fi
+        verification_failed "${result}" 'ERROR: Minecraft service stopped before RCON became ready.'
     fi
     verification_failed 49 'ERROR: Minecraft RCON is not ready.'
 }

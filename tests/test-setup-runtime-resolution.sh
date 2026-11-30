@@ -166,14 +166,36 @@ matrix="$(resolve_switch_matrix_java_release neoforge 26.3)"
 jq -e --argjson ordinary "${ordinary}" '.outcome == "AVAILABLE" and .runtime == $ordinary and .runtime.loader == "26.3.0.99"' <<< "${matrix}" >/dev/null
 jq -e '.outcome == "UNSUPPORTED" and (has("runtime") | not)' \
     <<< "$(neo_fixture=absent resolve_switch_matrix_java_release neoforge 26.3)" >/dev/null
-for failure in tls timeout malformed beta_only missing_artifact invalid_artifact; do
+neo_fixture=beta_only reject resolve_setup_java_runtime neoforge pinned 26.3
+jq -e '.outcome == "NO_ELIGIBLE_STABLE_ARTIFACT" and (has("runtime") | not)' \
+    <<< "$(neo_fixture=beta_only resolve_switch_matrix_java_release neoforge 26.3)" >/dev/null
+for failure in tls timeout malformed missing_artifact invalid_artifact; do
     case "${failure}" in
         tls) reason=publisher_request_failed ;;
         timeout) reason=publisher_request_timeout ;;
         malformed|invalid_artifact) reason=publisher_response_invalid ;;
-        beta_only|missing_artifact) reason=publisher_selection_unverified ;;
+        missing_artifact) reason=publisher_selection_unverified ;;
     esac
     neo_fixture=${failure} reject resolve_setup_java_runtime neoforge pinned 26.3
     jq -e --arg reason "${reason}" '.outcome == "UNVERIFIED" and .verification == $reason' \
         <<< "$(neo_fixture=${failure} resolve_switch_matrix_java_release neoforge 26.3)" >/dev/null
 done
+
+# A Switch lookup retries the same publisher request once for transient HTTP
+# failures. An authoritative 404 returns immediately.
+publisher_attempts="$(mktemp)"
+trap 'rm -f -- "${publisher_attempts}"' EXIT
+curl() {
+    printf 'attempt\n' >> "${publisher_attempts}"
+    if [[ ${response_kind} == missing ]]; then printf '\n404'; return 22; fi
+    if [[ $(wc -l < "${publisher_attempts}") == 1 ]]; then printf '\n503'; return 22; fi
+    printf '{"verified":true}\n200'
+}
+response_kind=transient
+response="$(classify_exact_release=1 retry_exact_release_transport=1 java_exact_publisher_response -fsSL https://example.invalid/artifact)"
+jq -e '.verified == true' <<< "${response}" >/dev/null
+[[ $(wc -l < "${publisher_attempts}") == 2 ]]
+: > "${publisher_attempts}"
+response_kind=missing status=0
+classify_exact_release=1 retry_exact_release_transport=1 java_exact_publisher_response -fsSL https://example.invalid/artifact || status=$?
+[[ ${status} == 3 && $(wc -l < "${publisher_attempts}") == 1 ]]

@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Select exact releases for two fixed fixture projects using the same catalog,
@@ -134,15 +132,7 @@ func (s *server) seedSwitchMatrixManagedContent(ctx context.Context, parent, id 
 	}
 	// A genuine plugin JAR in mods/ represents foreign executable content.
 	// A Paper-family server ignores that directory. Switch still inventories it.
-	root, err := openPluginDataDirectory(data)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if err = unix.Mkdirat(int(root.Fd()), "mods", 0755); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	mods, err := openContentDirectory(data, "mods")
+	mods, err := openAddonDirectory(data, "mods", true)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,23 @@
 #!/usr/bin/bash
 # Offline fixtures for exact official metadata and bounded recommendation search.
 # This script is written for separate verification; it does not access an appliance.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "%s:%s: exit %s in %s (software=%s fixture=%s history=%s latest=%s catalog=%s)\n" "${BASH_SOURCE[0]}" "${LINENO}" "$?" "${BASH_COMMAND}" "${software:-unset}" "${fixture:-unset}" "${history_fixture:-unset}" "${latest_fixture:-unset}" "${catalog_fixture:-unset}" >&2' ERR
 repo_root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 source "${repo_root}/mjust/libexec/common.sh"
-reject() { if "$@"; then echo 'Unsupported fork version accepted' >&2; exit 1; fi; }
+reject() {
+    if "$@"; then
+        printf 'Unexpected success for %s with fixture %s\n' "$*" "${fixture}" >&2
+        exit 1
+    fi
+}
+assert_json() {
+    local label="$1" filter="$2" result="$3"
+    if ! jq -e "${filter}" <<< "${result}" >/dev/null; then
+        printf '%s: expected %s, got %s\n' "${label}" "${filter}" "${result}" >&2
+        return 1
+    fi
+}
 fixture=valid
 curl() {
     [[ ${fixture} != offline ]] || return 22
@@ -22,7 +35,7 @@ curl() {
             case "${fixture}" in
                 reobf|both|ambiguous|nonrelease|malformed|zero|negative|string|fractional|absolute|backslash)
                     jq -cn --arg fixture "${fixture}" '
-                        {result:"SUCCESS",number:39,artifacts:[{fileName:"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar",relativePath:"build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]} |
+                        {result:"SUCCESS",number:39,artifacts:[{fileName:"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar",relativePath:"pufferfish-server/build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]} |
                         if $fixture == "reobf" then .artifacts |= map(.fileName |= sub("mojmap";"reobf") | .relativePath |= sub("mojmap";"reobf"))
                         elif $fixture == "both" then .artifacts += [(.artifacts[0] | .fileName |= sub("mojmap";"reobf") | .relativePath |= sub("mojmap";"reobf"))]
                         elif $fixture == "ambiguous" then .artifacts += [{fileName:"pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-reobf.jar",relativePath:"pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-reobf.jar"}]
@@ -35,9 +48,9 @@ curl() {
                         elif $fixture == "absolute" then .artifacts[0].relativePath="/" + .artifacts[0].relativePath
                         elif $fixture == "backslash" then .artifacts[0].relativePath="..\\" + .artifacts[0].fileName else . end' ;;
                 empty) printf '%s' '{"result":"SUCCESS","number":39,"artifacts":[]}' ;;
-                failed) printf '%s' '{"result":"FAILURE","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
+                failed) printf '%s' '{"result":"FAILURE","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"pufferfish-server/build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
                 unsafe) printf '%s' '{"result":"SUCCESS","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"../pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
-                *) printf '%s' '{"result":"SUCCESS","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
+                *) printf '%s' '{"result":"SUCCESS","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"pufferfish-server/build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
             esac ;;
         'https://api.github.com/repos/Winds-Studio/Leaf/releases?per_page=100&page=1')
             jq -cn --arg fixture "${fixture}" '
@@ -133,12 +146,12 @@ reject java_server_version_available pufferfish 26.3
 reject resolve_setup_java_runtime pufferfish pinned 26.3
 # A single usable identity, official release, safe path and positive integer
 # build are mandatory even when another archived JAR looks plausible.
-for fixture in ambiguous nonrelease malformed zero negative string fractional absolute backslash; do
+for fixture in both ambiguous nonrelease malformed zero negative string fractional absolute backslash; do
     reject resolve_setup_java_runtime pufferfish recommended ''
     reject java_server_version_available pufferfish 1.21.10
 done
 
-for fixture in reobf both; do
+for fixture in valid reobf; do
     java_server_version_available pufferfish 1.21.10
     selected="$(resolve_setup_java_runtime pufferfish recommended '')"
     jq -e '.game == "1.21.10" and .pufferfish_build == 39' <<< "${selected}" >/dev/null
@@ -152,6 +165,13 @@ reject resolve_setup_java_runtime pufferfish recommended ''
 curl() {
     local exact=no
     if [[ ${1:-} == --write-out ]]; then exact=yes; shift 2; fi
+    local latest='{"number":39,"result":"SUCCESS","artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"pufferfish-server/build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}'
+    local older='{"number":32,"result":"SUCCESS","artifacts":[{"fileName":"pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-reobf.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-reobf.jar"}]}'
+    case "${latest_fixture:-valid}" in
+        empty) latest="$(jq -c '.artifacts=[]' <<< "${latest}")" ;;
+        malformed) latest="$(jq -c '.artifacts=[null]' <<< "${latest}")" ;;
+        both) latest="$(jq -c '.artifacts += [(.artifacts[0] | .fileName |= sub("mojmap";"reobf") | .relativePath |= sub("mojmap";"reobf"))]' <<< "${latest}")" ;;
+    esac
     case "${*: -1}" in
         */version_manifest_v2.json)
             printf '%s' '{"latest":{"release":"26.45.7"},"versions":[{"id":"26.45.7","type":"release"},{"id":"26.3","type":"release"},{"id":"1.21.11","type":"release"},{"id":"1.21.10","type":"release"},{"id":"1.21.8","type":"release"}]}' ;;
@@ -167,16 +187,21 @@ curl() {
                 timeout) printf '\n000'; return 28 ;;
             esac ;;
         https://ci.pufferfish.host/job/Pufferfish-1.21/lastSuccessfulBuild/api/json)
-            printf '%s' '{"result":"SUCCESS","number":39,"artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
+            printf '%s' "${latest}" ;;
         https://ci.pufferfish.host/job/Pufferfish-1.21/api/json)
             case "${history_fixture:-incomplete}" in
-                incomplete) jq -nc '{name:"Pufferfish-1.21",builds:[range(23;40)|{number:.,result:"SUCCESS",artifacts:[]}]}' ;;
-                complete) printf '%s' '{"name":"Pufferfish-1.21","builds":[{"number":39,"result":"SUCCESS","artifacts":[{"fileName":"pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.10-R0.1-SNAPSHOT-mojmap.jar"}]},{"number":32,"result":"SUCCESS","artifacts":[{"fileName":"pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-1.21.8-R0.1-SNAPSHOT-mojmap.jar"}]}]}' ;;
+                incomplete|complete|changed|ambiguous)
+                    jq -nc --argjson latest "${latest}" --argjson older "${older}" --arg history "${history_fixture:-incomplete}" '
+                        {name:"Pufferfish-1.21",firstBuild:{number:32},lastBuild:{number:39},builds:[$latest,$older]} |
+                        if $history == "incomplete" then .firstBuild.number=1
+                        elif $history == "changed" then .builds[0].artifacts=[]
+                        elif $history == "ambiguous" then .builds[1].artifacts += .builds[1].artifacts
+                        else . end' ;;
                 malformed) printf '%s' '{"name":"different-job","builds":[]}' ;;
                 timeout) printf '\n000'; return 28 ;;
             esac ;;
         https://ci.pufferfish.host/job/Pufferfish-26.3/api/json)
-            jq -nc '{name:"Pufferfish-26.3",builds:[range(1;18)|{number:.,result:"SUCCESS",artifacts:[]}]}' ;;
+            jq -nc '{name:"Pufferfish-26.3",firstBuild:{number:1},lastBuild:{number:80},builds:([range(16;81)|{number:.,result:"SUCCESS",artifacts:[]}]|reverse)}' ;;
         https://ci.pufferfish.host/job/Pufferfish-26.45/lastSuccessfulBuild/api/json)
             printf '%s' '{"result":"SUCCESS","number":87,"artifacts":[{"fileName":"pufferfish-paperclip-26.45.7-R0.1-SNAPSHOT-mojmap.jar","relativePath":"build/libs/pufferfish-paperclip-26.45.7-R0.1-SNAPSHOT-mojmap.jar"}]}' ;;
         *) return 22 ;;
@@ -191,6 +216,22 @@ jq -e '.outcome == "AVAILABLE" and .runtime.game == "1.21.8" and .runtime.puffer
     <<< "$(history_fixture=complete resolve_switch_matrix_java_release pufferfish 1.21.8)" >/dev/null
 jq -e '.game == "1.21.8" and .pufferfish_build == 32' \
     <<< "$(history_fixture=complete resolve_setup_java_runtime pufferfish pinned 1.21.8)" >/dev/null
+assert_json 'exact release found in a retained history prefix' '.outcome == "AVAILABLE" and .runtime.pufferfish_build == 32' \
+    "$(resolve_switch_matrix_java_release pufferfish 1.21.8)"
+assert_json 'empty latest archive with an older exact artifact' '.outcome == "AVAILABLE" and .runtime.pufferfish_build == 32' \
+    "$(latest_fixture=empty history_fixture=complete resolve_switch_matrix_java_release pufferfish 1.21.8)"
+assert_json 'empty latest archive and complete nonmatching history' '.outcome == "UNAVAILABLE"' \
+    "$(latest_fixture=empty history_fixture=complete resolve_switch_matrix_java_release pufferfish 1.21.10)"
+assert_json 'empty latest archive and incomplete history' '.outcome == "UNVERIFIED" and .verification == "publisher_selection_unverified"' \
+    "$(latest_fixture=empty resolve_switch_matrix_java_release pufferfish 1.21.10)"
+for issue in both malformed; do
+    assert_json "latest archive fixture ${issue}" '.outcome == "UNVERIFIED" and .verification == "publisher_response_invalid"' \
+        "$(latest_fixture=${issue} history_fixture=complete resolve_switch_matrix_java_release pufferfish 1.21.8)"
+done
+assert_json 'history archive is ambiguous' '.outcome == "UNVERIFIED" and .verification == "publisher_response_invalid"' \
+    "$(history_fixture=ambiguous resolve_switch_matrix_java_release pufferfish 1.21.8)"
+assert_json 'history disagrees with the latest successful build' '.outcome == "UNVERIFIED" and .verification == "publisher_selection_unverified"' \
+    "$(history_fixture=changed resolve_switch_matrix_java_release pufferfish 1.21.8)"
 for issue in malformed timeout; do
     case "${issue}" in
         malformed) reason=publisher_response_invalid ;;

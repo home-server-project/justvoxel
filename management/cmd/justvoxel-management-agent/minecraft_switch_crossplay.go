@@ -167,8 +167,25 @@ func (b *instanceRuntimeBackend) installSwitchCloneCrossplay(ctx context.Context
 	return nil
 }
 
-// Only a failed, owned clone can reach this path. Its complete data tree is
-// about to be retired, so an interrupted installer need not restore its JARs.
+// The caller holds the maintenance lock and has verified the stopped
+// instance and its storage. Recover only this instance's staged publication.
+func (b *instanceRuntimeBackend) recoverRetiringCrossplayStaging(ctx context.Context, record instanceRuntimeRecord) error {
+	dir, _, _ := b.paths(record.Runtime.ID)
+	if _, err := os.Lstat(filepath.Join(dir, "crossplay-staging")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", "env", "JUSTVOXEL_MAINTENANCE_LOCK_HELD=1",
+		"/usr/libexec/justvoxel/mjust/instance-crossplay-start", record.Runtime.ID, "--switch-retire")
+	if err != nil {
+		return errInstanceRecovery
+	}
+	return nil
+}
+
+// Only a failed, owned clone can reach this path. The whole verified clone
+// will be retired, including any canonical private staging left by its installer.
 func (s *server) retireSwitchCloneCrossplay(ctx context.Context, e minecraftSwitchEvidence, record instanceRuntimeRecord) error {
 	if !e.CloneCrossplayInstall {
 		return nil
@@ -179,17 +196,22 @@ func (s *server) retireSwitchCloneCrossplay(ctx context.Context, e minecraftSwit
 	if _, err := os.Lstat(stagingPath); err == nil {
 		staging, err := b.privateDirectory(stagingPath, false)
 		if err != nil {
-			return errInstanceRecovery
-		}
-		staging.Close()
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return errInstanceRecovery
-		}
-		err = root.RemoveAll("crossplay-staging")
-		root.Close()
-		if err != nil {
-			return errInstanceRecovery
+			// Older Agent starts could leave a private directory with the
+			// Agent group. Use the exact staging rollback contract for it.
+			if b.storage(ctx, "validate", record) != nil || b.recoverRetiringCrossplayStaging(ctx, record) != nil {
+				return errInstanceRecovery
+			}
+		} else {
+			staging.Close()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				return errInstanceRecovery
+			}
+			err = root.RemoveAll("crossplay-staging")
+			root.Close()
+			if err != nil {
+				return errInstanceRecovery
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return errInstanceRecovery
@@ -202,6 +224,14 @@ func (s *server) retireSwitchCloneCrossplay(ctx context.Context, e minecraftSwit
 		return nil
 	} else if err != nil {
 		return errInstanceRecovery
+	}
+	if _, err := b.readPrivate(ownership); err != nil {
+		if b.storage(ctx, "validate", record) != nil {
+			return errInstanceRecovery
+		}
+		if hash, err := b.retiringCrossplayOwnership(ctx, record, ""); err != nil || hash == "" {
+			return errInstanceRecovery
+		}
 	}
 	owned, err := runtimeOwnedModComponents(pluginServerContext{InstanceID: e.CloneID, ServerType: record.Runtime.Software}, record.Storage.DataPath)
 	platform := switchCrossplayPlatform(record.Runtime.Software)

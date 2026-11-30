@@ -357,6 +357,45 @@ class IndependentRestore(unittest.TestCase):
                 result=self.restore('plan',ok=False)
                 self.assertEqual(json.loads(result.stdout),{'error':code})
 
+    def test_freshly_provisioned_empty_source_uses_cold_backup_and_clone_restore(self):
+        import shutil
+        source, clone = 'jv-aaaaaa', 'jv-bbbbbb'
+        prerequisites = (REPO/'mjust/libexec/instance-runtime-prerequisites').read_text().replace(
+            '/usr/libexec/justvoxel/mjust/common.sh', str(self.helpers/'common.sh'))
+        helper = self.helpers/'instance-runtime-prerequisites'
+        self.tool(helper, prerequisites)
+        with (self.helpers/'common.sh').open('a') as stream:
+            stream.write('require_root() { [[ $EUID == 0 ]]; }\n')
+        shutil.rmtree(self.data.parent)
+        self.data.parent.parent.chmod(0o700)
+        self.other.parent.parent.chmod(0o700)
+        os.chown(self.other.parent, 1000, 1000)
+        for identity, software in ((source, 'vanilla'), (clone, 'purpur')):
+            config = self.configs/identity/'config.json'
+            record = json.loads(config.read_text())
+            record['runtime'].update(software=software,version='26.3',version_policy='pinned',start_on_boot=False)
+            self.private(config, json.dumps(record))
+        provision = subprocess.run(['bash',str(helper),'provision',source,str(self.root/'storage'),
+                                    str(self.data),'','','','1000','1000'],env=self.env,capture_output=True,text=True,timeout=20)
+        self.assertEqual(provision.returncode, 0, provision.stderr)
+        self.assertEqual(list(self.data.iterdir()), [])
+        source_inode = self.data.stat().st_ino
+        proof = json.loads(self.restore('switch-initial-data', archive='').stdout)['fingerprint']
+        self.run_helper('create', source)
+        self.archive = next(item['archive'] for item in self.inventory(source) if item['software'] == 'vanilla')
+        with tarfile.open(self.backups/source/self.archive) as archive:
+            self.assertEqual(archive.getnames(), ['data'])
+        args = dict(identity=clone, clone_source=source)
+        self.assertEqual(json.loads(self.restore('plan', ok=False, **args).stdout), {'error':'invalid_archive_world'})
+        plan = self.plan(**args, initialization=proof)
+        self.restore('prepare', plan['fingerprint'], **args, initialization=proof)
+        self.restore('shutdown', identity=clone)
+        self.restore('activate', identity=clone)
+        self.assertEqual(list(self.other.parent.iterdir()), [])
+        self.assertEqual(self.data.stat().st_ino, source_inode)
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertEqual(json.loads(self.restore('switch-initial-data', archive='').stdout)['fingerprint'], proof)
+
     def test_verified_initial_leaf_archive_is_private_to_switch_clone(self):
         import shutil
         source, clone='jv-aaaaaa','jv-bbbbbb'

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,12 +22,18 @@ import (
 )
 
 func TestSwitchMatrixProductionFixtureCreation(t *testing.T) {
-	t.Run("legacy fixture retirement", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, false, false) })
-	t.Run("stopped source retirement after reboot", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, true, false) })
-	t.Run("transient fixture shutdown recovery", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, false, true) })
+	t.Run("legacy fixture retirement", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, false, false, false) })
+	t.Run("stopped source retirement after reboot", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, true, false, false) })
+	t.Run("transient fixture shutdown recovery", func(t *testing.T) { testSwitchMatrixProductionFixtureCreation(t, false, true, false) })
+	t.Run("legacy crossplay recovery action", func(t *testing.T) {
+		if os.Getuid() != 0 || os.Getgid() != 0 {
+			t.Skip("legacy root and Agent group ownership requires root")
+		}
+		testSwitchMatrixProductionFixtureCreation(t, false, false, true)
+	})
 }
 
-func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic bool) {
+func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic, legacyCrossplay bool) {
 	f := newInstanceActivationFixture(t)
 	// The running source stays admitted while the second fixture reserves Clone capacity.
 	f.snapshot.TotalMemoryMiB = 16384
@@ -63,6 +70,18 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		t.Fatal("expected a stopped fixture at the smoke Clone target version")
 	}
 	fixtureCases := []switchMatrixCase{sourceCase, manifest.Cases[targetFixture]}
+	if legacyCrossplay {
+		i := slices.IndexFunc(manifest.Cases, func(c switchMatrixCase) bool {
+			return c.ID == "fabric.neoforge.clone.26_1_plus.crossplay.running"
+		})
+		if i < 0 {
+			t.Fatal("missing historical case")
+		}
+		sourceCase = manifest.Cases[i]
+		target := sourceCase
+		target.Source, target.SourceRelease, target.SourceState = sourceCase.Target, sourceCase.TargetRelease, "stopped"
+		fixtureCases = []switchMatrixCase{sourceCase, target}
+	}
 	var fixtureIndex int
 	var ids []string
 	failFixture := func(step string) {
@@ -111,6 +130,22 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 	backupReplaced := false
 	var shutdownHash string
 	var failNextStop bool
+	var ownershipHelper, legacyArtifact string
+	var legacyReceiptHash string
+	legacyRepairs := 0
+	const agentGID = 24027
+	if legacyCrossplay {
+		raw, err := os.ReadFile("../../../mjust/libexec/managed-crossplay-mod-ownership")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Supply the appliance's Agent group lookup inside this fixture only.
+		ownershipHelper = filepath.Join(t.TempDir(), "managed-crossplay-mod-ownership")
+		helper := strings.ReplaceAll(string(raw), "grp.getgrnam('justvoxel-web').gr_gid", strconv.Itoa(agentGID))
+		if err := os.WriteFile(ownershipHelper, []byte(helper), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	type provisionedFixture struct {
 		record instanceRuntimeRecord
 		data   switchMatrixDataIdentity
@@ -122,6 +157,9 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		case instanceRuntimeHelper:
 			if args[0] == "version" {
 				verifiedVersion[args[1]+"/"+args[2]]++
+			}
+			if legacyCrossplay && args[0] == "crossplay" {
+				return nil, nil
 			}
 		case "podman":
 			switch args[0] {
@@ -159,6 +197,27 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 				return []byte("0\n"), nil
 			}
 		case "nsenter":
+			if len(args) >= 3 && args[2] == matrixCrossplayOwnershipHelper {
+				if !legacyCrossplay || (len(args) != 8 && len(args) != 9) || args[0] != "--mount=/proc/1/ns/mnt" ||
+					args[1] != "--" || args[7] != "true" {
+					failFixture("unexpected mod ownership command")
+				}
+				id := filepath.Base(filepath.Dir(args[6]))
+				p, ok := provisioned[id]
+				if !ok || args[4] != p.record.Runtime.Software || args[5] != p.record.Storage.DataPath ||
+					args[6] != filepath.Join(b.root, id, "crossplay-mods.json") ||
+					(args[3] != "retire-verify" && args[3] != "retire-recover") {
+					failFixture("mod ownership command escaped the owned fixture")
+				}
+				out, err := exec.CommandContext(ctx, "bash", append([]string{ownershipHelper}, args[3:]...)...).Output()
+				if err == nil && args[3] == "retire-recover" {
+					if id != ids[1] || strings.TrimSpace(string(out)) != legacyReceiptHash {
+						failFixture("mod recovery did not verify the exact legacy Clone receipt")
+					}
+					legacyRepairs++
+				}
+				return out, err
+			}
 			if len(args) < 12 || args[0] != "--mount=/proc/1/ns/mnt" || args[1] != "--" {
 				failFixture("unexpected fixture storage command")
 			}
@@ -237,6 +296,9 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 					}
 					if args[12] != dataIdentity(path) {
 						failFixture("cleanup attempted to remove data without the exact inode")
+					}
+					if legacyCrossplay {
+						return nil, os.RemoveAll(path)
 					}
 					return nil, os.Remove(path)
 				}
@@ -381,7 +443,7 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		record, err := o.switchMatrixOwnedRuntime(ctx, j.OperationID, id)
 		_, didProvision := provisioned[id]
 		if err != nil || record.Runtime.RCONPassword != config.RCONPassword ||
-			!record.Runtime.MatrixFixture || !record.Runtime.PreserveContent || !didProvision ||
+			!record.Runtime.MatrixFixture || record.Runtime.PreserveContent == c.Crossplay || !didProvision ||
 			verifiedVersion[c.Source+"/"+c.Version] != 1 {
 			failFixture("published runtime does not match the reserved fixture")
 		}
@@ -444,6 +506,35 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		status, err = b.observeRaw(ctx, id)
 		if err != nil || status.State != state {
 			failFixture("verified fixture did not return to its required state")
+		}
+		if legacyCrossplay {
+			mods := filepath.Join(record.Storage.DataPath, "mods")
+			if err := os.Mkdir(mods, 0750); err != nil {
+				t.Fatal(err)
+			}
+			names := []string{"Geyser-Fabric.jar", "floodgate-fabric.jar", "fabric-api.jar"}
+			if i == 1 {
+				names = []string{"Geyser-NeoForge.jar", "floodgate-neoforge.jar"}
+				legacyArtifact = filepath.Join(mods, names[0])
+			}
+			hashes := make(map[string]string, len(names))
+			for _, name := range names {
+				if err := os.WriteFile(filepath.Join(mods, name), []byte(name), 0644); err != nil {
+					t.Fatal(err)
+				}
+				hashes[name] = instanceHash([]byte(name))
+			}
+			modPath := filepath.Join(b.root, id, "crossplay-mods.json")
+			raw := mustSwitchJSON(map[string]any{"schema": 1, "platform": c.Source, "artifacts": hashes})
+			if err := os.WriteFile(modPath, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				legacyReceiptHash = instanceHash(raw)
+				if err := os.Chown(modPath, 0, agentGID); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
 	fixtureIndex = 0
@@ -567,8 +658,10 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		failFixture("cleanup did not refuse substituted fixture storage")
 	}
 	substituted = ""
-	if _, err := s.closeSwitchMatrixCase(ctx, j.OperationID, 1); err != nil {
-		failFixture("exact clone fixture cleanup failed")
+	if !legacyCrossplay {
+		if _, err := s.closeSwitchMatrixCase(ctx, j.OperationID, 1); err != nil {
+			failFixture("exact clone fixture cleanup failed")
+		}
 	}
 	fixtureIndex = 0
 	o.holdSwitchMatrixRun(j.OperationID)
@@ -577,9 +670,14 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 		failFixture("parent did not enter matrix recovery")
 	}
 	cases := []switchMatrixCase{sourceCase}
-	if err = o.saveSwitchMatrixRun(switchMatrixRun{Schema: 1, ID: j.OperationID, State: "needs_attention", Cases: cases,
-		Results: []switchMatrixCaseResult{{Outcome: matrixFailed, ChildOperation: child.OperationID, Original: "failed",
-			Cleanup: "unresolved", ClosureReason: "fixture_closure_unverified"}}}); err != nil {
+	results := []switchMatrixCaseResult{{Outcome: matrixFailed, ChildOperation: child.OperationID, Original: "failed",
+		Cleanup: "unresolved", ClosureReason: "fixture_closure_unverified"}}
+	if legacyCrossplay {
+		cases = append(cases, manifest.Cases[smoke])
+		results[0].Stage, results[0].Reason, results[0].Runtime = "target_world", "world_markers_unverified", "verified"
+		results = append(results, switchMatrixCaseResult{Outcome: matrixPending})
+	}
+	if err = o.saveSwitchMatrixRun(switchMatrixRun{Schema: 1, ID: j.OperationID, State: "needs_attention", Cases: cases, Results: results}); err != nil {
 		failFixture("could not persist the unresolved matrix result")
 	}
 	dir, envPath, quadletPath := b.paths(source.Runtime.ID)
@@ -589,83 +687,118 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic b
 	if err = b.writeJSON(configPath, legacy, true); err != nil {
 		failFixture("could not reproduce the legacy firewall encoding")
 	}
-	reject := func(scenario string) {
-		t.Helper()
-		before, err := switchMatrixConfigHash(source.Runtime.ID)
-		if err != nil {
-			failFixture("could not hash the source before recovery for " + scenario)
+	verifyFirewallRefusals := func() {
+		reject := func(scenario string) {
+			t.Helper()
+			before, err := switchMatrixConfigHash(source.Runtime.ID)
+			if err != nil {
+				failFixture("could not hash the source before recovery for " + scenario)
+			}
+			if err = s.recoverSwitchMatrixRun(j.OperationID); !errors.Is(err, errInstanceRecovery) {
+				failFixture("recovery did not refuse " + scenario)
+			}
+			after, err := switchMatrixConfigHash(source.Runtime.ID)
+			if err != nil || after != before || f.states[source.Runtime.ID] != "active" {
+				failFixture("recovery modified a fixture before verifying ownership for " + scenario)
+			}
 		}
-		if err = s.recoverSwitchMatrixRun(j.OperationID); !errors.Is(err, errInstanceRecovery) {
-			failFixture("recovery did not refuse " + scenario)
+		changed := legacy
+		changed.Runtime.MaxPlayers++
+		if err = b.writeJSON(configPath, changed, true); err != nil {
+			failFixture("could not write changed runtime settings")
 		}
-		after, err := switchMatrixConfigHash(source.Runtime.ID)
-		if err != nil || after != before || f.states[source.Runtime.ID] != "active" {
-			failFixture("recovery modified a fixture before verifying ownership for " + scenario)
+		reject("changed runtime settings")
+		if err = b.writeJSON(configPath, legacy, true); err != nil {
+			failFixture("could not restore the legacy firewall encoding")
+		}
+		substituted = source.Runtime.ID
+		reject("substituted data parent")
+		substituted = ""
+		replacedData = source.Runtime.ID
+		reject("replaced data inode")
+		replacedData = ""
+		backupReplaced = true
+		reject("replaced backup namespace")
+		backupReplaced = false
+		for _, path := range []string{envPath, quadletPath} {
+			raw, err := b.readPrivate(path)
+			if err != nil {
+				failFixture("could not read " + filepath.Base(path))
+			}
+			if err = b.writePrivate(path, append(slices.Clone(raw), '\n'), true); err != nil {
+				failFixture("could not change " + filepath.Base(path))
+			}
+			reject("changed " + filepath.Base(path))
+			if err = b.writePrivate(path, raw, true); err != nil {
+				failFixture("could not restore " + filepath.Base(path))
+			}
+		}
+		unrelated := e
+		unrelated.OperationID = j.OperationID
+		if err = b.writeJSON(switchEvidencePath(child.OperationID), unrelated, true); err != nil {
+			failFixture("could not write unrelated child operation evidence")
+		}
+		reject("unrelated child operation evidence")
+		if err = saveSwitchEvidence(e); err != nil {
+			failFixture("could not restore completed child operation evidence")
+		}
+		wrongSaved := source
+		wrongSaved.Firewall = nil
+		unrelated = e
+		unrelated.SourceRecord = &wrongSaved
+		if err = saveSwitchEvidence(unrelated); err != nil {
+			failFixture("could not write child evidence with the wrong firewall encoding")
+		}
+		reject("saved source with the wrong firewall encoding")
+		if err = saveSwitchEvidence(e); err != nil {
+			failFixture("could not restore completed child operation evidence")
 		}
 	}
-	changed := legacy
-	changed.Runtime.MaxPlayers++
-	if err = b.writeJSON(configPath, changed, true); err != nil {
-		failFixture("could not write changed runtime settings")
-	}
-	reject("changed runtime settings")
-	if err = b.writeJSON(configPath, legacy, true); err != nil {
-		failFixture("could not restore the legacy firewall encoding")
-	}
-	substituted = source.Runtime.ID
-	reject("substituted data parent")
-	substituted = ""
-	replacedData = source.Runtime.ID
-	reject("replaced data inode")
-	replacedData = ""
-	backupReplaced = true
-	reject("replaced backup namespace")
-	backupReplaced = false
-	for _, path := range []string{envPath, quadletPath} {
-		raw, err := b.readPrivate(path)
-		if err != nil {
-			failFixture("could not read " + filepath.Base(path))
-		}
-		if err = b.writePrivate(path, append(slices.Clone(raw), '\n'), true); err != nil {
-			failFixture("could not change " + filepath.Base(path))
-		}
-		reject("changed " + filepath.Base(path))
-		if err = b.writePrivate(path, raw, true); err != nil {
-			failFixture("could not restore " + filepath.Base(path))
-		}
-	}
-	unrelated := e
-	unrelated.OperationID = j.OperationID
-	if err = b.writeJSON(switchEvidencePath(child.OperationID), unrelated, true); err != nil {
-		failFixture("could not write unrelated child operation evidence")
-	}
-	reject("unrelated child operation evidence")
-	if err = saveSwitchEvidence(e); err != nil {
-		failFixture("could not restore completed child operation evidence")
-	}
-	wrongSaved := source
-	wrongSaved.Firewall = nil
-	unrelated = e
-	unrelated.SourceRecord = &wrongSaved
-	if err = saveSwitchEvidence(unrelated); err != nil {
-		failFixture("could not write child evidence with the wrong firewall encoding")
-	}
-	reject("saved source with the wrong firewall encoding")
-	if err = saveSwitchEvidence(e); err != nil {
-		failFixture("could not restore completed child operation evidence")
+	if !legacyCrossplay {
+		verifyFirewallRefusals()
 	}
 	if _, err = o.switchMatrixOwnedRuntime(ctx, j.OperationID, source.Runtime.ID); !errors.Is(err, errInstanceRecovery) {
 		failFixture("legacy fixture passed strict ownership before repair")
 	}
 	shutdownHash = instanceHash(append(mustSwitchJSON(source), '\n'))
-	if err = s.recoverSwitchMatrixRun(j.OperationID); err != nil {
+	if legacyCrossplay {
+		admin := adminServerForTest()
+		admin.operations = o
+		mux := http.NewServeMux()
+		registerSwitchMatrixRoutes(mux, admin)
+		request := string(mustSwitchJSON(map[string]string{"operation_id": j.OperationID}))
+		if err := os.WriteFile(legacyArtifact, []byte("altered"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		matrixAPIRequest(t, mux, http.MethodPost, "/recover", request, http.StatusConflict)
+		modPath := filepath.Join(b.root, cloneID, "crossplay-mods.json")
+		info, err := os.Lstat(modPath)
+		active, activeErr := o.currentMinecraftMaintenance()
+		if err != nil || info.Sys().(*syscall.Stat_t).Gid != agentGID || legacyRepairs != 0 ||
+			activeErr != nil || active == nil || active.OperationID != j.OperationID {
+			failFixture("altered artifact did not preserve legacy ownership and maintenance")
+		}
+		if err := os.WriteFile(legacyArtifact, []byte(filepath.Base(legacyArtifact)), 0644); err != nil {
+			t.Fatal(err)
+		}
+		matrixAPIRequest(t, mux, http.MethodPost, "/recover", request, http.StatusOK)
+		receipt, err := readSwitchMatrixFixture(j.OperationID, cloneID)
+		if err != nil || receipt.Stage != "retired" || receipt.ModSHA256 != legacyReceiptHash || legacyRepairs != 1 {
+			failFixture("verified legacy mod receipt did not reach final retirement")
+		}
+	} else if err = s.recoverSwitchMatrixRun(j.OperationID); err != nil {
 		failFixture("exact legacy source recovery and retirement failed")
 	}
 	run, err := o.readSwitchMatrixRun(j.OperationID)
-	if err != nil || run.State != "recovered" || len(run.Results) != 1 || run.Results[0].Outcome != matrixFailed ||
+	if err != nil || run.State != "recovered" || len(run.Results) != len(cases) || run.Results[0].Outcome != matrixFailed ||
 		run.Results[0].Original != "failed" || run.Results[0].Cleanup != "verified" ||
 		run.Results[0].ClosureReason != "fixture_closure_unverified" || run.Results[0].ClosureRecovery != "verified" {
 		failFixture("recovery did not preserve the historical failure and verify cleanup")
+	}
+	if legacyCrossplay && (run.Implementation != "" || run.ManifestSHA256 != "" ||
+		run.Results[0].Stage != "target_world" || run.Results[0].Runtime != "verified" ||
+		run.Results[0].ChildOperation != child.OperationID || run.Results[1].Outcome != matrixPending || run.Progress.Passed != 0) {
+		failFixture("legacy retirement changed the historical case or admitted a new case")
 	}
 	completed, err := o.get(child.OperationID)
 	if err != nil || completed.State != operationSucceeded {

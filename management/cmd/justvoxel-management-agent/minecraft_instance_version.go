@@ -132,11 +132,15 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		next.Runtime.VersionPolicy = args[5]
 		next.Runtime.ImageDigest = args[6]
 		if previous.Runtime.Version != next.Runtime.Version || previous.Runtime.Software != next.Runtime.Software {
+			next.Runtime.SwitchLeafBuild, next.Runtime.SwitchPublisherBuild = "", ""
 			channel, err := b.command(ctx, instanceRuntimeHelper, "channel", next.Runtime.Software, next.Runtime.Version, next.Runtime.VersionPolicy)
 			if err != nil {
 				return instanceRuntimeFailure("Selected release channel could not be verified.")
 			}
 			next.Runtime.PaperChannel = strings.TrimSpace(string(channel))
+		}
+		if next.Runtime.VersionPolicy != "pinned" {
+			next.Runtime.SwitchPublisherBuild = ""
 		}
 		return b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true, containerOnly)
 	}

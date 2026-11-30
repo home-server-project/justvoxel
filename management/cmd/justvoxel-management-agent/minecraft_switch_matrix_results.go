@@ -20,6 +20,10 @@ const (
 )
 
 type switchMatrixCaseResult struct {
+	InterruptedAttempts int                        `json:"interrupted_attempts,omitempty"`
+	InterruptedClosure  string                     `json:"interrupted_closure,omitempty"`
+	InterruptedChild    string                     `json:"interrupted_child,omitempty"`
+	AutoClosureAttempts int                        `json:"automatic_closure_attempts,omitempty"`
 	CaseID              string                     `json:"case_id"`
 	Outcome             string                     `json:"outcome"`
 	Stage               string                     `json:"failure_stage,omitempty"`
@@ -50,18 +54,22 @@ type switchMatrixMarkerFailure struct {
 }
 
 type switchMatrixRun struct {
-	Schema          int                      `json:"schema"`
-	ID              string                   `json:"operation_id"`
-	State           string                   `json:"state"`
-	CancelRequested bool                     `json:"cancel_requested"`
-	CatalogIssue    string                   `json:"catalog_issue,omitempty"`
-	Targeted        bool                     `json:"targeted,omitempty"`
-	SmokeCase       string                   `json:"smoke_case,omitempty"`
-	HaltReason      string                   `json:"halt_reason,omitempty"`
-	Catalog         map[string][]string      `json:"candidate_versions,omitempty"`
-	Cases           []switchMatrixCase       `json:"cases"`
-	Results         []switchMatrixCaseResult `json:"results"`
-	Progress        switchMatrixProgress     `json:"progress"`
+	Implementation    string                   `json:"implementation,omitempty"`
+	ManifestSHA256    string                   `json:"manifest_sha256,omitempty"`
+	ResumeRefusal     string                   `json:"resume_refusal,omitempty"`
+	RestartRecoveries int                      `json:"restart_recoveries,omitempty"`
+	Schema            int                      `json:"schema"`
+	ID                string                   `json:"operation_id"`
+	State             string                   `json:"state"`
+	CancelRequested   bool                     `json:"cancel_requested"`
+	CatalogIssue      string                   `json:"catalog_issue,omitempty"`
+	Targeted          bool                     `json:"targeted,omitempty"`
+	SmokeCase         string                   `json:"smoke_case,omitempty"`
+	HaltReason        string                   `json:"halt_reason,omitempty"`
+	Catalog           map[string][]string      `json:"candidate_versions,omitempty"`
+	Cases             []switchMatrixCase       `json:"cases"`
+	Results           []switchMatrixCaseResult `json:"results"`
+	Progress          switchMatrixProgress     `json:"progress"`
 }
 
 type switchMatrixProgress struct {
@@ -216,11 +224,11 @@ func (s *operationStore) stopSwitchMatrixRun(id string) error {
 		if r.CancelRequested {
 			return nil
 		}
-		if r.State != "preparing" && r.State != "running" {
+		if r.State != "preparing" && r.State != "running" && r.State != "interrupted" && r.State != "needs_attention" {
 			return errInstanceBusy
 		}
 		j, err := s.get(id)
-		if err != nil || j.State == operationNeedsAttention || !operationIsCurrent(j.State) {
+		if err != nil || !operationIsCurrent(j.State) {
 			return errInstanceBusy
 		}
 		r.CancelRequested = true
@@ -229,12 +237,19 @@ func (s *operationStore) stopSwitchMatrixRun(id string) error {
 }
 
 func (r *switchMatrixRun) interrupt(now time.Time) {
+	switch r.State {
+	case "completed", "cancelled", "halted":
+		// A crash between report finalization and journal closure preserves the report.
+		return
+	}
 	r.State = "interrupted"
 	for i := range r.Results {
 		x := &r.Results[i]
 		if x.Outcome == matrixExecuting {
 			x.Outcome, x.Reason = matrixInterrupted, "agent_interrupted"
 			x.Stage = "interrupted"
+			x.Cleanup = "unresolved"
+			x.InterruptedAttempts++
 			x.DurationMS = max(0, now.Sub(x.StartedAt).Milliseconds())
 		}
 	}

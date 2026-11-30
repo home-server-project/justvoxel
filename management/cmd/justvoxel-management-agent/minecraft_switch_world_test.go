@@ -385,7 +385,7 @@ func TestSwitchInPlaceRuntimeFailureRollsBackWorldAndSoftware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := s.convertMinecraftSwitch(context.Background(), &e, plan, lock)
+	result := s.convertMinecraftSwitch(context.Background(), &e, plan, lock, minecraftSwitchRequest{})
 	if closeErr := lock.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}

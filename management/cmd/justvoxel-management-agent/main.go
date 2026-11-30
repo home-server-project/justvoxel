@@ -267,6 +267,7 @@ func serve(socket string) error {
 		networkTransactions: make(map[string]networkCheckpointTransaction),
 		sessions:            make(map[string]session),
 	}
+	s.startInterruptedSwitchMatrix()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/auth/login", s.providerLogin)
 	registerTwoFactorRoutes(mux, s)

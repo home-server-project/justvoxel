@@ -634,7 +634,6 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 			cloneID := ""
 			cleanupCalls, verificationCalls := 0, 0
 			var diagnostics []string
-			var rcon string
 			runFailedUnitCommand = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 				if cloneID == "" || verificationCalls != 1 || cleanupCalls != 0 {
 					t.Fatal("runtime evidence must be captured for the allocated failed clone before cleanup")
@@ -653,23 +652,8 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 					if target == "vanilla" {
 						return nil, errors.New("mock command failure")
 					}
-					return []byte("LoadState=loaded\nResult=exit-code\n"), nil
-				case "journalctl":
-					if !reflect.DeepEqual(args, []string{"-b", "-u", unit, "--no-pager", "-n", "80"}) {
-						t.Fatal("unexpected journal evidence command", args)
-					}
-					if target == "vanilla" {
-						return []byte(strings.Repeat("oversized output", failedUnitOutputLimit)), nil
-					}
-					clone, err := f.backend.readRecord(cloneID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					rcon = clone.Runtime.RCONPassword
-					if rcon == "" {
-						t.Fatal("clone fixture is missing its RCON credential")
-					}
-					return []byte("clone startup diagnostic\npassword=journal-secret\nopaque " + rcon + "\n"), nil
+					return []byte("LoadState=loaded\nResult=exit-code\nSubState=opaque private runtime output\n"), nil
+
 				default:
 					t.Fatal("unexpected evidence command", command)
 					return nil, nil
@@ -1044,8 +1028,8 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 			if err != nil || evidence.CloneID != cloneID || evidence.Stage != "recovered" {
 				t.Fatalf("clone recovery evidence was not completed: %+v %v", evidence, err)
 			}
-			if !reflect.DeepEqual(diagnostics, []string{"systemctl", "journalctl"}) {
-				t.Fatal("failed clone did not attempt both bounded diagnostic commands", diagnostics)
+			if !reflect.DeepEqual(diagnostics, []string{"systemctl"}) {
+				t.Fatal("failed clone must attempt exactly one bounded systemctl diagnostic command", diagnostics)
 			}
 			log := switchTestDiagnostic(t, s.operations, journal.OperationID)
 			recoveryResult := `result="succeeded"`
@@ -1059,17 +1043,17 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 				}
 			}
 			for _, discarded := range []string{verifierDetail, verifierDecoy, verifierError, "internal-node.example", "verification-secret",
-				"journal-secret", "oversized output", rcon} {
+				"private runtime output"} {
 				if discarded != "" && strings.Contains(log, discarded) {
 					t.Fatal("migration diagnostic retained verifier text, private data, or oversized evidence")
 				}
 			}
 			if target == "vanilla" {
-				if strings.Count(log, "Startup evidence command unavailable") != 2 {
+				if strings.Count(log, "Startup evidence command unavailable") != 1 {
 					t.Fatal("command errors were not recorded as unavailable")
 				}
-			} else if !strings.Contains(log, "Result=exit-code") || !strings.Contains(log, "clone startup diagnostic") {
-				t.Fatal("service and journal evidence were lost")
+			} else if !strings.Contains(log, `result="exit-code"`) {
+				t.Fatal("bounded service evidence was not recorded")
 			}
 			if _, err := os.Lstat(filepath.Dir(evidence.CloneRecord.Storage.DataPath)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("failed clone parent remains", err)

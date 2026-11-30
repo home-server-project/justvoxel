@@ -76,7 +76,11 @@ func TestSwitchMatrixEarlyCrossplayPolicyAndGeyserEvidence(t *testing.T) {
 					probes = append(probes, software)
 					return check.diagnostic
 				}, ids...)
-			if !slices.Equal(probes, []string{"fabric"}) {
+			wantProbes := []string{"fabric", "fabric"}
+			if check.diagnostic == "geyser_java_target_mismatch" {
+				wantProbes = []string{"fabric"}
+			}
+			if !slices.Equal(probes, wantProbes) {
 				t.Fatal("Java-only targets should only probe the source cross-play stack", probes)
 			}
 			if len(cases) != len(ids) {
@@ -202,5 +206,34 @@ func TestSwitchMatrixRepresentativeProfiles(t *testing.T) {
 	content.Convert = true
 	if verifySwitchMatrixFixturePlan(switchMatrixManagedContent, content) {
 		t.Fatal("Convert admitted with content exclusions")
+	}
+}
+
+func TestSwitchMatrixConfirmsLoaderCrossplayBeforeDiscovery(t *testing.T) {
+	const id = "paper.neoforge.clone.pre_26_1.crossplay.running"
+	catalog := map[string][]string{switchMatrixLegacy: {"1.21.9"}}
+	for _, incompatible := range []bool{true, false} {
+		lookups := 0
+		rows := buildSwitchMatrixCases(context.Background(), catalog,
+			func(context.Context, string, string) switchMatrixRelease {
+				lookups++
+				return switchMatrixRelease{Outcome: switchMatrixReleaseUnverified, Verification: "publisher_request_failed"}
+			}, func(_ context.Context, software, _ string, runtime *switchMatrixRuntime) string {
+				if incompatible && software == "neoforge" && runtime == nil {
+					return "geyser_java_target_mismatch"
+				}
+				return "geyser_request_failed"
+			}, id)
+		if len(rows) != 1 {
+			t.Fatalf("missing cross-play row: %+v", rows)
+		}
+		row := rows[0]
+		if incompatible {
+			if lookups != 0 || row.Disposition != matrixUnsupported || row.TargetCrossplayCheck != "geyser_java_target_mismatch" {
+				t.Fatalf("verified incompatibility depended on loader discovery: %+v, lookups=%d", row, lookups)
+			}
+		} else if lookups == 0 || row.Disposition != matrixFailed || row.Reason != "exact_release_unverified" {
+			t.Fatalf("transport failure became incompatibility: %+v, lookups=%d", row, lookups)
+		}
 	}
 }

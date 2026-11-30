@@ -56,6 +56,12 @@ func TestSwitchMatrixDevelopmentAPI(t *testing.T) {
 			defer o.switchMatrixWorkerMu.Unlock()
 			f.backend.command = oldCommand
 		})
+		previousBootcStatus := runBootcStatus
+		runBootcStatus = func(context.Context) ([]byte, error) {
+			return []byte(bootcStatusCurrentFixture), nil
+		}
+		t.Cleanup(func() { runBootcStatus = previousBootcStatus })
+
 		started := matrixAPIRequest(t, mux, "POST", "/start", "{}", 202).Operation
 		if started == nil || !validOperationID(started.OperationID) {
 			t.Fatalf("launch lacks durable identity: %+v", started)

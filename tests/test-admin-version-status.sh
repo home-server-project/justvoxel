@@ -3,17 +3,125 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf -- "${fixture_dir}"' EXIT
-cat > "${fixture_dir}/common.sh" <<'STUB'
-JV_PAPER_USER_AGENT=JustVoxel-fixture
+# Keep the production publisher and compatibility helpers together with their dependencies.
+sed -n '/^readonly JV_MINECRAFT_IMAGE_REPO=/p; /^readonly JV_GEYSER_VERSIONS_URL=/p; /^readonly JV_PAPER_USER_AGENT=/p; /^geyser_supported_java_version_from_json() {/,/^render_runtime_files() {/p' \
+    "${repo_root}/mjust/libexec/common.sh" | sed '$d' > "${fixture_dir}/common.sh"
+sed "s|/usr/libexec/justvoxel/mjust/managed-crossplay-mods|${fixture_dir}/fixture-mods|g" \
+    "${repo_root}/mjust/libexec/managed-crossplay.sh" > "${fixture_dir}/managed-crossplay.sh"
+# Route the real mod preparer through an offline publisher transport.
+sed '/^import tomllib$/a from fixture_mod_publisher import urlopen\nurllib.request.urlopen = urlopen' \
+    "${repo_root}/mjust/libexec/managed-crossplay-mods" > "${fixture_dir}/prepare-mods"
+grep -Fxq 'urllib.request.urlopen = urlopen' "${fixture_dir}/prepare-mods"
+cat > "${fixture_dir}/fixture-mods" <<'STUB'
+#!/usr/bin/bash
+set -euo pipefail
+printf '%s %s %s\n' "$1" "$2" "$3" >> "${CROSSPLAY_CALLS}"
+PYTHONPATH="${STATUS_FIXTURE_DIR}" exec bash "${STATUS_FIXTURE_DIR}/prepare-mods" "$@"
+STUB
+chmod 0755 "${fixture_dir}/fixture-mods"
+cat > "${fixture_dir}/fixture_mod_publisher.py" <<'PY'
+import hashlib
+import io
+import json
+import os
+import sys
+import urllib.parse
+import zipfile
+
+GEYSER = 'https://download.geysermc.org/v2/projects/geyser'
+FLOODGATE = 'bWrNNfkb'
+FABRIC_API = 'P7dR8mSH'
+
+
+def jar(platform, identity, game, loader):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, 'w') as archive:
+        if platform == 'fabric':
+            content = json.dumps({'id': identity, 'depends': {'minecraft': game, 'fabricloader': loader}})
+            archive.writestr(zipfile.ZipInfo('fabric.mod.json'), content)
+        else:
+            content = f'''[[mods]]
+modId = "{identity}"
+[[dependencies.{identity}]]
+modId = "minecraft"
+versionRange = "[{game}]"
+[[dependencies.{identity}]]
+modId = "neoforge"
+versionRange = "[{loader}]"
+'''
+            archive.writestr(zipfile.ZipInfo('META-INF/neoforge.mods.toml'), content)
+    return stream.getvalue()
+
+
+def publisher_body(url):
+    platform = sys.argv[1]
+    game = os.environ['TARGET']
+    loader = os.environ['FABRIC_LOADER'] if platform == 'fabric' else f'{game}.12'
+    supported = os.environ['GEYSER_SUPPORT']
+    if url == 'https://raw.githubusercontent.com/GeyserMC/GeyserWebsite/refs/heads/master/src/data/versions.json':
+        return {'java': {'supported': supported}}
+
+    identity = 'geyser-fabric' if platform == 'fabric' else 'geyser_neoforge'
+    geyser = jar(platform, identity, game, loader)
+    if url == f'{GEYSER}/versions/latest/builds/latest':
+        return {'project_id': 'geyser', 'version': '2.99.0', 'build': 19, 'channel': 'default',
+                'downloads': {platform: {'sha256': hashlib.sha256(geyser).hexdigest()}}}
+    if url == f'{GEYSER}/versions/2.99.0/builds/19/downloads/{platform}':
+        return geyser if os.getenv('MOD_PROOF', 'yes') == 'yes' else b'wrong artifact'
+
+    suffix = 'Fabric' if platform == 'fabric' else 'Neoforge'
+    projects = [(FLOODGATE, f'Floodgate-{suffix}-fixture.jar', 'floodgate')]
+    if platform == 'fabric':
+        projects.append((FABRIC_API, 'fabric-api.jar', 'fabric-api'))
+    parsed = urllib.parse.urlsplit(url)
+    for project, filename, identity in projects:
+        artifact_url = f'https://cdn.modrinth.com/data/{project}/versions/AbCd1234/{filename}'
+        artifact = jar(platform, identity, game, loader)
+        if url == artifact_url:
+            return artifact
+        if url.startswith(f'https://api.modrinth.com/v2/project/{project}/version?'):
+            query = {'loaders': [json.dumps([platform])], 'game_versions': [json.dumps([game])]}
+            if project == FLOODGATE:
+                query['include_changelog'] = ['false']
+            if urllib.parse.parse_qs(parsed.query) != query:
+                break
+            return [{'project_id': project, 'id': 'AbCd1234', 'version_number': '2.99.0',
+                     'date_published': '2026-10-22', 'version_type': 'release', 'status': 'listed',
+                     'game_versions': [game], 'loaders': [platform],
+                     'files': [{'filename': filename, 'primary': True, 'url': artifact_url,
+                                'hashes': {'sha512': hashlib.sha512(artifact).hexdigest()}}]}]
+    with open(os.path.join(os.environ['STATUS_FIXTURE_DIR'], 'unexpected-requests'), 'a') as log:
+        print(url, file=log)
+    raise ValueError('Unexpected mod publisher request')
+
+
+def urlopen(request, *, timeout):
+    body = publisher_body(request.full_url)
+    response = io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode())
+    response.url = request.full_url
+    return response
+PY
+cat >> "${fixture_dir}/managed-crossplay.sh" <<'STUB'
+# Installed component state is a separate runtime boundary.
+jv_crossplay_artifact_state() {
+    if [[ $1 == geyser && -n ${GEYSER_COMPONENT_STATE:-} ]]; then
+        printf '%s' "${GEYSER_COMPONENT_STATE}"
+    else
+        printf '%s' "${COMPONENT_STATE:-up_to_date}"
+    fi
+}
+STUB
+sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|source ${fixture_dir}/managed-crossplay.sh|" \
+    -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
+    -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
+    -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
+    "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
+export OLDER=26.2 TARGET=26.3 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"
+export STATUS_FIXTURE_DIR="${fixture_dir}"
+cat >> "${fixture_dir}/common.sh" <<'STUB'
 require_root() { :; }
 require_config() { echo "Legacy config loaded" >&2; exit 91; }
-curl() { return 1; }
-resolve_latest_stable_paper_version() { printf '%s' "${PAPER_STABLE:-26.3}"; }
-resolve_latest_available_paper_version() { printf '%s' "${PAPER_AVAILABLE:-26.3}"; }
-resolve_geyser_supported_java_version() { [[ ${GEYSER_SUPPORT:-26.2} != unavailable ]] && printf '%s' "${GEYSER_SUPPORT:-26.2}"; }
-paper_version_has_stable_build() { [[ $1 == 26.2 || $1 == 26.3 ]]; }
-paper_version_build_channel() { [[ $1 == 26.2 || $1 == 26.3 ]] && printf STABLE; }
-bedrock_crossplay_supports_version() { [[ -n $1 && $1 == "$2" ]]; }
 systemctl() { printf 'systemctl %s\n' "$*" >> "${RUNTIME_CALLS}"; return "${SERVICE_STATUS:-1}"; }
 minecraft_image_ref() { printf 'docker.io/itzg/minecraft-server:%s' "${MINECRAFT_IMAGE_TAG}"; }
 validate_minecraft_image_tag() { [[ $1 != missing && $1 != deprecated ]]; }
@@ -23,28 +131,96 @@ podman() {
     if [[ $* == *'.Digest'* ]]; then printf 'sha256:%064d' "${LOCAL_DIGEST_NUMBER:-1}";
     else printf '%s' "${LOCAL_ID:-image-id}"; fi
 }
-jv_crossplay_metadata() {
-    [[ ${COMPONENT_STATE:-up_to_date} != unavailable ]] || return 1
-    printf '{"project":"%s","version":"2.99.0","build":19,"artifact":"fixture.jar","sha256":"%064d"}' "$1" 1
+fixture_versions() {
+    jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg exists "${TARGET_EXISTS:-yes}" \
+        '[if $exists == "yes" then $target else empty end, $older]'
 }
-jv_crossplay_artifact_state() {
-    if [[ $1 == geyser && -n ${GEYSER_COMPONENT_STATE:-} ]]; then
-        printf '%s' "${GEYSER_COMPONENT_STATE}"
-    else
-        printf '%s' "${COMPONENT_STATE:-up_to_date}"
-    fi
+fixture_game_available() {
+    [[ $1 == "${OLDER}" || ( $1 == "${TARGET}" && ${TARGET_EXISTS:-yes} == yes ) ]]
+}
+fixture_publisher_body() {
+    local url="${*: -1}" game digest branch="${OLDER%.*}" artifact channel
+    case "${url}" in
+        "${JV_GEYSER_VERSIONS_URL}")
+            [[ ${GEYSER_SUPPORT:-${OLDER}} != unavailable ]] || return 1
+            jq -cn --arg v "${GEYSER_SUPPORT:-${OLDER}}" '{java:{supported:$v}}' ;;
+        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest|https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest)
+            [[ ${COMPONENT_STATE:-up_to_date} != unavailable ]] || return 1
+            local project="${url#*/projects/}"
+            project="${project%%/*}"
+            digest="$(printf '%s fixture %s' "${project}" "${ARTIFACT_REVISION:-1}" | sha256sum)"
+            jq -cn --arg p "${project}" --arg digest "${digest%% *}" '
+                {project_id:$p,version:"2.99.0",build:19,channel:"default",
+                 downloads:{spigot:{name:($p + ".jar"),sha256:$digest}}}' ;;
+        https://api.modrinth.com/v2/project/P1OZGk5p/version)
+            printf 'ViaVersion\n' >> "${CROSSPLAY_CALLS}"
+            [[ " $* " == *' loaders=["paper"] '* && " $* " == *" game_versions=[\"${OLDER}\"] "* ]] || return 1
+            case "${VIA_MODE:-no_match}" in
+                offline) return 1 ;;
+                invalid_json) printf '[bad JSON'; return ;;
+                wrong_schema) printf '{"game_versions":[]}'; return ;;
+            esac
+            digest="$(printf 'ViaVersion fixture' | sha512sum)"
+            jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg mode "${VIA_MODE:-no_match}" --arg digest "${digest%% *}" '
+                [{project_id:"P1OZGk5p",id:"Via12345",date_published:"2026-10-22",dependencies:[],
+                  status:"listed",version_type:"release",loaders:["paper"],
+                  game_versions:(if $mode == "no_match" then [$older] else [$older,$target] end),
+                  files:(if $mode == "missing_artifact" then [] else [{primary:true,filename:"ViaVersion.jar",size:18,
+                    url:"https://cdn.modrinth.com/data/P1OZGk5p/versions/Via12345/ViaVersion.jar",
+                    hashes:{sha512:(if $mode == "bad_digest" then "bad" else $digest end)}}] end)}]' ;;
+        https://fill.papermc.io/v3/projects/paper)
+            fixture_versions | jq -c --arg latest "${PAPER_AVAILABLE:-${TARGET}}" --arg older "${OLDER}" '
+                {versions:{fixture:map(select(. == $latest or . == $older))}}' ;;
+        https://fill.papermc.io/v3/projects/paper/versions/*/builds)
+            game="${url%/builds}"; game="${game##*/}"
+            fixture_game_available "${game}" || { printf '[]'; return; }
+            channel=STABLE
+            if [[ ${game} == "${TARGET}" && ${game} != "${PAPER_STABLE:-${TARGET}}" ]]; then channel=ALPHA; fi
+            digest="$(printf 'Paper %s fixture' "${game}" | sha256sum)"
+            jq -cn --arg channel "${channel}" --arg d "${digest%% *}" --argjson b "${PAPER_BUILD:-29}" '
+                [{$channel,id:$b,downloads:{"server:default":{url:"https://fixture.invalid/paper.jar",checksums:{sha256:$d}}}}]' ;;
+        https://api.purpurmc.org/v2/purpur)
+            jq -cn --arg v "${OLDER}" --argjson versions "$(fixture_versions)" '{metadata:{current:$v},versions:$versions}' ;;
+        https://api.purpurmc.org/v2/purpur/*)
+            game="${url##*/}"
+            fixture_game_available "${game}" || return 1
+            jq -cn --arg v "${game}" --arg b "${PURPUR_BUILD:-41}" '{project:"purpur",version:$v,builds:{latest:$b,all:[$b]}}' ;;
+        https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)
+            fixture_versions | jq -c '{latest:{release:.[0]},versions:map({id:.,type:"release"})}' ;;
+        'https://api.github.com/repos/Winds-Studio/Leaf/releases?per_page=100&page=1')
+            digest="$(printf 'Leaf fixture' | sha256sum)"
+            fixture_versions | jq -c --arg older "${OLDER}" --arg d "${digest%% *}" '
+                map(. as $game | ("leaf-" + $game + "-17.jar") as $jar |
+                    {tag_name:("ver-" + $game),draft:false,prerelease:($game != $older),
+                     body:("Checksums\n| | "+$jar+" |\n| SHA256 | "+$d+" |"),
+                     assets:[{name:$jar,state:"uploaded",digest:("sha256:"+$d),
+                         browser_download_url:("https://github.com/Winds-Studio/Leaf/releases/download/ver-"+$game+"/"+$jar)}]})' ;;
+        'https://ci.pufferfish.host/api/json?tree=jobs%5Bname%5D')
+            jq -cn --arg name "Pufferfish-${branch}" '{jobs:[{name:$name}]}' ;;
+        "https://ci.pufferfish.host/job/Pufferfish-${branch}/lastSuccessfulBuild/api/json")
+            artifact="pufferfish-paperclip-${OLDER}-R0.1-SNAPSHOT-mojmap.jar"
+            jq -cn --arg jar "${artifact}" '{number:31,result:"SUCCESS",artifacts:[{fileName:$jar,relativePath:$jar}]}' ;;
+        "https://hub.spigotmc.org/versions/${OLDER}.json")
+            jq -cn --arg ref "$(printf '%040d' 1)" '{javaVersions:[69],refs:{BuildData:$ref,Bukkit:$ref,CraftBukkit:$ref,Spigot:$ref}}' ;;
+        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}")
+            jq -cn --arg v "${FABRIC_LOADER}" '[{loader:{version:$v,stable:true}}]' ;;
+        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}/${FABRIC_LOADER:-}/server/json"|"https://meta.fabricmc.net/v2/versions/loader/${OLDER}/${FABRIC_LOADER:-}/server/json")
+            game="${url#*/loader/}"; game="${game%%/*}"
+            fixture_game_available "${game}" || return 1
+            jq -cn --arg game "${game}" --arg v "${FABRIC_LOADER}" '
+                {inheritsFrom:$game,mainClass:"net.fabricmc.loader.impl.launch.knot.KnotServer",libraries:[{name:("net.fabricmc:fabric-loader:"+$v)}]}' ;;
+        https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml)
+            printf '<metadata><versioning><versions><version>%s.12</version></versions></versioning></metadata>' "${TARGET}" ;;
+        "https://maven.neoforged.net/releases/net/neoforged/neoforge/${TARGET}.12/neoforge-${TARGET}.12-installer.jar.sha1"|"https://maven.neoforged.net/releases/net/neoforged/neoforge/${OLDER}.12/neoforge-${OLDER}.12-installer.jar.sha1")
+            printf '%040d' 1 ;;
+        *) printf '%s\n' "${url}" >> "${STATUS_FIXTURE_DIR}/unexpected-requests"; return 1 ;;
+    esac
+}
+curl() {
+    fixture_publisher_body "$@" || return "$?"
+    if [[ " $* " == *' --write-out '* ]]; then printf '\n200'; fi
 }
 STUB
-# Copy the real compatibility helpers; publisher metadata is stubbed.
-sed -n '/^jv_crossplay_viaversion_supports() {/,/^paper_version_has_stable_build() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
-sed -n '/^java_exact_publisher_response() {/,/^paper_version_build_channel() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
-sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
-sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
-    -e '\|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|d' \
-    -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
-    -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
-    -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
-    "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
 # Use the real instance loader and commitment validator in temporary paths.
 # Match the ownership-only fixture shim used by test-instance-runtime-activation.
 mkdir -p "${fixture_dir}/instances" "${fixture_dir}/registry" "${fixture_dir}/quadlets" "${fixture_dir}/bin"
@@ -173,15 +349,6 @@ jq -e '.installed == "" and .recommended == "26.2" and .selected_candidate == "2
 preview_incompatible="$(COMPONENT_STATE=unavailable IMAGE_STATE=unavailable bash "${fixture_dir}/status" pinned 26.3 yes)"
 jq -e '.selected_candidate == "26.3" and (.crossplay_compatible | not) and .stack_state == "not_applicable" and (.reason | contains("could not be confirmed"))' <<< "${preview_incompatible}" >/dev/null
 
-cat >> "${fixture_dir}/common.sh" <<'STUB'
-curl() {
-    case "${*: -1}" in
-        */v2/purpur) printf '{"metadata":{"current":"26.2"},"versions":["26.2","26.3"]}' ;;
-        */version_manifest_v2.json) printf '{"latest":{"release":"26.3"},"versions":[{"id":"26.3","type":"release"},{"id":"26.2","type":"release"},{"id":"26.4-snapshot","type":"snapshot"}]}' ;;
-        *) return 1 ;;
-    esac
-}
-STUB
 purpur="$(MINECRAFT_SERVER_TYPE=purpur bash "${fixture_dir}/status" recommended '' yes)"
 jq -e '.server_type == "purpur" and .server_software == "Purpur" and .recommended == "26.2" and .available == "26.3" and .server_supported and .crossplay_compatible and (.paper_supported | not)' <<< "${purpur}" >/dev/null
 vanilla="$(MINECRAFT_SERVER_TYPE=vanilla BEDROCK_ENABLED=no bash "${fixture_dir}/status" latest '' no)"
@@ -238,11 +405,6 @@ sed -n '/^validate_minecraft_image_tag() {/,/^resolve_latest_itzg_release() {/p'
 )
 
 # Use the same catalog snapshot for an existing instance and a setup preview.
-cat >> "${fixture_dir}/common.sh" <<'STUB'
-leaf_release_catalog() {
-    printf '%s' '[{"game":"26.3","channel":"TESTING","image":"java25"},{"game":"26.2","channel":"PRODUCTION","image":"java25"}]'
-}
-STUB
 config="${fixture_dir}/instances/jv-aaaaaa/config.json"
 leaf_config="$(jq '.runtime.software="leaf" | .runtime.image_tag="java25"' "${config}")"
 printf '%s\n' "${leaf_config}" > "${config}"
@@ -273,63 +435,7 @@ for policy in recommended latest pinned; do
         (if .policy == "recommended" then .stack_state == "unavailable" else .update_available end)' <<< "${status}" >/dev/null
 done
 
-# Keep the real committed-instance loader, Version/Switch status, and
-# ViaVersion metadata parser. Stub only publisher and runtime boundaries.
-cat >> "${fixture_dir}/common.sh" <<'STUB'
-JV_MINECRAFT_IMAGE_REPO=docker.io/itzg/minecraft-server
-fixture_game_available() {
-    [[ $1 == "${OLDER}" || ( $1 == "${TARGET}" && ${TARGET_EXISTS:-yes} == yes ) ]]
-}
-paper_version_build_channel() { fixture_game_available "$1" && printf STABLE; }
-purpur_metadata() {
-    jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg exists "${TARGET_EXISTS:-yes}" '
-        {metadata:{current:$older},versions:(if $exists == "yes" then [$older,$target] else [$older] end)}'
-}
-leaf_release_catalog() {
-    jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg exists "${TARGET_EXISTS:-yes}" '
-        [if $exists == "yes" then {game:$target,channel:"TESTING",image:"java25"} else empty end,
-         {game:$older,channel:"PRODUCTION",image:"java25"}]'
-}
-java_server_version_available() {
-    fixture_game_available "$2" || return 1
-    case "$1" in
-        pufferfish|spigot) [[ -z $3 ]] ;;
-        fabric|neoforge) [[ $3 == "${FIXTURE_LOADER}" ]] ;;
-        *) return 1 ;;
-    esac
-}
-resolve_setup_java_runtime() {
-    local game="$3" loader=''
-    case "$2" in
-        pinned) ;;
-        recommended) game="${OLDER}" ;;
-        *) return 1 ;;
-    esac
-    fixture_game_available "${game}" || return 1
-    case "$1" in fabric|neoforge) loader="${FIXTURE_LOADER}" ;; esac
-    jq -cn --arg game "${game}" --arg loader "${loader}" '{game:$game,loader:$loader,image:"java25"}'
-}
-jv_crossplay_mod_compatible() {
-    printf '%s\n' "$*" >> "${CROSSPLAY_CALLS}"
-    [[ ${MOD_PROOF:-yes} == yes && $3 == "${FIXTURE_LOADER}" ]]
-}
-curl() {
-    [[ ${*: -1} == https://api.modrinth.com/v2/project/P1OZGk5p/version ]] || return 1
-    printf 'ViaVersion\n' >> "${CROSSPLAY_CALLS}"
-    [[ " $* " == *" game_versions=[\"${OLDER}\"] "* ]] || return 1
-    case "${VIA_MODE:-match}" in
-        offline) return 1 ;;
-        invalid_json) printf '[bad JSON'; return ;;
-        wrong_schema) printf '{"game_versions":[]}'; return ;;
-    esac
-    jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg mode "${VIA_MODE:-match}" '
-        [{project_id:"P1OZGk5p",status:"listed",version_type:"release",loaders:["paper"],
-          game_versions:(if $mode == "match" or $mode == "missing_artifact" then [$older,$target] else [$older] end),
-          files:(if $mode == "missing_artifact" then [] else [{primary:true,filename:"ViaVersion.jar",size:1234,
-            url:"https://cdn.modrinth.com/data/P1OZGk5p/versions/fixture/ViaVersion.jar"}] end)}]'
-}
-STUB
-export OLDER=47.4.2 TARGET=47.7 FIXTURE_LOADER=7.8.9 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"
+export OLDER=26.7.1 TARGET=26.7.2 FABRIC_LOADER=0.19.5 VIA_MODE=match
 export PAPER_STABLE="${OLDER}" PAPER_AVAILABLE="${TARGET}" GEYSER_SUPPORT="${TARGET}"
 for mode in no_match offline invalid_json missing_artifact; do
     case "${mode}" in
@@ -402,21 +508,56 @@ for pair in paper:purpur purpur:leaf leaf:paper; do
 
     args=(--instance jv-aaaaaa --switch-preview yes --server-type "${target}" pinned "${OLDER}")
     compatible="$(bash "${fixture_dir}/status" "${args[@]}")"
-    jq -e --arg older "${OLDER}" --arg type "${target}" '
+    jq -e --arg older "${OLDER}" --arg geyser "${TARGET}" --arg type "${target}" '
         .selected_candidate == $older and .installed == $older and .server_type == $type and .server_supported and
-        .crossplay_enabled and .crossplay_compatible and .crossplay_supported_version == ""' <<< "${compatible}" >/dev/null
+        .crossplay_enabled and .crossplay_compatible and .geyser_supported_version == $geyser and
+        (has("crossplay_supported_version") | not) and
+        (.plan_fingerprint | test("^sha256:[a-f0-9]{64}$")) and
+        (.managed_artifacts | keys == ["floodgate","geyser"] and all(.[]; .sha256 | test("^[a-f0-9]{64}$"))) and
+        (if $type == "leaf" then .candidate_channel == "PRODUCTION" and .switch_leaf_build == "17" and
+            (.switch_leaf_digest | test("^sha256:[a-f0-9]{64}$"))
+         elif $type == "paper" then .candidate_channel == "STABLE" and .switch_publisher_build == "29"
+         else .switch_publisher_build == "41" end)' <<< "${compatible}" >/dev/null
+    # Retained ViaVersion requires compatibility evidence, with no replacement digest.
+    retained="$(VIA_MODE=bad_digest bash "${fixture_dir}/status" "${args[@]}")"
+    [[ $(jq -er .plan_fingerprint <<< "${compatible}") == "$(jq -er .plan_fingerprint <<< "${retained}")" ]]
+    revised="$(ARTIFACT_REVISION=2 bash "${fixture_dir}/status" "${args[@]}")"
+    [[ $(jq -er .plan_fingerprint <<< "${compatible}") != "$(jq -er .plan_fingerprint <<< "${revised}")" ]]
     blocked="$(VIA_MODE=no_match bash "${fixture_dir}/status" "${args[@]}")"
+    jq -e '. == {switch_verification:"target_crossplay_unverified"}' <<< "${blocked}" >/dev/null
+    blocked="$(VIA_MODE=no_match TARGET_EXISTS=no bash "${fixture_dir}/status" "${args[@]}")"
+    jq -e '. == {switch_verification:"target_crossplay_unverified"}' <<< "${blocked}" >/dev/null
+    # Installed Version still supplies guidance for an incompatible selection.
+    status="$(VIA_MODE=no_match bash "${fixture_dir}/status" --instance jv-aaaaaa --server-type "${target}" pinned "${OLDER}")"
     jq -e --arg older "${OLDER}" --arg target "${TARGET}" '
         .selected_candidate == $older and .crossplay_enabled and (.crossplay_compatible | not) and
-        .crossplay_supported_version == $target' <<< "${blocked}" >/dev/null
-    [[ $(jq -r .plan_fingerprint <<< "${compatible}") != "$(jq -r .plan_fingerprint <<< "${blocked}")" ]]
-    blocked="$(VIA_MODE=no_match TARGET_EXISTS=no bash "${fixture_dir}/status" "${args[@]}")"
-    jq -e '(.crossplay_compatible | not) and .crossplay_supported_version == ""' <<< "${blocked}" >/dev/null
+        .crossplay_supported_version == $target' <<< "${status}" >/dev/null
+    status="$(VIA_MODE=no_match TARGET_EXISTS=no bash "${fixture_dir}/status" --instance jv-aaaaaa --server-type "${target}" pinned "${OLDER}")"
+    jq -e '(.crossplay_compatible | not) and .crossplay_supported_version == ""' <<< "${status}" >/dev/null
     if bash "${fixture_dir}/status" "${args[@]:0:7}" "${TARGET}"; then
         echo 'Switch preview accepted a different Minecraft version' >&2
         exit 1
     fi
 done
+
+# Switching from a loader to Paper requires a verified new ViaVersion artifact.
+set_fixture_runtime fabric "${OLDER}" "${FABRIC_LOADER}"
+args=(--instance jv-aaaaaa --switch-preview yes --switch-crossplay preserve --server-type paper pinned "${OLDER}")
+replacement="$(bash "${fixture_dir}/status" "${args[@]}")"
+via_digest="$(printf 'ViaVersion fixture' | sha512sum)"
+jq -e --arg digest "${via_digest%% *}" '
+    .crossplay_enabled and .crossplay_compatible and .switch_publisher_build == "29" and
+    (.managed_artifacts | keys == ["floodgate","geyser","viaversion"] and .viaversion.sha512 == $digest)
+' <<< "${replacement}" >/dev/null
+revised="$(PAPER_BUILD=30 bash "${fixture_dir}/status" "${args[@]}")"
+jq -e '.switch_publisher_build == "30"' <<< "${revised}" >/dev/null
+[[ $(jq -er .plan_fingerprint <<< "${replacement}") != "$(jq -er .plan_fingerprint <<< "${revised}")" ]]
+blocked="$(VIA_MODE=bad_digest bash "${fixture_dir}/status" "${args[@]}")"
+jq -e '. == {switch_verification:"target_crossplay_unverified"}' <<< "${blocked}" >/dev/null
+
+set_fixture_runtime paper "${OLDER}"
+pufferfish="$(bash "${fixture_dir}/status" --instance jv-aaaaaa --switch-preview yes --server-type pufferfish pinned "${OLDER}")"
+jq -e '.server_supported and .crossplay_compatible and .pufferfish_build == 31' <<< "${pufferfish}" >/dev/null
 
 # The Agent supplies this private preview only after verifying initial data.
 set_fixture_runtime leaf "${TARGET}"
@@ -426,30 +567,49 @@ mv -- "${log}" "${log}.saved"
 status="$(bash "${fixture_dir}/status" "${args[@]}" pinned "${TARGET}")"
 jq -e --arg game "${TARGET}" '
     .installed == "" and .selected_candidate == $game and .server_supported and
-    .server_type == "fabric" and (.crossplay_enabled | not)' <<< "${status}" >/dev/null
+    .server_type == "fabric" and (.crossplay_enabled | not) and .managed_artifacts == {}' <<< "${status}" >/dev/null
+blocked="$(TARGET_EXISTS=no bash "${fixture_dir}/status" "${args[@]}" pinned "${TARGET}")"
+jq -e '. == {switch_verification:"target_publisher_unsupported"}' <<< "${blocked}" >/dev/null
 reject_status "${args[@]}" pinned "${OLDER}"
 reject_status "${args[@]}" recommended "${TARGET}"
 reject_status --instance jv-aaaaaa --switch-preview yes --server-type fabric pinned "${TARGET}"
 mv -- "${log}.saved" "${log}"
 
 for software in fabric neoforge; do
+    case "${software}" in
+        fabric) loader="${FABRIC_LOADER}"; older_loader="${FABRIC_LOADER}" ;;
+        neoforge) loader="${TARGET}.12"; older_loader="${OLDER}.12" ;;
+    esac
     for proof in yes no; do
-        set_fixture_runtime "${software}" "${TARGET}" "${FIXTURE_LOADER}"
+        set_fixture_runtime "${software}" "${TARGET}" "${loader}"
         : > "${CROSSPLAY_CALLS}"
         status="$(MOD_PROOF="${proof}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
         jq -e --arg proof "${proof}" '.crossplay_enabled and .crossplay_compatible == ($proof == "yes")' <<< "${status}" >/dev/null
-        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${FIXTURE_LOADER}" ]]
+        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${loader}" ]]
 
         : > "${CROSSPLAY_CALLS}"
         set_fixture_runtime paper "${TARGET}"
         status="$(MOD_PROOF="${proof}" bash "${fixture_dir}/status" --instance jv-aaaaaa --switch-preview yes --server-type "${software}" pinned "${TARGET}")"
-        jq -e --arg proof "${proof}" --arg loader "${FIXTURE_LOADER}" '
-            .loader_version == $loader and .crossplay_enabled and .crossplay_compatible == ($proof == "yes")' <<< "${status}" >/dev/null
-        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${FIXTURE_LOADER}" ]]
+        if [[ ${proof} == yes ]]; then
+            jq -e --arg software "${software}" --arg loader "${loader}" '
+                .loader_version == $loader and .crossplay_enabled and .crossplay_compatible and
+                (.plan_fingerprint | test("^sha256:[a-f0-9]{64}$")) and
+                (.managed_artifacts |
+                    keys == (if $software == "fabric" then ["fabric-api","floodgate","geyser"] else ["floodgate","geyser"] end) and
+                    all(.[]; .sha256 | test("^[a-f0-9]{64}$")))' <<< "${status}" >/dev/null
+        else
+            jq -e '. == {switch_verification:"target_crossplay_unverified"}' <<< "${status}" >/dev/null
+        fi
+        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${loader}" ]]
     done
     : > "${CROSSPLAY_CALLS}"
-    set_fixture_runtime "${software}" "${OLDER}" "${FIXTURE_LOADER}"
+    set_fixture_runtime "${software}" "${OLDER}" "${older_loader}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
     jq -e --arg target "${TARGET}" '(.crossplay_compatible | not) and .crossplay_supported_version == $target' <<< "${status}" >/dev/null
-    [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${FIXTURE_LOADER}" ]]
+    [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${loader}" ]]
 done
+
+if [[ -s ${fixture_dir}/unexpected-requests ]]; then
+    cat "${fixture_dir}/unexpected-requests" >&2
+    exit 1
+fi

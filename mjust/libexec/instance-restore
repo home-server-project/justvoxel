@@ -221,7 +221,11 @@ def initial_data(owner, raw):
                             if os.fstat(source.fileno()).st_ctime_ns != st.st_ctime_ns:
                                 raise Refusal('invalid_initialization_evidence')
                     inventory[entry] = (st.st_uid, st.st_gid, mode, value)
-            if (not all('data/'+name in inventory for name in INITIAL_FILES)
+            # Provision publishes data before removing its intent marker.
+            # A data directory emptied later has a newer directory mtime.
+            # The stopped-unit, startup history and archive checks still apply.
+            if (len(inventory) == 1 and root_stat.st_mtime_ns > os.fstat(parent_fd).st_mtime_ns
+                or len(INITIAL_RCON_FILES & inventory.keys()) == 1
                 or os.fstat(data_fd).st_ctime_ns != root_stat.st_ctime_ns
                 or os.stat('data', dir_fd=parent_fd, follow_symlinks=False).st_ino != root_stat.st_ino):
                 raise Refusal('invalid_initialization_evidence')

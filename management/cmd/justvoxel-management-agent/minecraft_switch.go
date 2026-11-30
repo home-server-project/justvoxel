@@ -99,6 +99,8 @@ type minecraftSwitchPlan struct {
 	ConvertReason             string                           `json:"convert_reason,omitempty"`
 	ManifestHash              string                           `json:"-"`
 	MatrixPolicyBlocked       bool                             `json:"-"`
+	ReviewEvidence            minecraftSwitchReviewEvidence    `json:"-"`
+	Diagnostic                string                           `json:"-"`
 	MatrixLeafBuild           string                           `json:"-"`
 	InstanceID                string                           `json:"instance_id"`
 	Current                   string                           `json:"current"`
@@ -382,6 +384,18 @@ func switchContentEvidence(ctx context.Context, record instanceRuntimeRecord, ta
 	}
 	// Required dependencies must themselves have verified installed bytes and
 	// compatible provider evidence. Propagate blockers through dependency chains.
+	for index, release := range proofs {
+		slices.SortFunc(release.Dependencies, func(a, b pluginDependency) int {
+			for _, pair := range [][2]string{{a.ProjectID, b.ProjectID}, {a.VersionID, b.VersionID},
+				{a.Type, b.Type}, {a.Name, b.Name}, {a.Filename, b.Filename}} {
+				if order := strings.Compare(pair[0], pair[1]); order != 0 {
+					return order
+				}
+			}
+			return 0
+		})
+		proofs[index] = release
+	}
 	for pass := 0; pass < len(proofs); pass++ {
 		changed := false
 		for index := range result {
@@ -537,6 +551,7 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 		Installed *string `json:"installed"`
 	}
 	if err != nil || json.Unmarshal(raw, &current) != nil || current.Installed == nil {
+		p.Diagnostic = "source_installed_version_unverified"
 		p.Reason = "The installed Minecraft version could not be verified. No conversion is available."
 		return p, nil
 	}
@@ -544,6 +559,7 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 	if p.Version == "" {
 		p.InitializationFingerprint, err = b.switchInitializationEvidence(ctx, record)
 		if err != nil {
+			p.Diagnostic = "source_installed_version_unverified"
 			p.Reason = "The installed Minecraft version could not be verified. No conversion is available."
 			return p, nil
 		}
@@ -551,48 +567,35 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 		p.Version = record.Runtime.Version
 		ctx = context.WithValue(ctx, switchInitialPreviewKey{}, true)
 	} else if p.Version == "LATEST" || !instanceRuntimeVersionPattern.MatchString(p.Version) {
+		p.Diagnostic = "source_installed_version_unverified"
 		p.Reason = "The installed Minecraft version could not be verified. No conversion is available."
 		p.Version = ""
 		return p, nil
 	}
 	if record.Runtime.Version != "LATEST" && record.Runtime.Version != p.Version {
+		p.Diagnostic = "source_installed_version_changed"
 		p.Reason = "Installed Minecraft evidence disagrees with the configured exact version. Switch cannot safely choose a game version."
 		return p, nil
 	}
 	differentPlatform := switchRejectsCrossplayPlatform(p.Current, target, record.Runtime.BedrockEnabled)
 	changedCrossplay := record.Runtime.BedrockEnabled && javaServerCrossplay(target) && p.CrossplayChoice == "java"
-	legacyRuntime := !p.SourceUninitialized && javaServerPaperFamily(p.Current) && javaServerPaperFamily(target) && !changedCrossplay
 	replaceCrossplay := p.CrossplayChoice == "preserve" && differentPlatform
-	legacyBuild := 0
-	imageTag := record.Runtime.ImageTag
-	if legacyRuntime && (target == "pufferfish" || target == "leaf") {
-		bedrock := "no"
-		if record.Runtime.BedrockEnabled {
-			bedrock = "yes"
-		}
-		resolved, resolveErr := runSetupVersionPreview(ctx, "pinned", p.Version, bedrock, target)
-		var selection adminVersionStatus
-		if resolveErr != nil || json.Unmarshal(resolved, &selection) != nil || selection.SelectedCandidate != p.Version || selection.ImageTag == "" || !selection.ServerSupported || !validPufferfishBuild(target, selection.PufferfishBuild) {
-			p.Reason = "The target runtime does not support this exact Minecraft version, or its availability could not be verified."
-			return p, nil
-		}
-		imageTag = selection.ImageTag
-		legacyBuild = selection.PufferfishBuild
-	}
-	if !legacyRuntime {
-		ctx = context.WithValue(ctx, switchRuntimeKey{}, true)
-	}
-	if changedCrossplay || replaceCrossplay {
+	ctx = context.WithValue(ctx, switchRuntimeKey{}, true)
+	if p.CrossplayChoice != "" {
 		ctx = context.WithValue(ctx, switchCrossplayPreviewKey{}, p.CrossplayChoice)
 	}
-	raw, err = runAdminVersionStatus(ctx, "pinned", p.Version, target, imageTag)
-	if err != nil || json.Unmarshal(raw, &p.Runtime) != nil || p.Runtime.ServerType != target || p.Runtime.SelectedCandidate != p.Version || p.Runtime.Installed != *current.Installed || !p.Runtime.ServerSupported || !operationFingerprintPattern.MatchString(p.Runtime.PlanFingerprint) || p.Runtime.StackState != "updates_available" || !p.Runtime.UpdateAvailable || (p.Runtime.CrossplayEnabled && !p.Runtime.CrossplayCompatible) {
+	raw, err = runAdminVersionStatus(ctx, "pinned", p.Version, target, "")
+	if err == nil && json.Unmarshal(raw, &p.Runtime) == nil {
+		p.Diagnostic = switchPublisherDiagnostic(p.Runtime.SwitchVerification)
+	}
+	if err != nil || p.Runtime.ServerType != target || p.Runtime.SelectedCandidate != p.Version || p.Runtime.Installed != *current.Installed || !p.Runtime.ServerSupported || !operationFingerprintPattern.MatchString(p.Runtime.PlanFingerprint) || p.Runtime.StackState != "updates_available" || !p.Runtime.UpdateAvailable || (p.Runtime.CrossplayEnabled && !p.Runtime.CrossplayCompatible) {
+		if p.Diagnostic == "" {
+			p.Diagnostic = "target_runtime_unverified"
+		}
 		p.Reason = "The target runtime and managed cross-play could not be verified for Minecraft " + p.Version + ". Switch never upgrades or downgrades Minecraft."
 		return p, nil
 	}
-	if legacyRuntime {
-		p.Runtime.PufferfishBuild = legacyBuild
-	}
+	p.MatrixLeafBuild = p.Runtime.SwitchLeafBuild
 	var managed struct {
 		Artifacts map[string]switchManagedArtifact `json:"managed_artifacts"`
 		Digest    string                           `json:"managed_image_digest"`
@@ -610,6 +613,7 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 		return p, nil
 	}
 	if target == "pufferfish" && verifySwitchPufferfishCache(record.Storage.DataPath) != nil {
+		p.Diagnostic = "target_pufferfish_cache_unverified"
 		p.Reason = "A cached Pufferfish server JAR or an unreadable data directory prevents verifying the exact target build."
 		return p, nil
 	}
@@ -626,6 +630,7 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 	p.Content, p.ContentFingerprint, err = switchContentEvidence(contentContext, record, target, p.Version, managed.Artifacts)
 	_, manifest, manifestErr := readPluginManifest(record.Storage.DataPath)
 	if err != nil || manifestErr != nil {
+		p.Diagnostic = "source_content_inventory_unverified"
 		p.Reason = "Plugins & Mods inventory could not be verified. Refresh Switch after resolving inventory access."
 		return p, nil
 	}
@@ -652,11 +657,13 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 	layoutVerified := true
 	if !p.SourceUninitialized && p.Current == "leaf" && verifySwitchLeafWorld(record.Storage.DataPath) != nil {
 		layoutVerified = false
+		p.Diagnostic = "world_leaf_region_unverified"
 		p.Reason = "Leaf world region files could not be verified as Anvil. The target has no reviewed Linear region support."
 	}
 	if !p.SourceUninitialized && switchNeedsWorldMove(p.Current, target) {
 		if moves, layoutErr := inspectSwitchWorld(record.Storage.DataPath, p.Version); layoutErr != nil {
 			layoutVerified = false
+			p.Diagnostic = switchRuntimeDiagnostic(layoutErr)
 			p.Reason = "The Paper world layout is missing or ambiguous. A verified world transformation is required before conversion."
 		} else {
 			p.WorldFingerprint = instanceHash(mustSwitchJSON(moves))
@@ -691,24 +698,9 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 	if !p.Convert && p.ConvertReason == "" {
 		p.ConvertReason = "Convert requires verified world safety and compatible installed executable content."
 	}
-	dependencies := make([][]switchDependencyDecision, len(p.Content))
-	for i, item := range p.Content {
-		dependencies[i] = item.DependencyProof
-	}
-	raw, err = json.Marshal(struct {
-		ID, Target, Version, Runtime, Content, Record, World, Manifest, Crossplay string
-		Convert, Clone                                                            bool
-		PufferfishBuild                                                           int `json:",omitempty"`
-		ManagedArtifacts                                                          map[string]switchManagedArtifact
-		Review                                                                    []switchContent
-		Dependencies                                                              [][]switchDependencyDecision
-		Install                                                                   []switchCrossplayInstall
-		Initialization                                                            string `json:",omitempty"`
-	}{id, target, p.Version, p.Runtime.PlanFingerprint, p.ContentFingerprint, instanceHash(mustSwitchJSON(record)), p.WorldFingerprint, p.ManifestHash, p.CrossplayChoice, p.Convert, p.Clone, p.Runtime.PufferfishBuild, p.ManagedArtifacts, p.Content, dependencies, p.CrossplayInstall, p.InitializationFingerprint})
-	if err != nil {
-		return p, err
-	}
-	p.Fingerprint = "sha256:" + instanceHash(raw)
+	p.ReviewEvidence = switchReviewEvidence(record, p)
+	p.Fingerprint = p.ReviewEvidence.fingerprint()
+
 	return p, nil
 }
 func mustSwitchJSON(value any) []byte { raw, _ := json.Marshal(value); return raw }
@@ -965,6 +957,9 @@ func (s *server) runMinecraftSwitch(ctx context.Context, j operationJournal, p m
 		ctx = context.WithValue(ctx, switchMatrixChildKey{}, j)
 	}
 	lock, err := acquirePluginMaintenanceLock()
+	if errors.Is(err, errPluginRuntimeLockBusy) {
+		err = switchFailure("maintenance_lock_contended", err)
+	}
 	source, readErr := instanceRuntimes.readRecord(j.InstanceID)
 	if readErr == nil {
 		e.SourceRecord = &source
@@ -1000,7 +995,7 @@ func (s *server) runMinecraftSwitch(ctx context.Context, j operationJournal, p m
 		if err == nil {
 			state, stateErr := instanceRuntimes.observe(ctx, j.InstanceID)
 			if stateErr != nil || (state.State != "running" && state.State != "stopped") || e.SourceUninitialized && state.State != "stopped" {
-				err = errors.Join(errInstanceBusy, stateErr)
+				err = switchFailure("source_state_unverified", stateErr)
 			} else {
 				e.OriginallyRunning = state.State == "running"
 			}
@@ -1010,10 +1005,9 @@ func (s *server) runMinecraftSwitch(ctx context.Context, j operationJournal, p m
 			err = saveSwitchEvidence(e)
 		}
 		if err == nil {
-			var refreshed minecraftSwitchPlan
-			refreshed, err = planMinecraftSwitch(ctx, j.InstanceID, p.Target, r.Crossplay)
-			if err == nil && (refreshed.Fingerprint != p.Fingerprint || r.Action == "convert" && !refreshed.Convert || r.Action == "clone" && (!refreshed.Clone || refreshed.RequiresExclusionConsent && !r.AcceptExclusions)) {
-				err = errInstanceBusy
+			err = revalidateSwitchReview(ctx, j, r, p, source)
+			if err == nil {
+				ctx = context.WithValue(ctx, switchSourceSoftwareProofKey{}, switchSourceSoftwareProof{config: source.Runtime, installed: p.Version})
 			}
 		}
 		if err == nil {
@@ -1023,9 +1017,9 @@ func (s *server) runMinecraftSwitch(ctx context.Context, j operationJournal, p m
 			}
 		}
 		if err == nil && r.Action == "convert" {
-			err = s.convertMinecraftSwitch(ctx, &e, p, lock)
+			err = s.convertMinecraftSwitch(ctx, &e, p, lock, r)
 		} else if err == nil {
-			err = s.cloneMinecraftSwitch(ctx, &e, p, lock)
+			err = s.cloneMinecraftSwitch(ctx, &e, p, lock, r)
 		}
 		if err == nil && j.MatrixParent != "" {
 			if bindErr := s.operations.finalizeSwitchMatrixChild(ctx, j.MatrixParent, e); bindErr != nil {
@@ -1040,7 +1034,7 @@ func (s *server) runMinecraftSwitch(ctx context.Context, j operationJournal, p m
 	if err != nil {
 		failureStage := e.Stage
 		s.operations.recordSwitchFailure(e, err)
-		s.operations.recordSwitchCloneRuntime(e)
+		s.operations.recordSwitchTargetRuntime(e)
 		// Rollback composes the existing creation/restore/runtime recovery paths. It
 		// never re-plans or retries the requested conversion.
 		recovered := false

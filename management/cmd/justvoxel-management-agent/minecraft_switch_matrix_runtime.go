@@ -5,11 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -462,27 +459,7 @@ func verifySwitchMatrixPorts(ctx context.Context, c minecraftInstanceRuntimeConf
 }
 
 func verifySwitchMatrixLeafArtifact(path string, release *switchMatrixRuntime) error {
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	name := "leaf-" + release.Game + "-" + release.Build + ".jar"
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
-		return errInstanceRecovery
-	}
-	file, err := root.Open(name)
-	if err != nil {
-		return err
-	}
-	hash := sha256.New()
-	n, copyErr := io.Copy(hash, io.LimitReader(file, (256<<20)+1))
-	if errors.Join(copyErr, file.Close()) != nil || n != info.Size() ||
-		"sha256:"+hex.EncodeToString(hash.Sum(nil)) != release.Digest {
-		return errInstanceRecovery
-	}
-	return nil
+	return verifySwitchLeafArtifact(path, release.Game, release.Build, release.Digest)
 }
 
 type switchMatrixMarker struct{ Dimension, Position, Block string }
@@ -566,23 +543,13 @@ func verifySwitchMatrixMarker(ctx context.Context, rcon func(context.Context, st
 	command := func(stage, command string) (string, *switchMatrixMarkerFailure) {
 		return switchMatrixMarkerCommand(ctx, rcon, marker.Dimension, stage, prefix+command)
 	}
-	out, failure := command("forceload_add", "run forceload add "+chunk)
-	if failure != nil {
+	// NeoForge can render the dimension differently in the informational
+	// reply. The dimension-scoped loaded and block checks prove the result.
+	if _, failure := command("forceload_add", "run forceload add "+chunk); failure != nil {
 		return failure
 	}
-	switch out {
-	case "Marked chunk [0, 0] in " + world + " to be force loaded":
-	case "No chunks were marked for force loading":
-		out, failure = command("forceload_query", "run forceload query "+chunk)
-		if failure != nil {
-			return failure
-		}
-		if out != "Chunk at [0, 0] in "+world+" is marked for force loading" {
-			return &switchMatrixMarkerFailure{Stage: "forceload_query", Dimension: marker.Dimension, Reason: "chunk_loading_failed", Outcome: "ticket_unverified"}
-		}
-	default:
-		return &switchMatrixMarkerFailure{Stage: "forceload_add", Dimension: marker.Dimension, Reason: "chunk_loading_failed", Outcome: "ticket_unverified"}
-	}
+	var out string
+	var failure *switchMatrixMarkerFailure
 
 	load, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -662,7 +629,7 @@ func switchMatrixRCON(id string) func(context.Context, string) ([]byte, error) {
 	}
 }
 
-func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase) (result switchMatrixCaseResult, unresolved error) {
+func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase, persistFailure ...func(switchMatrixCaseResult) error) (result switchMatrixCaseResult, unresolved error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Minute)
 	defer cancel()
 	o, b := s.operations, instanceRuntimes
@@ -683,6 +650,11 @@ func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase) (res
 		return true
 	}
 	defer func() {
+		if len(persistFailure) == 1 && result.Outcome == matrixFailed {
+			if err := persistFailure[0](result); err != nil {
+				unresolved = errors.Join(unresolved, errSwitchEvidencePersistence, err)
+			}
+		}
 		cleanup, stop := context.WithTimeout(context.Background(), 35*time.Minute)
 		defer stop()
 		child, err := s.closeSwitchMatrixCase(cleanup, parent, len(j.MatrixFixtures))

@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -545,5 +547,68 @@ func TestAddonApplyRejectsChangedReviewedFileAndHost(t *testing.T) {
 	}
 	if len(fixture.commands) != 0 {
 		t.Fatal("rejected upload changed runtime")
+	}
+}
+
+// Run the same directory and artifact producers as the Agent under its
+// primary group and umask, with a data root owned by the Minecraft account.
+func TestManagedContentProducerOwnership(t *testing.T) {
+	const runtimeUID, runtimeGID, managementGID = 1000, 1000, 24027
+	if data := os.Getenv("JUSTVOXEL_TEST_MANAGED_CONTENT_PATH"); data != "" {
+		previous := syscall.Umask(0007)
+		defer syscall.Umask(previous)
+		artifact := []byte("verified managed content")
+		file := "managed.jar"
+		staged := t.TempDir()
+		if err := os.WriteFile(filepath.Join(staged, file), artifact, 0600); err != nil {
+			t.Fatal(err)
+		}
+		hash := sha512.Sum512(artifact)
+		for _, kind := range []string{"plugins", "mods"} {
+			dir, err := openAddonDirectory(data, kind, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = placePluginArtifact(dir, staged, "test", pluginInstallArtifact{
+				Target: kind, Filename: file, Size: int64(len(artifact)), SHA512: hex.EncodeToString(hash[:]),
+			})
+			dir.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("Agent ownership fixture requires root")
+	}
+	data := t.TempDir()
+	if err := os.Chown(data, runtimeUID, runtimeGID); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/proc/self/exe", "-test.run=^TestManagedContentProducerOwnership$")
+	cmd.Env = append(os.Environ(), "JUSTVOXEL_TEST_MANAGED_CONTENT_PATH="+data)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: managementGID}}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("managed content producer: %v %s", err, out)
+	}
+	for _, kind := range []string{"plugins", "mods"} {
+		for _, want := range []struct {
+			path     string
+			uid, gid uint32
+			mode     os.FileMode
+		}{
+			{filepath.Join(data, kind), runtimeUID, runtimeGID, 0750},
+			{filepath.Join(data, kind, "managed.jar"), 0, managementGID, 0644},
+		} {
+			info, err := os.Stat(want.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := info.Sys().(*syscall.Stat_t)
+			if st.Uid != want.uid || st.Gid != want.gid || info.Mode().Perm() != want.mode {
+				t.Fatalf("%s ownership=%d:%d mode=%o", want.path, st.Uid, st.Gid, info.Mode().Perm())
+			}
+		}
 	}
 }

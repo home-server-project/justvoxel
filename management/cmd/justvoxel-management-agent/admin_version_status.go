@@ -16,6 +16,10 @@ type switchInitialPreviewKey struct{}
 type switchCrossplayPreviewKey struct{}
 
 type adminVersionStatus struct {
+	SwitchLeafBuild           string `json:"switch_leaf_build,omitempty"`
+	SwitchLeafDigest          string `json:"switch_leaf_digest,omitempty"`
+	SwitchPublisherBuild      string `json:"switch_publisher_build,omitempty"`
+	SwitchVerification        string `json:"switch_verification,omitempty"`
 	BedrockTCPPort            int    `json:"bedrock_tcp_port,omitempty"`
 	BedrockUDPStart           int    `json:"bedrock_udp_start,omitempty"`
 	BedrockUDPEnd             int    `json:"bedrock_udp_end,omitempty"`
