@@ -505,11 +505,19 @@ the source and target software. No path, backup destination or port choice is
 required. A running source stops only for a consistent backup/copy and resumes
 its previous state before clone conversion/verification. Original settings are
 restored after the copy. Verified clones are left stopped and support normal rename.
+New reviews discover the current supported Java runtime image. Once Switch
+accepts an operation, its worker revalidates and starts the reviewed image by
+digest.
 
 Modded-world moves are experimental and Clone-only when world safety cannot
 be established. Mod-added blocks, items, entities and other world data can be
 lost in the cloned world. Unsupported runtime or world transformations still
 block Switch.
+
+Modern Paper-family world moves preserve wandering trader saved data when
+present, including a file first written during source shutdown. If the file is
+absent, the destination initializes it through its normal Minecraft lifecycle.
+The other required world metadata must still be present.
 
 After the existing Restore process verifies the archive, Switch checks the
 restored executable bytes and ownership against the review. It moves reviewed
@@ -715,6 +723,11 @@ retains the reservation and records the available recovery diagnostics.
 older reports with compatible recovery evidence. It closes the run and
 preserves its recorded results. Reports from older implementations are
 historical evidence only and do not establish acceptance of a newer build.
+
+Switch Test preloads the exact Java runtime image digests recorded in its
+manifest. Production Switch revalidates those images and uses them for
+destination startup. If a recorded image cannot be retrieved or verified,
+the report records the shared image failure and admission stops.
 
 A stopped fixture can proceed to retirement after its transaction ownership,
 committed definition and storage identities are verified. The recovery path

@@ -125,9 +125,29 @@ require_config() { echo "Legacy config loaded" >&2; exit 91; }
 systemctl() { printf 'systemctl %s\n' "$*" >> "${RUNTIME_CALLS}"; return "${SERVICE_STATUS:-1}"; }
 minecraft_image_ref() { printf 'docker.io/itzg/minecraft-server:%s' "${MINECRAFT_IMAGE_TAG}"; }
 validate_minecraft_image_tag() { [[ $1 != missing && $1 != deprecated ]]; }
-jv_remote_platform_digest() { [[ ${IMAGE_STATE:-current} != unavailable ]] && printf 'sha256:%064d' 1; }
+jv_remote_platform_digest() { [[ ${IMAGE_STATE:-current} != unavailable ]] && printf 'sha256:%064d' "${REMOTE_DIGEST_NUMBER:-1}"; }
+jv_normalize_arch() { printf amd64; }
 podman() {
     printf 'podman %s\n' "$*" >> "${RUNTIME_CALLS}"
+    if [[ $# == 3 && $1 == image && $2 == inspect && $3 == "${JV_MINECRAFT_IMAGE_REPO}@"* ]]; then
+        local digest="${3#*@}" ref="$3"
+        case "${IMMUTABLE_IMAGE_STATE:-present}" in
+            absent) return 1 ;;
+            pullable) [[ -f ${STATUS_FIXTURE_DIR}/pulled-image ]] || return 1 ;;
+            wrong_digest) digest="$(printf 'sha256:%064d' 3)" ;;
+            wrong_repository) ref="example.invalid/other@${digest}" ;;
+        esac
+        jq -cn --arg digest "${digest}" --arg ref "${ref}" --arg arch "${IMMUTABLE_ARCH:-amd64}" \
+            --arg java "${IMMUTABLE_JAVA:-25}" \
+            '[{Digest:$digest,RepoDigests:[$ref],Os:"linux",Architecture:$arch,Config:{Env:["JAVA_VERSION=jdk-"+$java+".0.1+8"]}}]'
+        return
+    fi
+    if [[ $1 == pull ]]; then
+        [[ ${IMMUTABLE_IMAGE_STATE:-} == pullable && $2 == --quiet && $3 == --platform && $4 == linux/amd64 &&
+            $5 == "${JV_MINECRAFT_IMAGE_REPO}@"* ]] || return 1
+        touch "${STATUS_FIXTURE_DIR}/pulled-image"
+        return
+    fi
     if [[ $* == *'.Digest'* ]]; then printf 'sha256:%064d' "${LOCAL_DIGEST_NUMBER:-1}";
     else printf '%s' "${LOCAL_ID:-image-id}"; fi
 }
@@ -558,6 +578,39 @@ jq -e '. == {switch_verification:"target_crossplay_unverified"}' <<< "${blocked}
 set_fixture_runtime paper "${OLDER}"
 pufferfish="$(bash "${fixture_dir}/status" --instance jv-aaaaaa --switch-preview yes --server-type pufferfish pinned "${OLDER}")"
 jq -e '.server_supported and .crossplay_compatible and .pufferfish_build == 31' <<< "${pufferfish}" >/dev/null
+
+# Matrix discovery and the shared production review see different tag heads.
+image_a="$(bash "${fixture_dir}/status" matrix-image java25)"
+image_b="$(printf 'sha256:%064d' 2)"
+java_review=(--instance jv-aaaaaa --switch-preview yes --switch-crossplay java --server-type vanilla)
+bound_image=(--switch-image "java25@${image_a}")
+original="$(bash "${fixture_dir}/status" "${java_review[@]}" pinned "${OLDER}")"
+: > "${RUNTIME_CALLS}"
+bound="$(REMOTE_DIGEST_NUMBER=2 IMMUTABLE_IMAGE_STATE=pullable bash "${fixture_dir}/status" "${java_review[@]}" "${bound_image[@]}" pinned "${OLDER}")"
+[[ $(jq -er .managed_image_digest <<< "${bound}") == "${image_a}" ]]
+[[ $(jq -er .plan_fingerprint <<< "${bound}") == "$(jq -er .plan_fingerprint <<< "${original}")" ]]
+grep -Fxq "podman pull --quiet --platform linux/amd64 docker.io/itzg/minecraft-server@${image_a}" "${RUNTIME_CALLS}"
+: > "${RUNTIME_CALLS}"
+worker="$(REMOTE_DIGEST_NUMBER=2 IMMUTABLE_IMAGE_STATE=pullable bash "${fixture_dir}/status" "${java_review[@]}" "${bound_image[@]}" pinned "${OLDER}")"
+[[ ${worker} == "${bound}" ]]
+! grep -Fq 'podman pull' "${RUNTIME_CALLS}"
+fresh="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" "${java_review[@]}" pinned "${OLDER}")"
+[[ $(jq -er .managed_image_digest <<< "${fresh}") == "${image_b}" ]]
+[[ $(jq -er .plan_fingerprint <<< "${fresh}") != "$(jq -er .plan_fingerprint <<< "${bound}")" ]]
+for state in wrong_repository wrong_digest absent; do
+    refused="$(IMMUTABLE_IMAGE_STATE="${state}" bash "${fixture_dir}/status" "${java_review[@]}" "${bound_image[@]}" pinned "${OLDER}")"
+    reason=target_immutable_image_mismatch
+    if [[ ${state} == absent ]]; then reason=target_immutable_image_unavailable; fi
+    jq -e --arg reason "${reason}" '. == {switch_verification:$reason}' <<< "${refused}" >/dev/null
+done
+for substitution in IMMUTABLE_ARCH=arm64 IMMUTABLE_JAVA=21; do
+    refused="$(env "${substitution}" bash "${fixture_dir}/status" "${java_review[@]}" "${bound_image[@]}" pinned "${OLDER}")"
+    jq -e '. == {switch_verification:"target_immutable_image_mismatch"}' <<< "${refused}" >/dev/null
+done
+refused="$(bash "${fixture_dir}/status" "${java_review[@]}" --switch-image "java21@${image_a}" pinned "${OLDER}")"
+jq -e '. == {switch_verification:"target_immutable_image_mismatch"}' <<< "${refused}" >/dev/null
+reject_status --instance jv-aaaaaa "${bound_image[@]}" pinned "${OLDER}"
+reject_status "${java_review[@]}" --switch-image "example.invalid/image@${image_a}" pinned "${OLDER}"
 
 # The Agent supplies this private preview only after verifying initial data.
 set_fixture_runtime leaf "${TARGET}"

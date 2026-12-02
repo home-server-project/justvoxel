@@ -118,7 +118,8 @@ type minecraftSwitchPlan struct {
 	RuntimeDigest             string                           `json:"-"`
 	ContentFingerprint        string                           `json:"-"`
 	WorldFingerprint          string                           `json:"-"`
-	InitializationFingerprint string                           `json:"-"`
+	worldMoves                []switchWorldMove
+	InitializationFingerprint string `json:"-"`
 }
 
 func switchUnsupportedReason(from, to string) string {
@@ -619,6 +620,12 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 	}
 	p.ManagedArtifacts = managed.Artifacts
 	p.RuntimeDigest = managed.Digest
+	if image, pinned := ctx.Value(switchRuntimeImageKey{}).(switchRuntimeImageBinding); pinned &&
+		(p.Runtime.ImageTag != image.tag || p.RuntimeDigest != image.digest) {
+		p.Diagnostic = "target_immutable_image_mismatch"
+		p.Reason = "The verified target runtime image did not match the reviewed identity."
+		return p, nil
+	}
 	if !operationFingerprintPattern.MatchString(p.RuntimeDigest) {
 		p.Reason = "The exact target runtime image could not be verified."
 		return p, nil
@@ -666,7 +673,8 @@ func reviewMinecraftSwitch(ctx context.Context, id, target, choice string) (mine
 			p.Diagnostic = switchRuntimeDiagnostic(layoutErr)
 			p.Reason = "The Paper world layout is missing or ambiguous. A verified world transformation is required before conversion."
 		} else {
-			p.WorldFingerprint = instanceHash(mustSwitchJSON(moves))
+			p.WorldFingerprint = switchWorldLayoutFingerprint(moves)
+			p.worldMoves = moves
 		}
 	}
 	if !p.SourceUninitialized && switchWorldRisk(p.Current, target) {

@@ -160,11 +160,13 @@ func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchE
 			return err
 		}
 	}
+	var stoppedWorldFingerprint string
 	if switchNeedsWorldMove(p.Current, p.Target) {
 		moves, layoutErr := inspectSwitchWorld(record.Storage.DataPath, p.Version)
-		if layoutErr != nil || instanceHash(mustSwitchJSON(moves)) != p.WorldFingerprint {
+		if layoutErr != nil || !switchWorldLayoutMatches(p.WorldFingerprint, moves) {
 			return switchFailure("review_world_evidence_changed", layoutErr)
 		}
+		stoppedWorldFingerprint = switchWorldLayoutFingerprint(moves)
 	}
 	if p.Target == "pufferfish" {
 		if err = verifySwitchPufferfishCache(record.Storage.DataPath); err != nil {
@@ -179,8 +181,8 @@ func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchE
 	if err = saveSwitchEvidence(*e); err != nil {
 		return err
 	}
-	if switchNeedsWorldMove(p.Current, p.Target) {
-		if err = transformSwitchWorld(record.Storage.DataPath, p.Version); err != nil {
+	if stoppedWorldFingerprint != "" {
+		if err = transformSwitchWorld(record.Storage.DataPath, p.Version, stoppedWorldFingerprint); err != nil {
 			return err
 		}
 	}

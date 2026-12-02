@@ -143,6 +143,7 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 	}
 	_, backupErr := b.backupStorage(ctx, "create", e.Source)
 	var archive instanceBackupMetadata
+	var stoppedWorldFingerprint string
 	if backupErr == nil {
 		after, readErr := b.backupStorage(ctx, "inventory", e.Source)
 		var inventory []instanceBackupMetadata
@@ -176,8 +177,10 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 			_, contentHash, contentErr := switchContentEvidence(ctx, stoppedRecord, "", p.Version)
 			if !p.SourceUninitialized && switchNeedsWorldMove(p.Current, p.Target) {
 				moves, layoutErr := inspectSwitchWorld(stoppedRecord.Storage.DataPath, p.Version)
-				if layoutErr != nil || instanceHash(mustSwitchJSON(moves)) != p.WorldFingerprint {
+				if layoutErr != nil || !switchWorldLayoutMatches(p.WorldFingerprint, moves) {
 					backupErr = switchFailure("review_world_evidence_changed", layoutErr)
+				} else {
+					stoppedWorldFingerprint = switchWorldLayoutFingerprint(moves)
 				}
 			}
 			if backupErr == nil && (contentErr != nil || contentHash != p.ContentFingerprint) {
@@ -270,7 +273,7 @@ func (s *server) cloneMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvi
 		}
 	}
 	if !p.SourceUninitialized && switchNeedsWorldMove(p.Current, p.Target) {
-		if err = transformSwitchWorld(target.Storage.DataPath, p.Version); err != nil {
+		if err = transformSwitchWorld(target.Storage.DataPath, p.Version, stoppedWorldFingerprint); err != nil {
 			return err
 		}
 	}

@@ -126,8 +126,50 @@ func (s *server) runSwitchMatrix(j operationJournal, selected ...string) error {
 }
 
 func (s *server) continueSwitchMatrix(id string) error {
-	return s.operations.runSwitchMatrixCases(id, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
-		return s.executeSwitchMatrixCase(id, c, s.operations.persistSwitchMatrixCaseFailure(id, c.ID))
+	o := s.operations
+	manifest, err := o.readSwitchMatrixRun(id)
+	if err != nil {
+		return err
+	}
+	// Prime all pending runtime families once before admitting a case. The
+	// same manifest is used after same-implementation recovery.
+	if !manifest.CancelRequested && manifest.HaltReason == "" {
+		verified := map[switchRuntimeImageBinding]bool{}
+	pending:
+		for i, c := range manifest.Cases {
+			if manifest.Results[i].Outcome != matrixPending {
+				continue
+			}
+			for _, image := range []*switchMatrixRuntime{c.SourceRelease.Runtime, c.TargetRelease.Runtime} {
+				if image == nil || image.ImageDigest == "" {
+					continue
+				}
+				key := switchRuntimeImageBinding{image.Image, image.ImageDigest}
+				if verified[key] {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				storageErr := checkSwitchMatrixImageStore(ctx, o.baseDir)
+				cancel()
+				reason := "fixture_storage_placement_unverified"
+				if storageErr == nil {
+					reason = verifySwitchMatrixImage(context.Background(), image)
+				}
+				if reason != "" {
+					if err = o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
+						r.HaltReason = reason
+						return nil
+					}); err != nil {
+						return err
+					}
+					break pending
+				}
+				verified[key] = true
+			}
+		}
+	}
+	return o.runSwitchMatrixCases(id, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
+		return s.executeSwitchMatrixCase(id, c, o.persistSwitchMatrixCaseFailure(id, c.ID))
 	}, func() (operationJournal, error) {
 		return s.recoverSwitchMatrixClosure(id, true)
 	})
@@ -147,7 +189,9 @@ func (o *operationStore) persistSwitchMatrixCaseFailure(id, caseID string) func(
 					result.AutoClosureAttempts = prior.AutoClosureAttempts
 					result.Cleanup = "unresolved"
 					r.Results[i] = result
-					if r.SmokeCase == caseID {
+					if switchMatrixImageFailure(result.Reason) {
+						r.HaltReason = result.Reason
+					} else if r.SmokeCase == caseID {
 						r.HaltReason = "smoke_case_failed"
 					} else if switchMatrixCommonFixtureFailure(result) {
 						r.HaltReason = "common_fixture_infrastructure_failed"
@@ -376,6 +420,8 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 			}
 		}
 		switch {
+		case switchMatrixImageFailure(result.Reason):
+			haltReason = result.Reason
 		case i == smoke && result.Outcome != matrixPassed:
 			haltReason = "smoke_case_failed"
 		case switchMatrixCommonFixtureFailure(result):
@@ -672,11 +718,11 @@ func (s *server) closeSwitchMatrixCase(ctx context.Context, id string, offset in
 	}
 	j, err := o.get(id)
 	if err != nil || offset < 0 || offset > len(j.MatrixFixtures) {
-		return child, errInstanceRecovery
+		return child, switchFailure("fixture_closure_parent_journal_unverified", errInstanceRecovery)
 	}
 	if j.State == operationRunning {
 		if _, err = o.transition(id, operationRunning, "retirement", "Retiring verified Switch matrix fixtures."); err != nil {
-			return child, err
+			return child, switchFailure("fixture_closure_retirement_transition_failed", err)
 		}
 	}
 	fixtures := slices.Clone(j.MatrixFixtures[offset:])
@@ -698,5 +744,8 @@ func (s *server) closeSwitchMatrixCase(ctx context.Context, id string, offset in
 			return child, err
 		}
 	}
-	return child, o.checkSwitchMatrixClosureFrom(id, offset)
+	if err = o.checkSwitchMatrixClosureFrom(id, offset); err != nil {
+		return child, switchFailure("fixture_closure_final_receipts_unverified", err)
+	}
+	return child, nil
 }

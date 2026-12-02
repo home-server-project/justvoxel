@@ -28,7 +28,8 @@ func switchPublisherDiagnostic(code string) string {
 	case "target_publisher_unsupported", "target_publisher_timeout", "target_publisher_transient",
 		"target_publisher_request_failed", "target_publisher_invalid", "target_publisher_unverified",
 		"target_artifact_unavailable", "target_stable_artifact_unavailable", "target_image_unverified",
-		"target_crossplay_unverified", "target_crossplay_publisher_transient":
+		"target_crossplay_unverified", "target_crossplay_publisher_transient",
+		"target_immutable_image_unavailable", "target_immutable_image_mismatch":
 		return code
 	default:
 		return ""
@@ -59,7 +60,7 @@ func switchReviewEvidence(source instanceRuntimeRecord, p minecraftSwitchPlan) m
 			p.MatrixLeafBuild, p.Runtime.SwitchLeafDigest, p.Runtime.SwitchPublisherBuild, p.Runtime.PufferfishBuild, p.Runtime.CrossplayEnabled, p.ManagedArtifacts})),
 		Source:    instanceHash(mustSwitchJSON(source)),
 		Inventory: instanceHash(mustSwitchJSON([]string{p.ContentFingerprint, p.ManifestHash})),
-		World:     instanceHash(mustSwitchJSON([]string{p.WorldFingerprint, p.InitializationFingerprint})),
+		World:     switchReviewWorldEvidence(p.WorldFingerprint, p.InitializationFingerprint),
 		Decisions: instanceHash(mustSwitchJSON(struct {
 			Convert, Clone, Exclusions, Uninitialized bool
 			Content                                   []switchContent
@@ -67,6 +68,10 @@ func switchReviewEvidence(source instanceRuntimeRecord, p minecraftSwitchPlan) m
 			Install                                   []switchCrossplayInstall
 		}{p.Convert, p.Clone, p.RequiresExclusionConsent, p.SourceUninitialized, p.Content, dependencies, p.CrossplayInstall})),
 	}
+}
+
+func switchReviewWorldEvidence(layout, initialization string) string {
+	return instanceHash(mustSwitchJSON([]string{layout, initialization}))
 }
 
 func (e minecraftSwitchReviewEvidence) fingerprint() string {
@@ -106,6 +111,7 @@ func revalidateSwitchReview(ctx context.Context, j operationJournal, r minecraft
 	if evidence != p.ReviewEvidence || evidence.fingerprint() != p.Fingerprint {
 		return switchFailure("review_authorization_invalid", nil)
 	}
+	ctx = context.WithValue(ctx, switchRuntimeImageKey{}, switchRuntimeImageBinding{p.Runtime.ImageTag, p.RuntimeDigest})
 	refreshed, err := reviewMinecraftSwitch(ctx, j.InstanceID, p.Target, p.CrossplayChoice)
 	if err != nil {
 		return switchFailure("review_local_evidence_unverified", err)
@@ -115,6 +121,11 @@ func revalidateSwitchReview(ctx context.Context, j operationJournal, r minecraft
 	}
 	if refreshed.Fingerprint == "" {
 		return switchFailure("review_eligibility_unverified", nil)
+	}
+	if refreshed.WorldFingerprint != p.WorldFingerprint && p.WorldFingerprint != "" &&
+		switchWorldLayoutMatches(p.WorldFingerprint, refreshed.worldMoves) {
+		refreshed.ReviewEvidence.World = switchReviewWorldEvidence(p.WorldFingerprint, refreshed.InitializationFingerprint)
+		refreshed.Fingerprint = refreshed.ReviewEvidence.fingerprint()
 	}
 	if err := compareSwitchReview(evidence, refreshed.ReviewEvidence); err != nil {
 		return err

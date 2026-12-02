@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func matrixRunnerTestRelease(_ context.Context, software, version string) switchMatrixRelease {
@@ -378,6 +380,41 @@ func TestSwitchMatrixExecution(t *testing.T) {
 			t.Fatalf("unresolved cleanup advanced or released the run: %+v %v %v %v", p, err, readErr, activeErr)
 		}
 	})
+}
+
+func TestSwitchMatrixHaltsBeforeFixturesWhenVerifiedImageUnavailable(t *testing.T) {
+	s, j, _ := newMatrixRunnerTest(t, 2)
+	b := instanceRuntimes
+	base, statfs := b.command, switchMatrixStatfs
+	t.Cleanup(func() { b.command, switchMatrixStatfs = base, statfs })
+	switchMatrixStatfs = func(_ string, out *unix.Statfs_t) error {
+		out.Bsize, out.Bavail, out.Ffree = 4096, 1<<23, 8192
+		return nil
+	}
+	checked := 0
+	b.command = func(_ context.Context, executable string, args ...string) ([]byte, error) {
+		switch {
+		case executable == "podman" && slices.Equal(args, []string{"info", "--format", "{{.Store.GraphRoot}}"}):
+			return []byte(s.operations.baseDir), nil
+		case executable == switchMatrixVersionHelper && len(args) == 3 && args[0] == "matrix-verify-image":
+			if !operationFingerprintPattern.MatchString(args[2]) {
+				t.Fatalf("admission did not use the manifest digest: %v", args)
+			}
+			checked++
+			return nil, errors.New("fixture registry unavailable")
+		default:
+			t.Fatalf("unexpected command before image admission: %s %v", executable, args)
+			return nil, nil
+		}
+	}
+	if err := s.continueSwitchMatrix(j.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.operations.readSwitchMatrixRun(j.OperationID)
+	if err != nil || checked != 1 || run.State != "halted" || run.HaltReason != "target_immutable_image_unavailable" ||
+		run.Progress.Unfinished != 2 || run.Progress.Completed != 0 {
+		t.Fatalf("image failure did not halt case admission: %+v, %v", run, err)
+	}
 }
 
 type matrixRuntimeTestExit struct {

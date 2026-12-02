@@ -110,10 +110,21 @@ func (f switchMatrixFixture) placementRecord() instanceRuntimeRecord {
 }
 
 func (f switchMatrixFixture) checkRecord(record instanceRuntimeRecord) error {
-	if record.Runtime.ID != f.ID || record.Runtime.StartOnBoot || record.NetworkMember ||
-		record.Runtime.UID != f.UID || record.Runtime.GID != f.GID || record.Storage != f.Storage || !reflect.DeepEqual(record.Backups, f.Placement) ||
-		validateInstanceRecordPlacement(record) != nil {
-		return errInstanceRecovery
+	switch {
+	case record.Runtime.ID != f.ID:
+		return switchFailure("fixture_closure_instance_id_mismatch", errInstanceRecovery)
+	case record.Runtime.StartOnBoot:
+		return switchFailure("fixture_closure_start_on_boot_enabled", errInstanceRecovery)
+	case record.NetworkMember:
+		return switchFailure("fixture_closure_network_member", errInstanceRecovery)
+	case record.Runtime.UID != f.UID || record.Runtime.GID != f.GID:
+		return switchFailure("fixture_closure_runtime_owner_mismatch", errInstanceRecovery)
+	case record.Storage != f.Storage:
+		return switchFailure("fixture_closure_storage_placement_mismatch", errInstanceRecovery)
+	case !reflect.DeepEqual(record.Backups, f.Placement):
+		return switchFailure("fixture_closure_backup_placement_mismatch", errInstanceRecovery)
+	case validateInstanceRecordPlacement(record) != nil:
+		return switchFailure("fixture_closure_placement_invalid", errInstanceRecovery)
 	}
 	return nil
 }
@@ -142,8 +153,14 @@ func inspectSwitchMatrixData(ctx context.Context, record instanceRuntimeRecord) 
 
 func (f switchMatrixFixture) checkData(ctx context.Context, record instanceRuntimeRecord) error {
 	identity, err := inspectSwitchMatrixData(ctx, record)
-	if err != nil || identity.Data != f.DataIdentity || identity.Parent != f.DataParent {
-		return errInstanceRecovery
+	if err != nil {
+		return switchFailure("fixture_closure_data_identity_unavailable", errInstanceRecovery)
+	}
+	if identity.Parent != f.DataParent {
+		return switchFailure("fixture_closure_data_parent_mismatch", errInstanceRecovery)
+	}
+	if identity.Data != f.DataIdentity {
+		return switchFailure("fixture_closure_data_identity_mismatch", errInstanceRecovery)
 	}
 	return nil
 }
@@ -513,12 +530,24 @@ func retireSwitchMatrixFixtureLocked(ctx context.Context, parent, id string) err
 		return err
 	}
 	record, err := b.readRecord(id)
-	if err != nil || f.checkRecord(record) != nil || b.verifyLive(record) != nil || f.checkData(ctx, record) != nil {
-		return errInstanceRecovery
+	if err != nil {
+		return switchFailure("fixture_closure_runtime_record_unverified", errInstanceRecovery)
+	}
+	if err = f.checkRecord(record); err != nil {
+		return err
+	}
+	if err = b.verifyLive(record); err != nil {
+		return switchFailure("fixture_closure_runtime_definition_unverified", errInstanceRecovery)
+	}
+	if err = f.checkData(ctx, record); err != nil {
+		return err
 	}
 	hash, err := switchMatrixConfigHash(id)
-	if err != nil || hash != f.ConfigSHA256 {
-		return errInstanceRecovery
+	if err != nil {
+		return switchFailure("fixture_closure_config_unreadable", errInstanceRecovery)
+	}
+	if hash != f.ConfigSHA256 {
+		return switchFailure("fixture_closure_config_hash_mismatch", errInstanceRecovery)
 	}
 	if err = b.deleteStopped(ctx, id, false); err != nil {
 		if errors.Is(err, errInstanceBusy) {

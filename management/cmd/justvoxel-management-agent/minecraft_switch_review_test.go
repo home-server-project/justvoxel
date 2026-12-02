@@ -120,6 +120,52 @@ func TestSwitchModernWorldRefusalDiagnostic(t *testing.T) {
 	}
 }
 
+func TestSwitchWorkerAcceptsTraderMetadataInitializedAfterReview(t *testing.T) {
+	const id, version = "jv-a1b2c3", "26.3"
+	f := switchSourceFixture(t, "paper", version)
+	source, err := f.backend.readRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchWorldFixture(t, source.Storage.DataPath, version, "Family")
+	trader := filepath.Join(source.Storage.DataPath, "Family", "dimensions", "minecraft", "overworld", "data", "minecraft", "wandering_trader.dat")
+	if err := os.Remove(trader); err != nil {
+		t.Fatal(err)
+	}
+	status := runAdminVersionStatus
+	t.Cleanup(func() { runAdminVersionStatus = status })
+	runAdminVersionStatus = func(_ context.Context, _, _, target, _ string) ([]byte, error) {
+		if target == "" {
+			return json.Marshal(adminVersionStatus{Installed: version})
+		}
+		resolved := switchMatrixSelection(target, version, false)
+		resolved.ImageTag = "java25"
+		return json.Marshal(struct {
+			adminVersionStatus
+			Digest string `json:"managed_image_digest"`
+		}{resolved, testMinecraftResetFingerprint})
+	}
+	ctx := context.Background()
+	plan, err := planMinecraftSwitch(ctx, id, "vanilla")
+	if err != nil || !plan.Convert || !plan.Clone {
+		t.Fatalf("missing trader data blocked Switch: %v, %v", plan.Diagnostic, err)
+	}
+	request := minecraftSwitchRequest{Target: plan.Target, Action: "convert", Confirm: true, Fingerprint: plan.Fingerprint}
+	j := operationJournal{InstanceID: id, PlanFingerprint: switchActionFingerprint(request)}
+	if err := os.WriteFile(trader, []byte("newly saved metadata"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := revalidateSwitchReview(ctx, j, request, plan, source); err != nil {
+		t.Fatalf("late optional data invalidated the worker review: %v", err)
+	}
+	if err := os.Remove(filepath.Join(filepath.Dir(trader), "world_gen_settings.dat")); err != nil {
+		t.Fatal(err)
+	}
+	if err := revalidateSwitchReview(ctx, j, request, plan, source); switchRuntimeDiagnostic(err) != "world_layout_missing_world_gen_settings" {
+		t.Fatalf("missing mandatory metadata did not block the worker: %v", err)
+	}
+}
+
 func TestSwitchSourceCopyUsesCommittedExactIdentity(t *testing.T) {
 	f := switchSourceFixture(t, "fabric", "1.21.11")
 	const id = "jv-a1b2c3"

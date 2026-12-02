@@ -4,6 +4,29 @@ source /usr/libexec/justvoxel/mjust/common.sh
 source /usr/libexec/justvoxel/mjust/managed-crossplay.sh
 source /usr/libexec/justvoxel/mjust/update-policy.sh
 require_root
+
+# A proved platform digest is retained in the local image store. Pull only the
+# immutable reference if it is absent, including after a worker restart.
+verify_switch_image() {
+    local image="$1" digest="$2" arch ref metadata java
+    [[ ${image} == java21 || ${image} == java25 ]] || return 2
+    [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || return 2
+    arch="$(jv_normalize_arch "$(uname -m)")" || return 2
+    ref="${JV_MINECRAFT_IMAGE_REPO}@${digest}"
+    java="${image#java}"
+    if ! metadata="$(podman image inspect "${ref}" 2>/dev/null)"; then
+        podman pull --quiet --platform "linux/${arch}" "${ref}" >/dev/null 2>&1 || return 1
+        metadata="$(podman image inspect "${ref}" 2>/dev/null)" || return 1
+    fi
+    jq -e --arg ref "${ref}" --arg digest "${digest}" --arg arch "${arch}" --arg java "${java}" '
+        length == 1 and (.[0] |
+            .Digest == $digest and (.RepoDigests | index($ref) != null) and
+            .Os == "linux" and .Architecture == $arch and
+            ([.Config.Env[] | select(startswith("JAVA_VERSION="))] |
+                length == 1 and (.[0] | test("^JAVA_VERSION=jdk-" + $java + "([.+-]|$)"))))
+    ' <<< "${metadata}" >/dev/null 2>&1 || return 2
+}
+
 if [[ ${1:-} == matrix-catalog ]]; then
     [[ $# == 1 ]] || exit 1
     vanilla_metadata | jq -ce '
@@ -14,6 +37,11 @@ fi
 if [[ ${1:-} == matrix-image ]]; then
     [[ $# == 2 && ( $2 == java21 || $2 == java25 ) ]] || exit 1
     jv_remote_platform_digest "${JV_MINECRAFT_IMAGE_REPO}:$2"
+    exit
+fi
+if [[ ${1:-} == matrix-verify-image ]]; then
+    [[ $# == 3 ]] || exit 2
+    verify_switch_image "$2" "$3"
     exit
 fi
 if [[ ${1:-} == matrix-release ]]; then
@@ -76,6 +104,7 @@ fi
 
 switch_preview=no
 switch_crossplay=''
+switch_image=''
 configured_type="${MINECRAFT_SERVER_TYPE-paper}"
 target_type="${configured_type}"
 configured_image_tag="${MINECRAFT_IMAGE_TAG:-stable}"
@@ -85,6 +114,7 @@ while [[ ${1:-} == --* ]]; do
     case "$1" in
         --switch-preview) [[ ( $2 == yes || $2 == uninitialized ) && ${#instance_args[@]} != 0 ]] || exit 1; switch_preview="$2" ;;
         --switch-crossplay) [[ $2 == java || $2 == preserve ]] || exit 1; switch_crossplay="$2" ;;
+        --switch-image) [[ -z ${switch_image} && $2 =~ ^java(21|25)@sha256:[0-9a-f]{64}$ ]] || exit 1; switch_image="$2" ;;
         --server-type) target_type="$2" ;;
         --image-tag) target_image_tag="$2" ;;
         *) exit 1 ;;
@@ -93,6 +123,7 @@ while [[ ${1:-} == --* ]]; do
 done
 (( $# <= 3 )) || exit 1
 [[ -z ${switch_crossplay} || ${switch_preview} != no ]] || exit 1
+[[ -z ${switch_image} || ${switch_preview} != no && $# == 2 ]] || exit 1
 # Only the exact three-positional-argument setup preview is ID-less.
 if (( $# != 3 && ${#instance_args[@]} == 0 )); then
     echo 'ERROR: --instance jv-... is required.' >&2
@@ -167,7 +198,7 @@ find_crossplay_supported_version() {
     done <<< "$(awk '!seen[$0]++' <<< "${suggestions}")"
     return 1
 }
-# Read-only Switch resolution uses the normal exact setup resolver, including
+# Switch review uses the normal exact setup resolver, including
 # loader pins. It does not relax the ordinary Version update software gate.
 if [[ ${switch_preview} != no ]]; then
     [[ $# == 2 && $1 == pinned && ${target_type} != bedrock && ${target_type} != spigot ]] || exit 1
@@ -204,7 +235,19 @@ if [[ ${switch_preview} != no ]]; then
     loader="$(jq -r '.loader // empty' <<< "${resolved}")"
     image="$(jq -er .image <<< "${resolved}")"
     channel="$(jq -r '.channel // empty' <<< "${resolved}")"
-    digest="$(jv_remote_platform_digest "${JV_MINECRAFT_IMAGE_REPO}:${image}")" || switch_unverified target_image_unverified
+    if [[ -n ${switch_image} ]]; then
+        [[ ${switch_image%@*} == "${image}" ]] || switch_unverified target_immutable_image_mismatch
+        digest="${switch_image#*@}"
+        if verify_switch_image "${image}" "${digest}"; then
+            :
+        elif [[ $? == 1 ]]; then
+            switch_unverified target_immutable_image_unavailable
+        else
+            switch_unverified target_immutable_image_mismatch
+        fi
+    else
+        digest="$(jv_remote_platform_digest "${JV_MINECRAFT_IMAGE_REPO}:${image}")" || switch_unverified target_image_unverified
+    fi
     geyser=''
     managed_artifacts='{}'
     if [[ ${BEDROCK_ENABLED} == yes ]]; then

@@ -61,6 +61,20 @@ func bindSwitchMatrixImages(ctx context.Context, cases []switchMatrixCase) {
 	}
 }
 
+func verifySwitchMatrixImage(ctx context.Context, image *switchMatrixRuntime) string {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	_, err := instanceRuntimes.command(probe, switchMatrixVersionHelper, "matrix-verify-image", image.Image, image.ImageDigest)
+	if err == nil {
+		return ""
+	}
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == 2 {
+		return "target_immutable_image_mismatch"
+	}
+	return "target_immutable_image_unavailable"
+}
+
 func checkSwitchMatrixFreeSpace(path string) error {
 	var fs unix.Statfs_t
 	if err := switchMatrixStatfs(path, &fs); err != nil || fs.Bsize <= 0 ||
@@ -68,6 +82,18 @@ func checkSwitchMatrixFreeSpace(path string) error {
 		return errInstanceBusy
 	}
 	return nil
+}
+
+func checkSwitchMatrixImageStore(ctx context.Context, base string) error {
+	graph, err := instanceRuntimes.command(ctx, "podman", "info", "--format", "{{.Store.GraphRoot}}")
+	graphRoot := strings.TrimSpace(string(graph))
+	if err != nil || validateInstanceRuntimePath(graphRoot) != nil {
+		return errInstanceRecovery
+	}
+	if err = checkSwitchMatrixFreeSpace(base); err != nil {
+		return err
+	}
+	return checkSwitchMatrixFreeSpace(graphRoot)
 }
 
 func (s *server) prepareSwitchMatrixSource(ctx context.Context, c switchMatrixCase) (_ minecraftInstanceRuntimeConfig, _ minecraftInstanceRuntimeContext, result error) {
@@ -94,15 +120,8 @@ func (s *server) prepareSwitchMatrixSource(ctx context.Context, c switchMatrixCa
 	stage = matrixFixtureStorage
 	root := filepath.Join(s.operations.baseDir, "switch-matrix-fixtures")
 	backups := filepath.Join(root, "backups")
-	graph, err := b.command(ctx, "podman", "info", "--format", "{{.Store.GraphRoot}}")
-	graphRoot := strings.TrimSpace(string(graph))
-	if err != nil || validateInstanceRuntimePath(graphRoot) != nil {
-		return minecraftInstanceRuntimeConfig{}, snapshot, errInstanceRecovery
-	}
-	for _, path := range []string{s.operations.baseDir, graphRoot} {
-		if err = checkSwitchMatrixFreeSpace(path); err != nil {
-			return minecraftInstanceRuntimeConfig{}, snapshot, err
-		}
+	if err = checkSwitchMatrixImageStore(ctx, s.operations.baseDir); err != nil {
+		return minecraftInstanceRuntimeConfig{}, snapshot, err
 	}
 	for _, path := range []string{root, backups} {
 		fd, e := b.privateDirectory(path, true)
@@ -153,21 +172,39 @@ func (s *operationStore) switchMatrixOwnedRuntime(ctx context.Context, parent, i
 		s.switchMatrixExclusion != nil && slices.Contains(j.MatrixFixtures, id)
 	s.mu.Unlock()
 	if !owned {
-		return zero, errInstanceID
+		return zero, switchFailure("fixture_closure_parent_ownership_unverified", errInstanceID)
 	}
 	f, err := readSwitchMatrixFixture(parent, id)
 	if err != nil || f.Stage != "owned" {
-		return zero, errInstanceRecovery
+		return zero, switchFailure("fixture_closure_owned_receipt_unverified", errInstanceRecovery)
 	}
 	b := instanceRuntimes
 	record, err := b.readRecord(id)
-	if err != nil || !record.Runtime.MatrixFixture || !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest) ||
-		len(record.Firewall) != 0 || f.checkRecord(record) != nil || b.verifyLive(record) != nil || f.checkData(ctx, record) != nil {
-		return zero, errInstanceRecovery
+	switch {
+	case err != nil:
+		return zero, switchFailure("fixture_closure_runtime_record_unverified", errInstanceRecovery)
+	case !record.Runtime.MatrixFixture:
+		return zero, switchFailure("fixture_closure_runtime_fixture_flag_missing", errInstanceRecovery)
+	case !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest):
+		return zero, switchFailure("fixture_closure_runtime_image_digest_invalid", errInstanceRecovery)
+	case len(record.Firewall) != 0:
+		return zero, switchFailure("fixture_closure_unexpected_firewall_rules", errInstanceRecovery)
+	}
+	if err = f.checkRecord(record); err != nil {
+		return zero, err
+	}
+	if err = b.verifyLive(record); err != nil {
+		return zero, switchFailure("fixture_closure_runtime_definition_unverified", errInstanceRecovery)
+	}
+	if err = f.checkData(ctx, record); err != nil {
+		return zero, err
 	}
 	hash, err := switchMatrixConfigHash(id)
-	if err != nil || hash != f.ConfigSHA256 {
-		return zero, errInstanceRecovery
+	if err != nil {
+		return zero, switchFailure("fixture_closure_config_unreadable", errInstanceRecovery)
+	}
+	if hash != f.ConfigSHA256 {
+		return zero, switchFailure("fixture_closure_config_hash_mismatch", errInstanceRecovery)
 	}
 	return record, nil
 }
@@ -217,11 +254,12 @@ func (s *server) withSwitchMatrixRuntime(ctx context.Context, parent, id, requir
 func (s *server) stopSwitchMatrixFixtureForRetirement(ctx context.Context, parent, id string) (result error) {
 	lock, err := acquirePluginMaintenanceLock()
 	if err != nil {
-		return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, err)
+		return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, switchFailure("fixture_closure_maintenance_lock_unavailable", err))
 	}
 	defer func() {
 		if err := lock.Close(); err != nil {
-			result = &switchMatrixFixtureError{stage: matrixFixtureOwnership, cause: errors.Join(result, err)}
+			result = &switchMatrixFixtureError{stage: matrixFixtureOwnership, cause: errors.Join(result,
+				switchFailure("fixture_closure_maintenance_lock_release_failed", err))}
 		}
 	}()
 	f, err := readSwitchMatrixFixture(parent, id)
@@ -231,7 +269,7 @@ func (s *server) stopSwitchMatrixFixtureForRetirement(ctx context.Context, paren
 		return nil
 	}
 	if err != nil {
-		return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, err)
+		return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, switchFailure("fixture_closure_receipt_unreadable", err))
 	}
 	if f.Stage == "reserved" {
 		return s.recoverSwitchMatrixFixturePublication(ctx, f)
@@ -242,8 +280,13 @@ func (s *server) stopSwitchMatrixFixtureForRetirement(ctx context.Context, paren
 	b := instanceRuntimes
 	r, err := s.operations.switchMatrixOwnedRuntime(ctx, parent, id)
 	if err != nil {
-		if err = s.operations.restoreSwitchMatrixFirewallEncoding(ctx, f); err != nil {
-			return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, err)
+		if repairErr := s.operations.restoreSwitchMatrixFirewallEncoding(ctx, f); repairErr != nil {
+			// A failed fallback must retain the original ownership diagnosis.
+			// For a config mismatch, the encoding proof can add specificity.
+			if switchRuntimeDiagnostic(err) == "fixture_closure_config_hash_mismatch" {
+				err, repairErr = repairErr, err
+			}
+			return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, errors.Join(err, repairErr))
 		}
 		r, err = s.operations.switchMatrixOwnedRuntime(ctx, parent, id)
 		if err != nil {
@@ -263,7 +306,7 @@ func (s *server) stopSwitchMatrixFixtureForRetirement(ctx context.Context, paren
 	case "running":
 		err = b.actionWithVerifiedRecordWarnings(ctx, r, "stop", false)
 		if errors.Is(err, errInstanceRuntimeStorageIdentity) {
-			return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, err)
+			return wrapSwitchMatrixFixtureError(matrixFixtureOwnership, switchFailure("fixture_closure_shutdown_storage_unverified", err))
 		}
 	case "stopping":
 		err = b.waitForGracefulShutdown(ctx, id)
@@ -303,31 +346,37 @@ func (o *operationStore) restoreSwitchMatrixFirewallEncoding(ctx context.Context
 	}
 	busy := o.activeSwitchMatrixChild(f.Parent)
 	o.mu.Unlock()
+	if child.State != operationSucceeded || child.Stage != "complete" {
+		return switchFailure("fixture_closure_config_hash_mismatch", errInstanceRecovery)
+	}
 	if err != nil || busy || parent.State != operationNeedsAttention || parent.PlanFingerprint != switchMatrixRunnerFingerprint() ||
-		f.Stage != "owned" || !slices.Contains(parent.MatrixFixtures, f.ID) ||
-		child.State != operationSucceeded || child.Stage != "complete" {
-		return errInstanceRecovery
+		f.Stage != "owned" || !slices.Contains(parent.MatrixFixtures, f.ID) {
+		return switchFailure("fixture_closure_firewall_parent_unverified", errInstanceRecovery)
 	}
 	e, err := readSwitchEvidence(child)
 	if err != nil || e.Action != "clone" || e.Stage != "complete" || e.CloneID == "" ||
 		e.SourceStopped || e.SourceContentChanged || e.WorldChanged || !slices.Contains(parent.MatrixFixtures, e.CloneID) {
-		return errInstanceRecovery
+		return switchFailure("fixture_closure_firewall_clone_evidence_unverified", errInstanceRecovery)
 	}
 	clone, err := readSwitchMatrixFixture(f.Parent, e.CloneID)
 	if err != nil || clone.Stage != "retired" || clone.ConfigSHA256 == "" {
-		return errInstanceRecovery
+		return switchFailure("fixture_closure_firewall_clone_retirement_unverified", errInstanceRecovery)
 	}
 	b := instanceRuntimes
 	saved := *e.SourceRecord
 	current, err := b.readRecord(f.ID)
-	if err != nil || !current.Runtime.MatrixFixture || !operationFingerprintPattern.MatchString(current.Runtime.ImageDigest) ||
-		f.checkRecord(current) != nil || len(current.Firewall) != 0 || len(saved.Firewall) != 0 ||
-		(current.Firewall == nil) == (saved.Firewall == nil) {
-		return errInstanceRecovery
+	if err != nil || !current.Runtime.MatrixFixture || !operationFingerprintPattern.MatchString(current.Runtime.ImageDigest) {
+		return switchFailure("fixture_closure_firewall_current_record_unverified", errInstanceRecovery)
+	}
+	if err = f.checkRecord(current); err != nil {
+		return err
+	}
+	if len(current.Firewall) != 0 || len(saved.Firewall) != 0 || (current.Firewall == nil) == (saved.Firewall == nil) {
+		return switchFailure("fixture_closure_firewall_encoding_mismatch", errInstanceRecovery)
 	}
 	savedBytes := append(mustSwitchJSON(saved), '\n')
 	if instanceHash(savedBytes) != f.ConfigSHA256 {
-		return errInstanceRecovery
+		return switchFailure("fixture_closure_firewall_saved_hash_mismatch", errInstanceRecovery)
 	}
 	dir, _, _ := b.paths(f.ID)
 	path := filepath.Join(dir, "config.json")
@@ -336,14 +385,22 @@ func (o *operationStore) restoreSwitchMatrixFirewallEncoding(ctx context.Context
 	// with the alternate encoding, including every other field and newline.
 	alternate := saved
 	alternate.Firewall = current.Firewall
-	if err != nil || !bytes.Equal(raw, append(mustSwitchJSON(alternate), '\n')) ||
-		b.verifyLive(current) != nil || f.checkData(ctx, current) != nil {
-		return errInstanceRecovery
+	if err != nil || !bytes.Equal(raw, append(mustSwitchJSON(alternate), '\n')) {
+		return switchFailure("fixture_closure_firewall_config_bytes_mismatch", errInstanceRecovery)
 	}
-	if _, err = f.backupStorage(ctx, "matrix-placement"); err != nil {
+	if err = b.verifyLive(current); err != nil {
+		return switchFailure("fixture_closure_runtime_definition_unverified", errInstanceRecovery)
+	}
+	if err = f.checkData(ctx, current); err != nil {
 		return err
 	}
-	return b.writeJSON(path, saved, true)
+	if _, err = f.backupStorage(ctx, "matrix-placement"); err != nil {
+		return switchFailure("fixture_closure_firewall_backup_placement_unverified", err)
+	}
+	if err = b.writeJSON(path, saved, true); err != nil {
+		return switchFailure("fixture_closure_firewall_config_write_failed", err)
+	}
+	return nil
 }
 
 // A source can be interrupted after its initial configuration is durable but
@@ -697,6 +754,10 @@ func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase, pers
 		result.Stage, result.Reason = switchMatrixFixtureDiagnostic(err)
 		return
 	}
+	if reason := verifySwitchMatrixImage(ctx, c.SourceRelease.Runtime); reason != "" {
+		fail("source_image", reason)
+		return
+	}
 	id, err := o.createSwitchMatrixFixture(ctx, parent, config,
 		fmt.Sprintf("Switch test %s %04d", parent[:8], len(j.MatrixFixtures)+1), snapshot)
 	if err != nil {
@@ -792,7 +853,9 @@ func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase, pers
 		if !errors.Is(err, errSwitchMatrixPolicy) || child.OperationID != "" {
 			done()
 			result.ChildOperation, result.ReleaseOutcome, result.ReleaseVerification = child.OperationID, release.Outcome, release.Verification
-			if !failOwnership("switch", err) {
+			if switchMatrixImageFailure(release.Verification) {
+				fail("target_image", release.Verification)
+			} else if !failOwnership("switch", err) {
 				fail("switch_review", "fixture_convert_refusal_unverified")
 			}
 			return
@@ -809,6 +872,9 @@ func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase, pers
 		return
 	}
 	switch {
+	case child.OperationID == "" && switchMatrixImageFailure(release.Verification):
+		fail("target_image", release.Verification)
+		return
 	case errors.Is(err, errSwitchMatrixProfile):
 		fail("switch_review", "fixture_profile_expectations_unverified")
 		return
@@ -1047,6 +1113,10 @@ func switchMatrixClosureDiagnostic(child operationJournal, err error) string {
 	}
 	if child.OperationID != "" && child.State != operationResolved {
 		return "switch_child_recovery_unverified"
+	}
+	var diagnostic *switchDiagnosticError
+	if errors.As(err, &diagnostic) && strings.HasPrefix(diagnostic.code, "fixture_closure_") {
+		return diagnostic.code
 	}
 	var fixture *switchMatrixFixtureError
 	if errors.As(err, &fixture) && fixture.stage == matrixFixtureOwnership {

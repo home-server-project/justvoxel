@@ -654,7 +654,8 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic, 
 	}
 	fixtureIndex = 1
 	substituted = ids[len(ids)-1]
-	if _, err := s.closeSwitchMatrixCase(ctx, j.OperationID, 0); !errors.Is(err, errInstanceRecovery) {
+	if child, err := s.closeSwitchMatrixCase(ctx, j.OperationID, 0); !errors.Is(err, errInstanceRecovery) ||
+		switchMatrixClosureDiagnostic(child, err) != "fixture_closure_data_parent_mismatch" {
 		failFixture("cleanup did not refuse substituted fixture storage")
 	}
 	substituted = ""

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode"
@@ -118,16 +119,20 @@ func inspectSwitchWorld(data, version string) ([]switchWorldMove, error) {
 		}
 		moves = []switchWorldMove{{filepath.Join(level+"_nether", "DIM-1"), filepath.Join(level, "DIM-1")}, {filepath.Join(level+"_the_end", "DIM1"), filepath.Join(level, "DIM1")}}
 	}
+	present := moves[:0]
 	for _, move := range moves {
 		info, e := switchWorldInfo(root, move.From)
-		if e != nil {
+		// 26.1+ can initialize trader saved data lazily on tick. Even if
+		// absent, its destination must be safe and free of conflicting data.
+		absent := modern && filepath.Base(move.From) == "wandering_trader.dat" && errors.Is(e, os.ErrNotExist)
+		if e != nil && !absent {
 			if modern && errors.Is(e, os.ErrNotExist) {
 				return nil, switchFailure("world_layout_missing_"+strings.TrimSuffix(filepath.Base(move.From), ".dat"), e)
 			}
 			return nil, switchFailure("world_layout_source_unverified", e)
 		}
 		if modern {
-			if !info.Mode().IsRegular() || info.Size() == 0 {
+			if !absent && (!info.Mode().IsRegular() || info.Size() == 0) {
 				return nil, switchFailure("world_layout_source_type_invalid", errInstanceRecovery)
 			}
 		} else {
@@ -149,6 +154,12 @@ func inspectSwitchWorld(data, version string) ([]switchWorldMove, error) {
 				return nil, switchFailure("world_layout_unsafe_legacy_dimension", e)
 			}
 		}
+		// Existing destination ancestors must also be real directories.
+		if info, e = switchWorldInfo(root, filepath.Dir(move.To)); e == nil && !info.IsDir() {
+			return nil, switchFailure("world_layout_destination_parent_invalid", errInstanceRecovery)
+		} else if e != nil && !errors.Is(e, os.ErrNotExist) {
+			return nil, switchFailure("world_layout_destination_parent_invalid", e)
+		}
 		if _, e = root.Lstat(move.To); !errors.Is(e, os.ErrNotExist) {
 			code := "world_layout_destination_conflict"
 			if modern {
@@ -156,27 +167,40 @@ func inspectSwitchWorld(data, version string) ([]switchWorldMove, error) {
 			}
 			return nil, switchFailure(code, errInstanceRecovery)
 		}
-		// Existing destination ancestors must also be real directories.
-		parent := filepath.Dir(move.To)
-		for parent != "." {
-			if info, e = switchWorldInfo(root, parent); e == nil && !info.IsDir() {
-				return nil, switchFailure("world_layout_destination_parent_invalid", errInstanceRecovery)
-			} else if e != nil && !errors.Is(e, os.ErrNotExist) {
-				return nil, switchFailure("world_layout_destination_parent_invalid", e)
-			}
-			parent = filepath.Dir(parent)
+		if !absent {
+			present = append(present, move)
 		}
 	}
-	return moves, nil
+	return present, nil
+}
+
+func switchWorldLayoutFingerprint(moves []switchWorldMove) string {
+	return instanceHash(mustSwitchJSON(moves))
+}
+
+func switchWorldLayoutMatches(approved string, moves []switchWorldMove) bool {
+	if switchWorldLayoutFingerprint(moves) == approved {
+		return true
+	}
+	// A saved file may appear after review. Only that addition is permitted.
+	// A previously reviewed file must still exist, and all paths were checked
+	// before comparing the fingerprint.
+	withoutTrader := slices.DeleteFunc(slices.Clone(moves), func(move switchWorldMove) bool {
+		return filepath.Base(move.From) == "wandering_trader.dat"
+	})
+	return len(withoutTrader) < len(moves) && switchWorldLayoutFingerprint(withoutTrader) == approved
 }
 
 // Called only on a stopped target, after durable cold-backup/rollback evidence.
 // On any failure the caller restores through the existing archive restore path;
 // no missing evidence, destination overwrites or partial moves are accepted.
-func transformSwitchWorld(data, version string) error {
+func transformSwitchWorld(data, version, stoppedFingerprint string) error {
 	moves, err := inspectSwitchWorld(data, version)
 	if err != nil {
 		return err
+	}
+	if switchWorldLayoutFingerprint(moves) != stoppedFingerprint {
+		return switchFailure("review_world_evidence_changed", nil)
 	}
 	root, err := os.OpenRoot(data)
 	if err != nil {

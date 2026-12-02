@@ -512,11 +512,13 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 		verifierErr                             error
 		success, interrupt, crossplay, preserve bool
 		initial                                 bool
+		movingTag                               bool
 	}{
 		{name: "Paper to Purpur failure", from: "paper", target: "purpur", verifierErr: softwareFailure, reason: softwareMismatch},
 		{name: "Paper to Vanilla failure", from: "paper", target: "vanilla", verifierErr: softwareFailure, reason: softwareMismatch},
 		{name: "Paper to Fabric failure", from: "paper", target: "fabric", verifierErr: softwareFailure, reason: softwareMismatch},
 		{name: "Vanilla to Purpur Java only", from: "vanilla", target: "purpur", success: true},
+		{name: "matrix-bound image survives tag movement", from: "vanilla", target: "purpur", success: true, movingTag: true},
 		{name: "Paper cross-play to Fabric Java only", from: "paper", target: "fabric", success: true, crossplay: true},
 		{name: "Paper cross-play to Fabric reviewed replacement", from: "paper", target: "fabric", success: true, crossplay: true, preserve: true},
 		{name: "retry interrupted cleanup", from: "paper", target: "purpur", verifierErr: softwareFailure, reason: softwareMismatch, interrupt: true},
@@ -555,6 +557,33 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 				f = switchPlannerFixture(t)
 			} else {
 				f = switchPlannerFixture(t, tc.from)
+			}
+			reviewContext := context.Background()
+			imageB := "sha256:" + instanceHash([]byte("new upstream image"))
+			pinnedReviews := 0
+			if tc.movingTag {
+				status := runAdminVersionStatus
+				bound := switchRuntimeImageBinding{"java21", testMinecraftResetFingerprint}
+				reviewContext = context.WithValue(reviewContext, switchRuntimeImageKey{}, bound)
+				runAdminVersionStatus = func(ctx context.Context, policy, selected, software, image string) ([]byte, error) {
+					if software == "" {
+						return status(ctx, policy, selected, software, image)
+					}
+					digest := imageB
+					if binding, ok := ctx.Value(switchRuntimeImageKey{}).(switchRuntimeImageBinding); ok {
+						if binding != bound {
+							t.Fatalf("production review requested the wrong image: %+v", binding)
+						}
+						pinnedReviews++
+						digest = binding.digest
+					}
+					resolved := switchMatrixSelection(software, selected, false)
+					resolved.ImageTag, resolved.PlanFingerprint = "java21", digest
+					return json.Marshal(struct {
+						adminVersionStatus
+						Digest string `json:"managed_image_digest"`
+					}{resolved, digest})
+				}
 			}
 			oldStorage, oldCommand, oldLock, oldDiagnostic := instanceBackupStorageCommand, pluginInstallCommand, pluginRuntimeLockPath, runFailedUnitCommand
 			t.Cleanup(func() {
@@ -870,6 +899,14 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
+						if tc.movingTag {
+							_, _, path := f.backend.paths(id)
+							quadlet, err := f.backend.readPrivate(path)
+							if err != nil || record.Runtime.ImageDigest != testMinecraftResetFingerprint ||
+								!strings.Contains(string(quadlet), "\nImage=docker.io/itzg/minecraft-server@"+testMinecraftResetFingerprint+"\n") {
+								t.Fatal("destination was started without the reviewed immutable image", err)
+							}
+						}
 						if _, err := os.Lstat(filepath.Join(record.Storage.DataPath, "plugins", "Unverified.jar")); !errors.Is(err, os.ErrNotExist) {
 							t.Fatal("unreviewed executable was active at first startup", err)
 						}
@@ -943,9 +980,15 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 				t.Fatal("unexpected runtime command", command, args)
 				return nil, nil
 			}
-			plan, err := planMinecraftSwitch(context.Background(), sourceID, target, choice)
+			plan, err := planMinecraftSwitch(reviewContext, sourceID, target, choice)
 			if err != nil || !plan.Clone {
 				t.Fatal(err)
+			}
+			if tc.movingTag {
+				fresh, err := planMinecraftSwitch(context.Background(), sourceID, target, choice)
+				if err != nil || !fresh.Clone || fresh.RuntimeDigest != imageB || plan.RuntimeDigest != testMinecraftResetFingerprint {
+					t.Fatal("the bound review and an independent review did not retain their own image identities", err)
+				}
 			}
 			if tc.initial {
 				if !plan.SourceUninitialized || plan.Runtime.Installed != "" || plan.Version != version || plan.Convert || !plan.RequiresExclusionConsent {
@@ -979,6 +1022,9 @@ func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.runMinecraftSwitch(context.Background(), journal, plan, request)
+			if tc.movingTag && pinnedReviews != 2 {
+				t.Fatalf("expected a bound production review and worker revalidation, got %d", pinnedReviews)
+			}
 			result, err := s.operations.get(journal.OperationID)
 			if tc.success {
 				if err != nil || result.State != operationSucceeded || verificationCalls != 1 || imageChecks != 2 || cleanupCalls != 0 ||

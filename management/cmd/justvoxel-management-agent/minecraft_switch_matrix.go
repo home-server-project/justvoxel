@@ -252,6 +252,10 @@ func (s *server) switchMatrixApply(ctx context.Context, parent, id, target, vers
 	if len(reviewed) == 1 && !sameSwitchMatrixRuntime(release.Runtime, reviewed[0].TargetRelease.Runtime) {
 		return operationJournal{}, switchMatrixRelease{Outcome: switchMatrixReleaseUnverified, Verification: "publisher_selection_changed"}, errInstanceRecovery
 	}
+	if len(reviewed) == 1 {
+		image := reviewed[0].TargetRelease.Runtime
+		ctx = context.WithValue(ctx, switchRuntimeImageKey{}, switchRuntimeImageBinding{image.Image, image.ImageDigest})
+	}
 	choice := ""
 	if len(reviewed) == 1 && action == "clone" && reviewed[0].Crossplay {
 		choice = "java"
@@ -262,6 +266,10 @@ func (s *server) switchMatrixApply(ctx context.Context, parent, id, target, vers
 	plan, err := planMinecraftSwitch(ctx, id, target, choice)
 	if err != nil {
 		return operationJournal{}, release, err
+	}
+	if switchMatrixImageFailure(plan.Diagnostic) {
+		release.Verification = plan.Diagnostic
+		return operationJournal{}, release, switchFailure(plan.Diagnostic, errInstanceRecovery)
 	}
 	if len(reviewed) == 1 && !verifySwitchMatrixFixturePlan(reviewed[0].Profile, plan) {
 		return operationJournal{}, release, errSwitchMatrixProfile
@@ -308,6 +316,10 @@ func (s *server) switchMatrixApply(ctx context.Context, parent, id, target, vers
 }
 
 var errSwitchMatrixProfile = errors.New("Switch matrix fixture expectations unverified")
+
+func switchMatrixImageFailure(reason string) bool {
+	return reason == "target_immutable_image_unavailable" || reason == "target_immutable_image_mismatch"
+}
 
 func verifySwitchMatrixFixturePlan(profile string, plan minecraftSwitchPlan) bool {
 	switch profile {

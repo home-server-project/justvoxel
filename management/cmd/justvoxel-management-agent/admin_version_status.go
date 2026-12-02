@@ -11,6 +11,10 @@ import (
 )
 
 type switchRuntimeKey struct{}
+type switchRuntimeImageKey struct{}
+type switchRuntimeImageBinding struct {
+	tag, digest string
+}
 type switchInstalledKey struct{}
 type switchInitialPreviewKey struct{}
 type switchCrossplayPreviewKey struct{}
@@ -86,6 +90,9 @@ var runAdminVersionStatus = func(ctx context.Context, policy, version, serverTyp
 			preview = "uninitialized"
 		}
 		args = append([]string{"--switch-preview", preview}, args...)
+		if image, ok := ctx.Value(switchRuntimeImageKey{}).(switchRuntimeImageBinding); ok {
+			args = append([]string{"--switch-image", image.tag + "@" + image.digest}, args...)
+		}
 	}
 	if imageTag != "" {
 		args = append([]string{"--image-tag", imageTag}, args...)
