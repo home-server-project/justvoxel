@@ -61,3 +61,54 @@ test('duplicate English sources have identical translations in each locale', () 
     }
   }
 });
+
+
+test('workspace notice switches between loading and refusal and collapses on success or idle', () => {
+  const classes = new Set();
+  const row = {classList: {add: value => classes.add(value)}, dataset: {}, textContent: ''};
+  const css = fs.readFileSync(path.join(root, 'static/app.css'), 'utf8');
+  const rule = selector => css.split('\n').find(line => line.startsWith(selector)) ?? '';
+  const loading = '.workspace-notification[data-notification="busy"]';
+  const warning = '.workspace-notification[data-notification="error"]';
+  assert.match(rule(loading + '{'), /background:#22382c/);
+  assert.match(rule(loading + '::before'), /animation:migration-spin \.75s linear infinite/);
+  assert.match(rule(warning + '{'), /background:#4a3b22/);
+  assert.doesNotMatch(css, /data-notification="error"\]::before/);
+  assert.match(css, /\.workspace-notification:empty\{display:none!important\}/);
+  jvNotify(row);
+  assert.equal(row.textContent, '');
+  assert.equal(row.dataset.notification, undefined);
+  assert.equal(classes.has('workspace-notification'), true);
+  jvNotify(row, 'busy', 'Loading the workspace…');
+  assert.equal(row.dataset.notification, 'busy');
+  assert.equal(row.textContent, 'Loading the workspace…');
+  jvNotify(row, 'error', 'The verified storage is unavailable.');
+  assert.equal(row.dataset.notification, 'error');
+  assert.equal(row.textContent, 'The verified storage is unavailable.');
+  jvNotify(row, 'busy', 'Checking storage…');
+  assert.equal(row.dataset.notification, 'busy');
+  assert.equal(row.textContent, 'Checking storage…');
+  jvNotify(row);
+  assert.equal(row.textContent, '');
+  assert.equal(row.dataset.notification, undefined);
+});
+
+test('all WebUI languages present reset verification categories with opaque instance IDs', () => {
+  const files = fs.readdirSync(path.join(root, 'locales')).filter(name => name.endsWith('.json'));
+  assert.equal(files.length, 21);
+  const runtime = fs.readFileSync(path.join(root, 'static/i18n.js'), 'utf8');
+  const categories = Object.keys(english).filter(key => key.startsWith('reset.verification.') && key !== 'reset.verification.identity');
+  assert.equal(categories.length, 11);
+  for (const filename of files) {
+    const messages = JSON.parse(fs.readFileSync(path.join(root, 'locales', filename), 'utf8'));
+    const context = {justVoxelLanguage: {source: english, messages}, document: {addEventListener() {}}};
+    vm.runInNewContext(runtime, context);
+    for (const key of categories) {
+      const id = 'jv-sample1';
+      const actual = context.jvResetDiagnostic(english[key] + ' (' + id + ')');
+      assert.ok(messages[key], filename + ' missing ' + key);
+      assert.equal(actual, messages['reset.verification.identity'].replace('{message}', messages[key]).replace('{id}', id));
+      assert.equal(context.jvResetDiagnostic(english[key]), messages[key]);
+    }
+  }
+});

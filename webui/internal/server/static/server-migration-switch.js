@@ -196,8 +196,7 @@
         void refreshMatrix();
       }
       const setState = (message, error = false) => {
-        state.classList.toggle("migration-switch-error", error);
-        state.textContent = message;
+        jvNotify(state, error ? "error" : "busy", message);
       };
       const showCard = (node, plan) => {
         const active = plan.current === node.dataset.switchTarget;

@@ -167,16 +167,23 @@ func registerAdminMinecraftResetAllRoutes(mux *http.ServeMux, s *server) {
 	mux.HandleFunc("POST /v1/admin/reset/minecraft/apply", s.adminMinecraftResetAllApply)
 	mux.HandleFunc("GET /v1/admin/reset/minecraft/current-operation", s.adminMinecraftResetAllCurrent)
 }
-func resetAllFailure(w http.ResponseWriter) {
-	writeError(w, http.StatusConflict, "Minecraft reset recovery could not be verified. No additional removal was performed.")
+func resetAllFailure(w http.ResponseWriter, cause ...error) {
+	var err error
+	if len(cause) > 0 {
+		err = cause[0]
+	}
+	writeError(w, http.StatusConflict, resetDiagnostic(err, resetTransaction))
 }
 func (s *server) resetAllCurrent() (*operationJournal, error) {
 	if s.operations == nil {
 		return nil, errInstanceRecovery
 	}
 	op, err := s.operations.currentMinecraftReset()
-	if err != nil || (op != nil && op.InstanceID != "") {
+	if err != nil {
 		return nil, errInstanceRecovery
+	}
+	if op != nil && op.InstanceID != "" {
+		return nil, resetVerification(resetUnfinished, op.OperationID)
 	}
 	return op, nil
 }
@@ -192,7 +199,7 @@ func (s *server) adminMinecraftResetAllCurrent(w http.ResponseWriter, r *http.Re
 	// original routes; the new plan/apply routes never adopt their policy.
 	op, err := s.operations.currentMinecraftReset()
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	writeJSON(w, 200, adminOperationResponse{Operation: op})
@@ -202,14 +209,14 @@ func (s *server) adminMinecraftResetAllPlan(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if _, err := s.resetAllCurrent(); err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all")
+	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	players := []string{}
@@ -233,12 +240,12 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 	current, err := s.resetAllCurrent()
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	if current != nil && current.State != operationNeedsAttention {
 		if current.PlanFingerprint != req.PlanFingerprint {
-			resetAllFailure(w)
+			resetAllFailure(w, resetVerification(resetActive, current.OperationID))
 			return
 		}
 		writeJSON(w, 200, adminMinecraftResetApplyResponse{OK: true, Operation: current})
@@ -246,9 +253,9 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all")
+	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	if p.PlanFingerprint != req.PlanFingerprint {
@@ -267,7 +274,7 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 		op, created, err = s.operations.beginMinecraftReset(p.PlanFingerprint)
 	}
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, adminMinecraftResetApplyResponse{OK: true, Created: created, Operation: &op})
@@ -282,7 +289,9 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 
 func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint string, confirmPlayers bool, actor session) error {
 	fail := func(err error) error {
-		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", "Minecraft removal stopped before completion. Continue removal to finish removing the remaining servers.")
+		message := resetDiagnostic(err, resetRetirement)
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", message)
 		return err
 	}
 	op, err := s.operations.get(id)
@@ -302,17 +311,17 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 	defer lock.Close()
 	ctx = withOperationTrace(ctx, s.operations, id)
 	b := instanceRuntimes
-	p, err := b.planApplianceRetirement(ctx, "reset_all")
-	if err != nil || p.PlanFingerprint != fingerprint || (p.TotalPlayersOnline > 0 && !confirmPlayers) {
-		return fail(errInstanceRecovery)
+	p, err := b.planApplianceRetirement(ctx, "reset_all", s.operations)
+	if err != nil {
+		return fail(err)
+	}
+	if p.PlanFingerprint != fingerprint || (p.TotalPlayersOnline > 0 && !confirmPlayers) {
+		return fail(resetVerification(resetRuntime, ""))
 	}
 	if _, err = s.operations.transition(id, operationRunning, "removing_servers", "Removing all configured Minecraft servers."); err != nil {
 		return err
 	}
-	journals, err := b.applianceRetirementJournals("reset_all")
-	if err != nil {
-		return fail(err)
-	}
+	journals := p.retirementJournals
 	ordered := append([]instanceDeleteJournal{}, p.entries...)
 	sort.SliceStable(ordered, func(i, j int) bool { _, a := journals[ordered[i].ID]; _, z := journals[ordered[j].ID]; return a && !z })
 	for _, j := range ordered {
@@ -339,29 +348,30 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 	if _, err = s.operations.transition(id, operationVerifying, "finalizing", "Verifying Minecraft removal."); err != nil {
 		return err
 	}
-	empty, err := b.planApplianceRetirement(ctx, "reset_all")
-	if err != nil || len(empty.entries) != 0 {
-		return fail(errInstanceRecovery)
+	// The reset locks have excluded writers since the inventory was checked.
+	// Re-prove runtime and retirement absence without rereading historical journals.
+	if err = b.verifyResetAllRuntimeEmpty(ctx); err != nil {
+		return fail(resetVerification(resetFinal, ""))
 	}
 	if err = b.finishResetAllIdentities(p); err != nil {
-		return fail(err)
+		return fail(resetVerification(resetFinal, ""))
 	}
 
-	preserved, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath)
+	preserved, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
 	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(errInstanceRecovery)
+		return fail(resetVerification(resetFinal, ""))
 	}
 	for _, name := range []string{"justvoxel.conf", "minecraft-backup.env"} {
 		if err = b.removePrivate(filepath.Join(startOverPolicyRoot, name)); err != nil {
-			return fail(err)
+			return fail(resetVerification(resetFinal, ""))
 		}
 		if _, err = os.Lstat(filepath.Join(startOverPolicyRoot, name)); !errors.Is(err, os.ErrNotExist) {
-			return fail(errInstanceRecovery)
+			return fail(resetVerification(resetFinal, ""))
 		}
 	}
-	preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath)
+	preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
 	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(errInstanceRecovery)
+		return fail(resetVerification(resetFinal, ""))
 	}
 	if _, err = s.operations.transition(id, operationSucceeded, "complete", "All Minecraft servers removed. Minecraft is ready for first setup."); err != nil {
 		return err
@@ -370,6 +380,16 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 		_ = s.store.recordAuditEvent(actor, "reset_minecraft", "minecraft_instances", true, "All Minecraft servers retired; backups, authentication and storage preserved")
 	}
 	return nil
+}
+
+func (b *instanceRuntimeBackend) verifyResetAllRuntimeEmpty(ctx context.Context) error {
+	if err := b.factoryResetEmpty(ctx); err != nil {
+		return err
+	}
+	if err := b.requireNoFixedRetirementFiles(); err != nil {
+		return err
+	}
+	return b.requireNoInstanceDelete()
 }
 
 // Match Delete Server's existing registry serialization. Intent prevents a

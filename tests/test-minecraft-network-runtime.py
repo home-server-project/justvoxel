@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 import stat
+import sys
 
 SOURCE = Path(__file__).resolve().parents[1] / 'mjust/libexec/minecraft-network-runtime'
 payload = SOURCE.read_text().split("<<'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0]
@@ -806,6 +807,68 @@ class FabricNetworkLifecycle(unittest.TestCase):
         with mock.patch.dict(runtime,{'fetch':forbidden,'fetch_modrinth_artifact':forbidden,'fabric_loader':forbidden}):
             runtime['backend'](self.instance,publishing=True)
         forbidden.assert_not_called()
+
+    def test_reset_reads_and_retires_verified_staging_without_touching_server_data(self):
+        self.prepare()
+        self.record['runtime']['id'] = self.instance
+        self.record['network_member'] = False
+        self.save_record()
+        stage = self.private/'network-staging'
+        retiring = self.private/'network-retiring'
+        before = self.data_bytes()
+        real_lstat = os.lstat
+
+        def private_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if str(path).startswith((str(stage), str(retiring))):
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0, st_nlink=info.st_nlink)
+            return info
+
+        def retire(mode):
+            with mock.patch.object(os, 'geteuid', return_value=0), mock.patch.object(
+                    sys, 'argv', ['minecraft-network-runtime', 'backend-retire-stage', self.instance, mode]):
+                runtime['main']()
+
+        with mock.patch.object(os, 'lstat', side_effect=private_lstat):
+            retire('check')
+            self.assertTrue((stage/'manifest.json').exists())
+            self.record['network_member'] = True
+            self.save_record()
+            with self.assertRaisesRegex(ValueError, 'invalid standalone instance'):
+                retire('apply')
+            self.record['network_member'] = False
+            self.save_record()
+            pending = self.network/'pending.json'
+            pending.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'invalid standalone instance'):
+                retire('resume')
+            self.assertTrue(pending.exists())
+            pending.unlink()
+            self.assertTrue((stage/'manifest.json').exists())
+            unexpected = stage/'unexpected'
+            unexpected.write_bytes(b'must keep')
+            with self.assertRaises(ValueError):
+                retire('apply')
+            self.assertEqual(unexpected.read_bytes(), b'must keep')
+            unexpected.unlink()
+            manifest = stage/'manifest.json'
+            saved_manifest = manifest.read_bytes()
+            invalid = json.loads(saved_manifest)
+            invalid['instance'] = 'jv-another'
+            manifest.write_text(json.dumps(invalid))
+            with self.assertRaises(ValueError):
+                retire('check')
+            manifest.write_bytes(saved_manifest)
+            stage.rename(retiring)
+            next(retiring.glob('*.jar')).unlink()
+            with self.assertRaises(ValueError):
+                retire('check')
+            retire('resume')
+            self.assertTrue((retiring/'manifest.json').exists())
+            retire('apply')
+        self.assertFalse(stage.exists())
+        self.assertFalse(retiring.exists())
+        self.assertEqual(self.data_bytes(), before)
 
     def test_fabric_and_quilt_roundtrip_uses_exact_staging(self):
         for software in ('fabric','quilt'):

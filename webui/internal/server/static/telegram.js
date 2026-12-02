@@ -33,9 +33,9 @@
     enabled.checked = presentation.enabled;
     enabled.disabled = busy || !presentation.verified;
   };
-  const report = message => {
-    feedback.textContent = message;
-    if (!active()) find('[data-gateway-feedback]').textContent = message;
+  const report = (message = "", kind = "") => {
+    jvNotify(feedback, kind, message);
+    if (!active()) jvNotify(find('[data-gateway-feedback]'), kind, message);
   };
   const clearPairingCommand = () => { pairingCommand = ''; pairingExpires = ''; clearTimeout(challengeTimer); challenge.textContent = ''; find('[data-telegram-copy]').hidden = true; find('[data-telegram-expiry]').textContent = ''; };
   const renderBot = () => {
@@ -131,7 +131,7 @@
     const requestGeneration = generation;
     const requestSurface = surfaceGeneration;
     const current = () => requestGeneration === generation && workspaceOpen() && (globalChange || (requestSurface === surfaceGeneration && active()));
-    busy = true; renderHeader(); report(jvT("ui.23e39291d613"));
+    busy = true; renderHeader(); report(jvT("ui.23e39291d613"), "busy");
     try {
       let snapshot = await send(payload);
       if (!current()) return;
@@ -156,19 +156,21 @@
         if (!current()) return;
       } else if (payload.action === 'verify') verificationFailed = false;
       render(snapshot);
-      report(verificationFailed ? jvT("ui.714d3e2f50db") : jvT("ui.fca046ccd586"));
-    } catch (error) { if (current()) report(error.message); }
+      if (verificationFailed) report(jvT("ui.714d3e2f50db"), "error");
+      else report();
+    } catch (error) { if (current()) report(error.message, "error"); }
     finally { if (payload && Object.hasOwn(payload, 'token')) payload.token = ''; busy = false; renderHeader(); if (!active()) clearSecrets(); }
   };
-  const load = async () => {
+  const load = async (visible = false) => {
     if (busy || !primary() || !workspaceOpen()) return;
     const requestGeneration = generation;
     busy = true;
+    if (visible && active()) jvNotify(feedback, "busy", jvT("ui.ba3bbbe10d8b"));
     try {
       const snapshot = await send();
-      if (requestGeneration === generation && workspaceOpen()) { render(snapshot); if (!verificationFailed) feedback.textContent = ''; }
+      if (requestGeneration === generation && workspaceOpen()) { render(snapshot); if (!verificationFailed) jvNotify(feedback); }
     }
-    catch (error) { if (requestGeneration === generation && active()) feedback.textContent = error.message; }
+    catch (error) { if (requestGeneration === generation && active()) jvNotify(feedback, "error", error.message); }
     finally { busy = false; renderHeader(); if (!active()) clearSecrets(); }
   };
   const clearSecrets = () => { token.value = ''; clearPairingCommand(); };
@@ -177,7 +179,7 @@
   dialog.addEventListener('gateway-surface-change', () => {
     leaveSurface();
     if (!workspaceOpen()) return;
-    load();
+    load(true);
     if (active()) refreshTimer = setInterval(() => {
       if (active()) load();
     }, 5000);

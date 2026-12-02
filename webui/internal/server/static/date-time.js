@@ -52,9 +52,19 @@ if (dateTimePanel) {
     syncManual();
     updateClockZone(payload.timezone, payload.local_date, payload.local_time);
   };
+  const refresh = async () => {
+    error.hidden = false;
+    jvNotify(error, "busy", jvT("ui.d5598e5eb17c"));
+    try {
+      await read();
+      jvNotify(error);
+      error.hidden = true;
+    } catch (failure) {
+      jvNotify(error, "error", failure.message);
+    }
+  };
   const startRead = () => {
-    if (!document.body.classList.contains("role-administrator")) return;
-    read().catch((failure) => { error.textContent = failure.message; error.hidden = false; });
+    if (document.body.classList.contains("role-administrator")) void refresh();
   };
   if (document.body.classList.contains("role-pending")) {
     const observer = new MutationObserver(() => {
@@ -64,11 +74,6 @@ if (dateTimePanel) {
     });
     observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   } else startRead();
-  const refresh = async () => {
-    error.hidden = true;
-    state.textContent = jvT("ui.d5598e5eb17c");
-    try { await read(); } catch (failure) { state.textContent = ""; error.textContent = failure.message; error.hidden = false; }
-  };
   window.JustVoxelDateTime = { refresh };
   form.querySelector("[data-date-time-cancel]").addEventListener("click", refresh);
   automatic.addEventListener("change", syncManual);
@@ -78,7 +83,7 @@ if (dateTimePanel) {
     event.preventDefault();
     error.hidden = true;
     if (!Array.from(options.children).some((item) => item.dataset.timezoneValue === timezone.value)) {
-      error.textContent = jvT("ui.83c2e34e5c0a");
+      jvNotify(error, "error", jvT("ui.83c2e34e5c0a"));
       error.hidden = false;
       return;
     }
@@ -86,6 +91,8 @@ if (dateTimePanel) {
     if (!automatic.checked && (date.value !== loadedDate || time.value !== loadedTime)) { body.set("date", date.value); body.set("time", time.value); }
     const submit = form.querySelector('[type="submit"]');
     submit.disabled = true;
+    error.hidden = false;
+    jvNotify(error, "busy", jvT("ui.3329a9bb48b9"));
     try {
       const response = await fetch("/api/system/workspace/date-time", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
       const payload = await response.json();
@@ -93,7 +100,9 @@ if (dateTimePanel) {
       window.JustVoxelClockDisplay?.update(payload);
       updateClockZone(payload.timezone, payload.local_date, payload.local_time);
       await read();
-    } catch (failure) { error.textContent = failure.message; error.hidden = false; }
+      jvNotify(error);
+      error.hidden = true;
+    } catch (failure) { jvNotify(error, "error", failure.message); }
     finally { submit.disabled = false; }
   });
 }

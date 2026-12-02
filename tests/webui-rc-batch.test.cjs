@@ -187,18 +187,22 @@ test('Export Done clears operation navigation, selects Export, and reopening loa
   const loads = [];
   const root = { addEventListener(name, handler) { this[name] = handler; }, contains: () => true };
   const location = { href: 'http://example/?workspace=migration&operation=old-operation&server=jv-a1b2c3', origin: 'http://example', pathname: '/', search: '?workspace=migration&operation=old-operation&server=jv-a1b2c3' };
+  const classes = new Set();
   let windowOptions;
   const context = vm.createContext({
     URL, URLSearchParams, Object, justVoxelSelectedURL: selectedMigrationURL, root, currentTab: 'export', currentURL: '/workspace/migration/progress/old-operation',
     justVoxelServerSelection: async (_, refresh) => { assert.equal(refresh, true); },
-    migrationDialog: {querySelector: () => ({})}, state: null, migrationSourceSMBPassword: '', migrationExportSMBPassword: '', migrationSubmitController: null,
+    migrationDialog: {open: true, querySelector: () => ({}), classList: {toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name)}},
+    state: new Element('p'), migrationSourceSMBPassword: '', migrationExportSMBPassword: '', migrationSubmitController: null,
+    justVoxelSelectionGeneration: {migration: 0}, migrationBusyOwner: null,
     tabURLs: { export: '/workspace/migration/export', import: '/workspace/migration/import', recovery: '/workspace/migration/recovery' },
     window: { location, history: { state: {}, replaceState(_, __, next) { const url = new URL(next, location.href); location.href = url.href; location.search = url.search; } } },
     setupWorkspaceWindow: (_, options) => { windowOptions = options; return { close: options.onClose }; },
     syncMigrationTabs: () => { loads.push('select-export'); },
     loadMigration: async url => { loads.push(url); }, loadMigrationEntry: async () => { loads.push('normal-entry'); }, abortMigrationRequests() {},
   });
-  const update = app.slice(app.indexOf('  const updateMigrationLocation ='), app.indexOf('  const setMigrationBusy ='));
+  const busyEnd = app.indexOf('\n\n', app.indexOf('  const clearMigrationBusy ='));
+  const update = app.slice(app.indexOf('  const updateMigrationLocation ='), busyEnd);
   const start = app.indexOf('    root.addEventListener("click", async (event) => {', app.indexOf('const renderMigrationMarkup ='));
   const click = app.slice(start, app.indexOf('    initializeMigrationRoot(root);', start));
   const windowStart = app.indexOf('  const refreshSelection =');

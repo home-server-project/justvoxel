@@ -18,6 +18,10 @@ import (
 // every component. Worlds, backup archives, WebUI state and Podman never enter
 // this inventory. The same bytes form review evidence and the optional archive.
 func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDeleteJournal) (map[string][]byte, error) {
+	return b.readStartOverConfiguration(entries, nil)
+}
+
+func (b *instanceRuntimeBackend) readStartOverConfiguration(entries []instanceDeleteJournal, manifestOnly map[string]string) (map[string][]byte, error) {
 	roots := []string{startOverPolicyRoot}
 	for _, j := range entries {
 		dir, _, q := b.paths(j.ID)
@@ -27,6 +31,14 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 	total := 0
 	var visit func(string) error
 	visit = func(path string) error {
+		if manifest, ok := manifestOnly[path]; ok {
+			if manifest == "" {
+				return nil
+			}
+			// The Network verifier has checked every artifact against this
+			// private manifest. Bind the same bytes without archiving jars.
+			path = manifest
+		}
 		f, err := instanceOpen(path, syscall.O_RDONLY|syscall.O_NONBLOCK)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -56,6 +68,9 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 			}
 			return nil
 		}
+		if _, seen := files[path]; seen && manifestOnly != nil {
+			return nil
+		}
 		if !st.Mode().IsRegular() || st.Size() > 8<<20 || len(files) >= 16384 {
 			return errInstanceRecovery
 		}
@@ -78,7 +93,20 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 	return files, nil
 }
 func (b *instanceRuntimeBackend) startOverConfigurationEvidence(entries []instanceDeleteJournal) (map[string]string, error) {
-	files, err := b.startOverConfiguration(entries)
+	var manifestOnly map[string]string
+	for _, j := range entries {
+		if j.ResetPolicy == "reset_all" {
+			if manifestOnly == nil {
+				manifestOnly = make(map[string]string, len(entries)*2)
+			}
+			dir, _, _ := b.paths(j.ID)
+			for _, name := range []string{"network-staging", "network-retiring"} {
+				stage := filepath.Join(dir, name)
+				manifestOnly[stage] = filepath.Join(stage, "manifest.json")
+			}
+		}
+	}
+	files, err := b.readStartOverConfiguration(entries, manifestOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +221,12 @@ var startOverFstabPath = "/etc/fstab"
 // Pin preserved policy contents plus mount/data/backup directory identities.
 // This is verification only: no mount, credential, backup or fstab writer exists
 // in Start Over. The active policy pair is deliberately excluded.
-func (b *instanceRuntimeBackend) startOverPreservationEvidence(entries []instanceDeleteJournal, legacyBackupPath string) (map[string]string, error) {
-	files, err := b.startOverConfiguration(nil)
+func (b *instanceRuntimeBackend) startOverPreservationEvidence(entries []instanceDeleteJournal, legacyBackupPath string, reset ...bool) (map[string]string, error) {
+	var exclude map[string]string
+	if len(reset) > 0 && reset[0] {
+		exclude = map[string]string{b.root: ""}
+	}
+	files, err := b.readStartOverConfiguration(nil, exclude)
 	if err != nil {
 		return nil, err
 	}

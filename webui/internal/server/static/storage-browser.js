@@ -582,6 +582,13 @@
     });
   });
 
+  function clearPendingNotice(row) {
+    if (row?.dataset?.notification === "busy") {
+      jvNotify(row);
+      row.hidden = true;
+    }
+  }
+
   function closeWholeDiskDialog() {
     if (wholeDiskApplying) return;
     wholeDiskDialog?.close();
@@ -596,6 +603,7 @@
     if (wholeDiskError) { wholeDiskError.hidden = true; wholeDiskError.textContent = ""; }
     wholeDiskReview.disabled = true;
     wholeDiskReview.textContent = jvT("ui.fcc53388888f");
+    if (wholeDiskError) { wholeDiskError.hidden = false; jvNotify(wholeDiskError, "busy", jvT("ui.fcc53388888f")); }
     try {
       const payload = await postWholeDisk("plan");
       reviewedWholeDisk = payload;
@@ -633,8 +641,9 @@
       else if (payload.players_confirmation_required) wholeDiskPlayers?.focus();
       else wholeDiskApply?.focus();
     } catch (error) {
-      if (wholeDiskError) { wholeDiskError.textContent = error.message; wholeDiskError.hidden = false; }
+      if (wholeDiskError) { jvNotify(wholeDiskError, "error", error.message); wholeDiskError.hidden = false; }
     } finally {
+      clearPendingNotice(wholeDiskError);
       wholeDiskReview.disabled = false;
       wholeDiskReview.textContent = jvT("ui.8f102c2baf65");
     }
@@ -668,12 +677,12 @@
       reviewedWholeDisk.confirmation &&
       (Number(wholeDiskConfirmSlider?.value || 0) < 100 || !wholeDiskConfirmToggle?.checked)
     ) {
-      if (wholeDiskError) { wholeDiskError.textContent = jvT("ui.8ad19c5363e9"); wholeDiskError.hidden = false; }
+      if (wholeDiskError) { jvNotify(wholeDiskError, "error", jvT("ui.8ad19c5363e9")); wholeDiskError.hidden = false; }
       wholeDiskConfirmSlider?.focus();
       return;
     }
     if (reviewedWholeDisk.players_confirmation_required && !wholeDiskPlayers?.checked) {
-      if (wholeDiskError) { wholeDiskError.textContent = jvT("ui.47a32e58e149"); wholeDiskError.hidden = false; }
+      if (wholeDiskError) { jvNotify(wholeDiskError, "error", jvT("ui.47a32e58e149")); wholeDiskError.hidden = false; }
       wholeDiskPlayers?.focus();
       return;
     }
@@ -682,6 +691,7 @@
     if (wholeDiskClose) wholeDiskClose.disabled = true;
     if (wholeDiskCancel) wholeDiskCancel.disabled = true;
     wholeDiskApply.textContent = jvT("ui.3329a9bb48b9");
+    if (wholeDiskError) { wholeDiskError.hidden = false; jvNotify(wholeDiskError, "busy", jvT("ui.3329a9bb48b9")); }
     try {
       const payload = await postWholeDisk("apply");
       if (payload.operation_id) {
@@ -703,7 +713,7 @@
       }
     } catch (error) {
       wholeDiskApplying = false;
-      if (wholeDiskError) { wholeDiskError.textContent = error.message; wholeDiskError.hidden = false; }
+      if (wholeDiskError) { jvNotify(wholeDiskError, "error", error.message); wholeDiskError.hidden = false; }
       if (wholeDiskClose) wholeDiskClose.disabled = false;
       if (wholeDiskCancel) wholeDiskCancel.disabled = false;
       wholeDiskApply.disabled = false;
@@ -864,6 +874,7 @@
     }
     createReview.disabled = true;
     createReview.textContent = jvT("ui.fcc53388888f");
+    if (createError) { createError.hidden = false; jvNotify(createError, "busy", jvT("ui.fcc53388888f")); }
     try {
       const payload = await postCreatePartition("plan");
       reviewedCreatePartition = payload.proposed || null;
@@ -899,10 +910,11 @@
       else createApply?.focus();
     } catch (error) {
       if (createError) {
-        createError.textContent = error.message;
+        jvNotify(createError, "error", error.message);
         createError.hidden = false;
       }
     } finally {
+      clearPendingNotice(createError);
       createReview.disabled = false;
       createReview.textContent = jvT("ui.8f102c2baf65");
     }
@@ -940,7 +952,7 @@
       (Number(createConfirmSlider?.value || 0) < 100 || !createConfirmToggle?.checked)
     ) {
       if (createError) {
-        createError.textContent = jvT("ui.8ad19c5363e9");
+        jvNotify(createError, "error", jvT("ui.8ad19c5363e9"));
         createError.hidden = false;
       }
       createConfirmSlider?.focus();
@@ -952,6 +964,7 @@
     if (createClose) createClose.disabled = true;
     if (createCancel) createCancel.disabled = true;
     createApply.textContent = jvT("ui.3329a9bb48b9");
+    if (createError) { createError.hidden = false; jvNotify(createError, "busy", jvT("ui.3329a9bb48b9")); }
     try {
       await postCreatePartition("apply");
       createDialog?.close();
@@ -959,7 +972,7 @@
     } catch (error) {
       createApplying = false;
       if (createError) {
-        createError.textContent = error.message;
+        jvNotify(createError, "error", error.message);
         createError.hidden = false;
       }
       if (createClose) createClose.disabled = false;
@@ -1149,7 +1162,13 @@
     if (migrationTitle) migrationTitle.textContent = jvT("ui.ef50e1e3c523");
     if (migrationProgressState) migrationProgressState.textContent = migrationStateLabel(operation.state);
     if (migrationProgressStage) migrationProgressStage.textContent = migrationStageLabel(operation.stage);
-    if (migrationProgressStatus) migrationProgressStatus.textContent = operation.status || jvT("ui.dde3c697d2f2");
+    if (operation.state === "needs_attention" || operation.state === "failed") {
+      jvNotify(migrationProgressStatus, "error", operation.status || jvT("ui.dde3c697d2f2"));
+    } else if (!migrationTerminal(operation.state)) {
+      jvNotify(migrationProgressStatus, "busy", operation.status || jvT("ui.dde3c697d2f2"));
+    } else {
+      jvNotify(migrationProgressStatus, "", operation.status || jvT("ui.dde3c697d2f2"));
+    }
     if (migrationProgressID) migrationProgressID.textContent = operation.operation_id || "";
     if (migrationReconnect) migrationReconnect.hidden = true;
     if (migrationSuccess) migrationSuccess.hidden = operation.state !== "succeeded";
@@ -1187,7 +1206,7 @@
       }
     } catch (error) {
       if (migrationError) {
-        migrationError.textContent = error.message;
+        jvNotify(migrationError, "error", error.message);
         migrationError.hidden = false;
       }
     }
@@ -1229,6 +1248,7 @@
     if (migrationError) { migrationError.hidden = true; migrationError.textContent = ""; }
     migrationReview.disabled = true;
     migrationReview.textContent = jvT("ui.fcc53388888f");
+    if (migrationError) { migrationError.hidden = false; jvNotify(migrationError, "busy", jvT("ui.fcc53388888f")); }
     try {
       const body = migrationRequestBody();
       const payload = await migrationJSON("/api/new-storage/minecraft-data/plan", {
@@ -1241,10 +1261,11 @@
       if (error.payload?.operation) {
         showMigrationProgress(error.payload.operation);
       } else if (migrationError) {
-        migrationError.textContent = error.message;
+        jvNotify(migrationError, "error", error.message);
         migrationError.hidden = false;
       }
     } finally {
+      clearPendingNotice(migrationError);
       migrationReview.disabled = false;
       migrationReview.textContent = jvT("ui.03e285059a0f");
     }
@@ -1259,6 +1280,7 @@
     if (migrationClose) migrationClose.disabled = true;
     if (migrationBack) migrationBack.disabled = true;
     migrationApply.textContent = jvT("ui.bbe5fc3b9ef3");
+    if (migrationReviewError) { migrationReviewError.hidden = false; jvNotify(migrationReviewError, "busy", jvT("ui.bbe5fc3b9ef3")); }
     try {
       const body = migrationRequestBody();
       body.set("plan_fingerprint", reviewedMigrationPlan.plan_fingerprint || "");
@@ -1274,10 +1296,11 @@
     } catch (error) {
       if (error.payload?.plan) renderMigrationPlan(error.payload.plan);
       if (migrationReviewError) {
-        migrationReviewError.textContent = error.message;
+        jvNotify(migrationReviewError, "error", error.message);
         migrationReviewError.hidden = false;
       }
     } finally {
+      clearPendingNotice(migrationReviewError);
       migrationApplying = false;
       if (migrationClose) migrationClose.disabled = false;
       if (migrationBack) migrationBack.disabled = false;
@@ -1485,6 +1508,7 @@
     if (actionError) { actionError.hidden = true; actionError.textContent = ""; }
     reviewButton.disabled = true;
     reviewButton.textContent = jvT("ui.fcc53388888f");
+    if (actionError) { actionError.hidden = false; jvNotify(actionError, "busy", jvT("ui.fcc53388888f")); }
     try {
       const payload = await postAction("plan");
       reviewedPlan = payload.proposed;
@@ -1519,8 +1543,9 @@
       if (needsConfirmation) confirmSlider?.focus();
       else applyButton?.focus();
     } catch (error) {
-      if (actionError) { actionError.textContent = options.onSelect && selectedAction.startsWith("mount") ? setupMountError(error.message) : error.message; actionError.hidden = false; }
+      if (actionError) { jvNotify(actionError, "error", options.onSelect && selectedAction.startsWith("mount") ? setupMountError(error.message) : error.message); actionError.hidden = false; }
     } finally {
+      clearPendingNotice(actionError);
       reviewButton.disabled = false;
       reviewButton.textContent = jvT("ui.8f102c2baf65");
     }
@@ -1550,7 +1575,7 @@
     const expected = reviewedPlan.confirmation || "";
     const confirmationReady = Number(confirmSlider?.value || 0) >= 100 && Boolean(confirmToggle?.checked);
     if (expected && !confirmationReady) {
-      if (actionError) { actionError.textContent = jvT("ui.8ad19c5363e9"); actionError.hidden = false; }
+      if (actionError) { jvNotify(actionError, "error", jvT("ui.8ad19c5363e9")); actionError.hidden = false; }
       confirmSlider?.focus();
       return;
     }
@@ -1560,6 +1585,7 @@
     if (actionClose) actionClose.disabled = true;
     if (actionCancel) actionCancel.disabled = true;
     applyButton.textContent = jvT("ui.3329a9bb48b9");
+    if (actionError) { actionError.hidden = false; jvNotify(actionError, "busy", jvT("ui.3329a9bb48b9")); }
     try {
       await postAction("apply", {
         fingerprint: reviewedPlan.fingerprint,
@@ -1569,7 +1595,7 @@
       refreshStorageWorkspace(selectedAction.startsWith("mount") ? jvT("ui.f88542d3a421") : jvT("ui.019bd0148d26"));
     } catch (error) {
       actionApplying = false;
-      if (actionError) { actionError.textContent = options.onSelect && selectedAction.startsWith("mount") ? setupMountError(error.message) : error.message; actionError.hidden = false; }
+      if (actionError) { jvNotify(actionError, "error", options.onSelect && selectedAction.startsWith("mount") ? setupMountError(error.message) : error.message); actionError.hidden = false; }
       if (actionClose) actionClose.disabled = false;
       if (actionCancel) actionCancel.disabled = false;
       applyButton.disabled = false;

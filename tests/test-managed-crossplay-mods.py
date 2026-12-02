@@ -472,5 +472,56 @@ exec "{real_owner}" "$@"
                 self.assertNotEqual(verify(), 0)
                 self.assertTrue(evidence.exists())
 
+    @unittest.skipUnless(os.geteuid() == 0, 'private ownership evidence requires root')
+    def test_reset_retirement_verifies_legacy_receipt_and_removes_only_evidence(self):
+        helper = ROOT / 'mjust/libexec/managed-crossplay-mod-ownership'
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            config, mods = root/'instance', root/'data/mods'
+            config.mkdir(mode=0o700)
+            config.chmod(0o700)
+            os.chown(config, 0, 0)
+            mods.mkdir(parents=True)
+            installed = {'Geyser-NeoForge.jar': b'geyser', 'floodgate-neoforge.jar': b'floodgate'}
+            for name, artifact in installed.items():
+                (mods/name).write_bytes(artifact)
+            evidence = config/'crossplay-mods.json'
+            raw = json.dumps({'schema': 1, 'platform': 'neoforge',
+                              'artifacts': {name: hashlib.sha256(artifact).hexdigest()
+                                            for name, artifact in installed.items()}}).encode()
+            evidence.write_bytes(raw)
+            evidence.chmod(0o600)
+            os.chown(evidence, 0, 24027)
+            # Keep the host's justvoxel-web group database out of the fixture.
+            fixture_helper = root/'ownership'
+            fixture_helper.write_text(helper.read_text().replace("grp.getgrnam('justvoxel-web').gr_gid", '24027'))
+
+            def retire(mode):
+                return subprocess.run(['bash', str(fixture_helper), mode, 'neoforge', str(mods.parent),
+                                       str(evidence), 'true'], capture_output=True, text=True, timeout=10)
+
+            checked = retire('retire-check')
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(evidence.read_bytes(), raw)
+            self.assertEqual(evidence.stat().st_gid, 24027)
+
+            changed = mods/'Geyser-NeoForge.jar'
+            changed.write_bytes(b'unverified')
+            for mode in ('retire-check', 'retire-remove'):
+                with self.subTest(mode=mode):
+                    self.assertNotEqual(retire(mode).returncode, 0)
+                    self.assertEqual(evidence.read_bytes(), raw)
+                    self.assertEqual(changed.read_bytes(), b'unverified')
+            changed.write_bytes(installed[changed.name])
+
+            config.chmod(0o755)
+            self.assertNotEqual(retire('retire-remove').returncode, 0)
+            self.assertEqual(evidence.read_bytes(), raw)
+            config.chmod(0o700)
+            removed = retire('retire-remove')
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+            self.assertFalse(evidence.exists())
+            self.assertEqual({file.name: file.read_bytes() for file in mods.iterdir()}, installed)
+
 if __name__ == '__main__':
     unittest.main()

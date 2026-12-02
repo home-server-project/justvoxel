@@ -103,7 +103,7 @@ function migrationRoot(server, action = 'review', path = importPath) {
   return { root, submitter, submit: () => submit({ target: form, submitter, preventDefault() {} }) };
 }
 
-async function fixture(review, tab = 'import') {
+async function fixture(review, tab = 'import', { refreshInventory, openInitially = true } = {}) {
   const path = '/workspace/migration/' + tab;
   const action = tab === 'import' ? 'review' : 'apply';
   const first = migrationRoot('jv-first01', action, path);
@@ -175,7 +175,7 @@ async function fixture(review, tab = 'import') {
       sharedControlsCalls.push(root);
       assert.fail('The transient SMB prompt must skip shared WebUI controls');
     },
-    justVoxelServerSelection: async () => {},
+    justVoxelServerSelection: async (_slot, refresh) => { if (refresh) await refreshInventory?.(); },
     justVoxelSelectionGeneration: generation,
     justVoxelSelectedURL: url => url,
     FormData: class {
@@ -199,9 +199,11 @@ async function fixture(review, tab = 'import') {
     },
   };
   vm.runInNewContext(serverIDValidator + '\n' + workspace, context);
-  open.click();
-  await flush();
-  assert.equal(content.children[0], first.root);
+  if (openInitially) {
+    open.click();
+    await flush();
+    assert.equal(content.children[0], first.root);
+  }
   const credentials = () => {
     const dialog = body.children[0];
     assert.equal(dialog.open, true);
@@ -212,11 +214,18 @@ async function fixture(review, tab = 'import') {
   };
   const assertIdle = () => {
     assert.equal(migration.classList.contains('is-busy'), false);
-    assert.equal(state.classList.contains('is-busy'), false);
+    assert.equal(state.dataset.notification, undefined);
     assert.equal(state.textContent, '');
     assert.equal(refresh.disabled, false);
   };
   return { first, next, reselected, reviewed, nextReviewed, content, body, document, credentials, requests, loads, migration, assertIdle, sharedControlsCalls,
+    open: () => open.click(),
+    refresh: () => refresh.click(),
+    assertNotification(kind, message) {
+      assert.equal(state.dataset.notification, kind);
+      assert.equal(state.textContent, message);
+      assert.equal(migration.classList.contains('is-busy'), kind === 'busy');
+    },
     submitSignal: () => controllers.at(-1).signal,
     abortNextSubmit: () => { abortNextController = true; },
     close: () => close.click(),
@@ -232,6 +241,54 @@ async function fixture(review, tab = 'import') {
     },
   };
 }
+
+for (const trigger of ['open', 'refresh']) {
+  test(`Migration ${trigger} failure clears busy and retry replaces the notification`, async () => {
+    const pending = [];
+    let deferInventory = trigger === 'open';
+    const f = await fixture(undefined, 'import', {
+      openInitially: trigger !== 'open',
+      refreshInventory: () => {
+        if (deferInventory) return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      },
+    });
+    deferInventory = true;
+    const initialLoads = f.loads.length;
+    f[trigger]();
+    f.assertNotification('busy', 'Loading migration…');
+    pending.shift().reject(new Error('Inventory unavailable'));
+    await flush();
+    f.assertNotification('error', 'Inventory unavailable');
+    assert.equal(f.loads.length, initialLoads);
+
+    f.refresh();
+    f.assertNotification('busy', 'Loading migration…');
+    pending.shift().resolve();
+    await flush();
+    f.assertIdle();
+    assert.equal(f.loads.length, initialLoads + 1);
+  });
+}
+
+test('a superseded Migration inventory failure leaves the current refresh notification owned by the retry', async () => {
+  const pending = [];
+  const f = await fixture(undefined, 'import', {
+    openInitially: false,
+    refreshInventory: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  f.open();
+  f.refresh();
+  const [older, current] = pending;
+  older.reject(new Error('Outdated inventory failure'));
+  await flush();
+  f.assertNotification('busy', 'Loading migration…');
+  assert.deepEqual(f.loads, []);
+
+  current.resolve();
+  await flush();
+  f.assertIdle();
+  assert.equal(f.loads.length, 1);
+});
 
 test('the transient SMB password input is ready at attachment and stays in its label', async () => {
   const f = await fixture();

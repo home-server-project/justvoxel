@@ -1,6 +1,6 @@
 {{define "backups_workspace.html"}}<div class="new-backups-shell backups-workspace-content" data-backups-workspace-root data-selected-server-id="{{.SelectedServer}}">
   {{if .Message}}<div class="notice success">{{ts .Message}}</div>{{end}}
-  {{if .Error}}<div class="notice error">{{ts .Error}}</div>{{end}}
+  {{if .Error}}<div class="notice error workspace-notification" data-notification="error">{{ts .Error}}</div>{{end}}
 
   <section class="backup-library-section" id="backup-library">
     <div class="section-heading">
@@ -77,7 +77,7 @@
       <div class="notice" data-restore-reconnect hidden><strong>{{t "ui.2f7a8aae9569"}}</strong><br>{{t "ui.0e733b94f2a0"}}</div>
       <div class="notice success" data-restore-success {{if not $progress.Complete}}hidden{{end}}><strong>{{t "ui.ab647ece1b2d"}}</strong><br>{{t "ui.e84c9d81f2e4"}}</div>
       <div class="notice warning" data-restore-rollback {{if not $progress.RolledBack}}hidden{{end}}><strong>{{t "ui.ce7357c906e1"}}</strong><br>{{t "ui.34c04a95799f"}}</div>
-      <div class="notice error" data-restore-attention {{if not $progress.Attention}}hidden{{end}}><strong>{{t "ui.a28e5509a318"}}</strong><br>{{t "ui.cedd624afd72"}}</div>
+      <div class="notice error workspace-notification" data-notification="error" data-restore-attention {{if not $progress.Attention}}hidden{{end}}><strong>{{t "ui.a28e5509a318"}}</strong><br>{{t "ui.cedd624afd72"}}</div>
       <form method="post" data-restore-recovery action="/workspace/backups/restore/recover?server={{.SelectedServer}}" {{if not $progress.RecoveryRequired}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><label><input type="checkbox" name="confirm_players" value="yes" required> {{t "ui.2063cd12e9a8"}}</label><button type="submit">{{t "ui.b430c8642228"}}</button></form>
       <div class="action-row"><a class="button-link secondary" href="#backup-library">{{t "ui.0a20b5cab6ae"}}</a><a class="button-link" data-restore-dashboard href="/?server={{.SelectedServer}}" {{if not $progress.Complete}}hidden{{end}}>{{t "ui.803f2313cdf4"}}</a></div>
     </div>
@@ -87,7 +87,7 @@
   {{if or .RestorePlan .RestoreError}}
   <section class="backup-restore-review">
     <div class="section-heading"><div><p class="eyebrow">{{t "ui.430d1291bfd6"}}</p><h2>{{if .RestoreModeTitle}}{{.RestoreModeTitle}}{{else}}{{t "ui.a20f72d1c96d"}}{{end}}</h2></div><span class="badge">{{t "ui.c3e58a73609d"}}</span></div>
-    {{if .RestoreError}}<div class="notice error"><strong>{{t "ui.dd63a06675fb"}}</strong><br>{{.RestoreError}}</div>{{end}}
+    {{if .RestoreError}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.dd63a06675fb"}}</strong><br>{{.RestoreError}}</div>{{end}}
     {{if .RestorePlan}}
       {{if .RestorePlan.Normalized}}
       <p>{{.RestoreScope}}</p>
@@ -223,7 +223,7 @@
 {{define "backup_destination_content"}}
   {{if eq .DestinationWorkspace "/workspace/storage"}}
   {{if .Message}}<div class="notice success">{{ts .Message}}</div>{{end}}
-  {{if .Error}}<div class="notice error">{{ts .Error}}</div>{{end}}
+  {{if .Error}}<div class="notice error workspace-notification" data-notification="error">{{ts .Error}}</div>{{end}}
   {{end}}
   <section class="backup-destination-section">
     <div class="section-heading backup-destination-heading">

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -136,66 +137,65 @@ func (b *instanceRuntimeBackend) factoryResetParticipants(ctx context.Context) (
 	if err != nil {
 		return nil, 0, err
 	}
-	records, err := b.records()
-	if err != nil {
-		return nil, 0, err
+	var runtimeDirs []os.DirEntry
+	root, err := b.privateDirectory(b.root, false)
+	if err == nil {
+		runtimeDirs, err = root.ReadDir(-1)
+		root.Close()
+		if err != nil {
+			return nil, 0, resetVerification(resetMetadata, "")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, 0, resetVerification(resetMetadata, "")
 	}
-	runtimeDirs, dirErr := os.ReadDir(b.root)
-	if dirErr != nil && !errors.Is(dirErr, os.ErrNotExist) {
-		return nil, 0, dirErr
-	}
-	if len(runtimeDirs) != len(records) || len(ids) != len(records) || len(records) > 1024 {
-		return nil, 0, errInstanceRecovery
+	if len(runtimeDirs) != len(ids) || len(ids) > 1024 {
+		return nil, 0, resetVerification(resetMetadata, "")
 	}
 	registered := map[string]bool{}
 	for _, id := range ids {
 		registered[id.ID] = true
 	}
-	if err = b.requireNoInstanceRestore(); err != nil {
-		return nil, 0, err
-	}
 	entries := []factoryResetInstance{}
 	online := 0
-	for _, r := range records {
-		id := r.Runtime.ID
-		if !registered[id] || validateInstanceRecordPlacement(r) != nil {
-			return nil, 0, errInstanceRecovery
+	for _, entry := range runtimeDirs {
+		id := entry.Name()
+		if !registered[id] || !entry.IsDir() {
+			return nil, 0, resetVerification(resetMetadata, id)
+		}
+		r, err := b.readRecord(id)
+		if err != nil {
+			return nil, 0, resetVerification(resetMetadata, id)
 		}
 		if err = b.verifyLive(r); err != nil {
-			return nil, 0, err
+			return nil, 0, resetRuntimeCheck(err, id)
 		}
 		if err = b.storage(ctx, "validate", r); err != nil {
-			return nil, 0, err
+			return nil, 0, resetVerification(resetStorage, id)
 		}
-		dir, _, _ := b.paths(id)
-		files, e := os.ReadDir(dir)
+		e := b.validateResetInstanceState(ctx, instanceDeleteJournal{ID: id, Record: r, Stage: "intent"}, false, false)
 		if e != nil {
 			return nil, 0, e
 		}
-		for _, f := range files {
-			switch f.Name() {
-			case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json":
-			default:
-				return nil, 0, errInstanceRecovery
-			}
-			if _, e = b.readPrivate(filepath.Join(dir, f.Name())); e != nil {
-				return nil, 0, e
-			}
-		}
-		if e = b.factoryResetBackupIdle(ctx, id); e != nil {
+		if e = b.checkResetRestore(id); e != nil {
 			return nil, 0, e
 		}
+		if e = b.factoryResetBackupIdle(ctx, id); e != nil {
+			return nil, 0, resetRuntimeCheck(e, id)
+		}
 		status, e := b.backupStatus(id)
-		if e != nil || status.State == "running" || status.RestartRequired {
-			return nil, 0, errInstanceRecovery
+		if e != nil {
+			return nil, 0, resetVerification(resetMetadata, id)
+		}
+		if status.State == "running" || status.RestartRequired {
+			return nil, 0, resetVerification(resetActive, id)
 		}
 		job, jobErr := b.command(ctx, "systemctl", "show", "--property=Job", "--value", "--", "minecraft-"+id+".service")
 		if !systemdJobIdle(job, jobErr) {
-			return nil, 0, errInstanceBusy
+			return nil, 0, resetVerification(resetActive, id)
 		}
 		state, e := b.observe(ctx, id)
 		if e != nil || (state.State != "running" && state.State != "stopped") {
-			return nil, 0, errInstanceRecovery
+			return nil, 0, resetRuntimeCheck(e, id)
 		}
 		names := []string{}
 		if state.State == "running" {
@@ -208,7 +208,7 @@ func (b *instanceRuntimeBackend) factoryResetParticipants(ctx context.Context) (
 		}
 		scope, e := b.factoryResetScope(ctx, r.Storage.DataPath)
 		if e != nil {
-			return nil, 0, e
+			return nil, 0, resetVerification(resetStorage, id)
 		}
 		policy := "preserve"
 		if scope == "internal" {
@@ -217,7 +217,7 @@ func (b *instanceRuntimeBackend) factoryResetParticipants(ctx context.Context) (
 		j := instanceDeleteJournal{Schema: 1, ID: id, Name: "Factory Reset", Record: r, ResetPolicy: policy, Stage: "intent"}
 		j.DataIdentity, e = b.deleteStorage(ctx, "inspect", j)
 		if e != nil {
-			return nil, 0, e
+			return nil, 0, resetVerification(resetStorage, id)
 		}
 		entries = append(entries, factoryResetInstance{Retirement: j, State: state.State, Scope: scope, Names: names})
 	}
@@ -226,7 +226,7 @@ func (b *instanceRuntimeBackend) factoryResetParticipants(ctx context.Context) (
 		return nil, 0, errInstanceRecovery
 	}
 	if err = b.factoryResetCoverage(ctx, entries); err != nil {
-		return nil, 0, err
+		return nil, 0, resetRuntimeCheck(err, "")
 	}
 	return entries, online, nil
 }
@@ -271,7 +271,7 @@ func loadFactoryResetEvidence(s *server, op string) (factoryResetInstancesJourna
 // committed bytes. Missing files are permitted only at their retirement stage.
 func (b *instanceRuntimeBackend) checkFactoryResetEvidence(ctx context.Context, j factoryResetInstancesJournal) error {
 	if err := b.factoryResetCoverage(ctx, j.Entries); err != nil {
-		return err
+		return resetRuntimeCheck(err, "")
 	}
 	ids, err := b.migrationRegisteredInstances()
 	if err != nil {
@@ -306,20 +306,9 @@ func (b *instanceRuntimeBackend) checkFactoryResetEvidence(ctx context.Context, 
 		if !registered[id] && !late {
 			return errInstanceRecovery
 		}
-		dir, env, q := b.paths(id)
-		files, er := os.ReadDir(dir)
-		if er != nil && !(late && errors.Is(er, os.ErrNotExist)) {
-			return errInstanceRecovery
-		}
-		for _, file := range files {
-			switch file.Name() {
-			case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json", "factory-reset.json":
-			default:
-				return errInstanceRecovery
-			}
-			if _, er = b.readPrivate(filepath.Join(dir, file.Name())); er != nil {
-				return errInstanceRecovery
-			}
+		_, env, q := b.paths(id)
+		if er := b.validateResetInstanceState(ctx, r, late, true); er != nil {
+			return er
 		}
 		live, er := b.readRecord(id)
 		if er == nil {
@@ -335,7 +324,7 @@ func (b *instanceRuntimeBackend) checkFactoryResetEvidence(ctx context.Context, 
 				continue
 			}
 			if er != nil || instanceHash(raw) != f.hash {
-				return errInstanceRecovery
+				return resetVerification(resetRuntime, id)
 			}
 		}
 		marker, er := b.readPrivate(b.factoryResetMarker(id))
@@ -357,14 +346,14 @@ func (b *instanceRuntimeBackend) checkFactoryResetEvidence(ctx context.Context, 
 			if er = b.factoryResetBackupIdle(ctx, id); er != nil {
 				return er
 			}
-			if r.Stage == "intent" {
+			if r.Stage == "intent" || r.ResetPolicy == "preserve" {
 				identity, inspectErr := b.deleteStorage(ctx, "inspect", r)
 				if inspectErr != nil || identity != r.DataIdentity {
-					return errInstanceRecovery
+					return resetVerification(resetStorage, id)
 				}
 				scope, scopeErr := b.factoryResetScope(ctx, r.Record.Storage.DataPath)
 				if scopeErr != nil || scope != e.Scope {
-					return errInstanceRecovery
+					return resetVerification(resetStorage, id)
 				}
 			}
 		}
@@ -380,17 +369,16 @@ func (b *instanceRuntimeBackend) checkFactoryResetEvidence(ctx context.Context, 
 				return er
 			}
 		}
-		if restore, er := b.restoreJournal(id); er == nil {
-			if !restoreTerminal(restore.Stage) {
-				return errInstanceRecovery
-			}
-		} else if !errors.Is(er, os.ErrNotExist) {
-			return errInstanceRecovery
+		if er := b.checkResetRestore(id); er != nil {
+			return er
 		}
 	}
 	return nil
 }
 func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanResponse, int) {
+	if err := s.operations.checkResetOperationStates(operationTypeFactoryReset); err != nil {
+		return factoryResetPlanFailure(err)
+	}
 	// A legacy interrupted operation has no ownership evidence. Keep its attention
 	// and keep-current-state resolution, but never guess participants for retry.
 	var evidence *factoryResetInstancesJournal
@@ -408,12 +396,18 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 			}
 		}
 	}
+	if err := instanceRuntimes.resetNetworkState(); err != nil {
+		return factoryResetPlanFailure(err)
+	}
+	if _, err := instanceRuntimes.applianceRetirementJournals("factory", s.operations); err != nil {
+		return factoryResetPlanFailure(err)
+	}
 	plan, status := authoritativeAdminFactoryResetPlan(ctx)
 	if status != 0 {
 		return plan, status
 	}
 	if !s.factoryResetStorageBoundary(plan) {
-		return factoryResetPlanFailure()
+		return factoryResetPlanFailure(resetVerification(resetStorage, ""))
 	}
 	var err error
 	if evidence != nil {
@@ -428,7 +422,7 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 		}
 	}
 	if err != nil {
-		return factoryResetPlanFailure()
+		return factoryResetPlanFailure(err)
 	}
 	if evidence != nil {
 		plan.PlayersOnline = 0
@@ -469,8 +463,12 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 	}
 	return plan, 0
 }
-func factoryResetPlanFailure() (adminFactoryResetPlanResponse, int) {
-	return adminFactoryResetPlanResponse{Code: "instance_scope_unavailable", Error: "Factory Reset cannot verify all managed Minecraft state. Resolve pending appliance recovery before retrying.", Players: []string{}, Warnings: []string{}}, 409
+func factoryResetPlanFailure(cause ...error) (adminFactoryResetPlanResponse, int) {
+	var err error
+	if len(cause) > 0 {
+		err = cause[0]
+	}
+	return adminFactoryResetPlanResponse{Code: "instance_scope_unavailable", Error: resetDiagnostic(err, resetMetadata), Players: []string{}, Warnings: []string{}}, 409
 }
 func (s *server) retireFactoryResetInstances(ctx context.Context, op string, plan adminFactoryResetPlanResponse) error {
 	b := instanceRuntimes
@@ -514,7 +512,7 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 		}
 		if state.State == "running" {
 			if er = b.actionWithWarnings(ctx, e.Retirement.ID, "stop", true); er != nil {
-				return er
+				return resetRuntimeCheck(er, e.Retirement.ID)
 			}
 		}
 	}
@@ -522,9 +520,15 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 	save := func() error { return b.writeJSON(factoryResetEvidencePath(s, op), j, true) }
 	for i := range j.Entries {
 		r := &j.Entries[i].Retirement
+		if r.Stage == "identity_retired" {
+			if err := b.retireFactoryResetName(r.ID); err != nil {
+				return err
+			}
+			continue
+		}
 		if r.Stage == "intent" {
 			if err = b.retireInstanceRuntime(ctx, *r); err != nil {
-				return err
+				return resetVerification(resetRetirement, r.ID)
 			}
 			r.Stage = "runtime_retired"
 			if err = save(); err != nil {
@@ -532,8 +536,11 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 			}
 		}
 		if r.Stage == "runtime_retired" {
-			if err = b.applyInstanceRetirementDataPolicy(ctx, *r); err != nil {
+			if err = b.retireResetInstanceMetadata(ctx, *r); err != nil {
 				return err
+			}
+			if err = b.applyInstanceRetirementDataPolicy(ctx, *r); err != nil {
+				return resetVerification(resetStorage, r.ID)
 			}
 			r.Stage = "data_removed"
 			if err = save(); err != nil {
@@ -542,12 +549,20 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 		}
 		if r.Stage == "data_removed" {
 			if err = b.applyInstanceRetirementDataPolicy(ctx, *r); err != nil {
-				return err
+				return resetVerification(resetStorage, r.ID)
+			}
+			if r.ResetPolicy == "delete" {
+				if _, err := b.deleteStorage(ctx, "absent", *r); err != nil {
+					return resetVerification(resetFinal, r.ID)
+				}
 			}
 			if err = b.removePrivate(b.factoryResetMarker(r.ID)); err != nil {
 				return err
 			}
 			if err = b.retireInstanceStateAndIdentity(*r); err != nil {
+				return resetVerification(resetFinal, r.ID)
+			}
+			if err = b.retireFactoryResetName(r.ID); err != nil {
 				return err
 			}
 			r.Stage = "identity_retired"
@@ -556,16 +571,45 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 			}
 		}
 	}
-	return b.factoryResetEmpty(ctx)
+	if err := b.factoryResetEmpty(ctx); err != nil {
+		return resetVerification(resetFinal, "")
+	}
+	return nil
 }
+func (b *instanceRuntimeBackend) retireFactoryResetName(id string) error {
+	path := filepath.Join(b.identities().directory, "names", id+".json")
+	raw, err := b.readPrivate(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var record minecraftInstanceNameRecord
+	if err != nil || len(raw) > 4096 || instanceDecode(raw, &record) != nil || record.ID != id || !validInstanceSoftware(record.Software) {
+		return resetVerification(resetMetadata, id)
+	}
+	if name, err := validateInstanceName(record.DisplayName); err != nil || name == "" || name != record.DisplayName {
+		return resetVerification(resetMetadata, id)
+	}
+	if err := b.removePrivate(path); err != nil {
+		return resetVerification(resetFinal, id)
+	}
+	return nil
+}
+
 func (b *instanceRuntimeBackend) factoryResetEmpty(ctx context.Context) error {
 	ids, err := b.migrationRegisteredInstances()
 	if err != nil || len(ids) != 0 {
 		return errInstanceRecovery
 	}
-	records, err := b.records()
-	if err != nil || len(records) != 0 {
-		return errInstanceRecovery
+	dir, err := b.privateDirectory(b.root, false)
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		names, readErr := dir.Readdirnames(1)
+		dir.Close()
+		if len(names) != 0 || readErr != io.EOF {
+			return errInstanceRecovery
+		}
 	}
 	return b.factoryResetCoverage(ctx, nil)
 }

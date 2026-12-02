@@ -80,7 +80,8 @@ class Element {
     this.tag = tag; this.children = []; this.events = {}; this.attrs = {}; this.dataset = {};
     this.value = ''; this.checked = false; this.disabled = false;
     this.style = {setProperty() {}};
-    this.classList = {contains: name => name === 'role-administrator', toggle() {}};
+    const classes = new Set(['role-administrator']);
+    this.classList = {contains: name => classes.has(name), add: name => classes.add(name), toggle() {}};
   }
   append(...nodes) { nodes.forEach(node => { node.parentElement = this; this.children.push(node); }); }
   appendChild(node) { this.append(node); }
@@ -698,11 +699,11 @@ test('Reviewed settings reuse confirmed graceful lifecycle and preserve protecte
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "stop", confirm\)/);
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "start", false\)/);
   assert.doesNotMatch(backend, /"kill"|"force"|exec\.Command/);
-  // Pin the protected policy files independently of any RAM controls in app.js.
+  // Pin the b790f590 versions, including the committed Crossplay and runtime changes.
   const {createHash} = require('node:crypto');
   const protectedFiles = {
-    'webui/internal/server/static/settings.js': '88f094f9f96e058855e875988a9773bff0e3defac8eaef009f3ab8bc79a3f3ea',
-    'mjust/libexec/common.sh': '679ea30294b3bc4fb949d911cd90c592de3b26ab75000a7c1d8468a3a77d6ee3',
+    'webui/internal/server/static/settings.js': '7a968785d193b9c6b5eba5be7879eee00ccc7ea741992679afdaaea2d9d98e2e',
+    'mjust/libexec/common.sh': 'bb3ca4dfa5fc3dcd27a52f6e1bd3f4106f83696e44e0938f090b8f81934c8ea8',
   };
   for (const [path, expected] of Object.entries(protectedFiles)) {
     const data = readFileSync(`${__dirname}/../${path}`);

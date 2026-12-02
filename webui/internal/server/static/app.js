@@ -544,7 +544,7 @@ if (dashboard) {
     panel.hidden = !attention;
     if (!attention) return;
     if (title) title.textContent = jvS(attention.title) || jvT("ui.1e1b96ec8fd9");
-    if (status) status.textContent = jvS(attention.status) || "";
+    if (status) status.textContent = jvResetDiagnostic(jvS(attention.status) || "");
     if (action) {
       action.hidden = !attention.action;
       action.href = attention.action || "#";
@@ -1481,18 +1481,18 @@ const initSystemUpdateWorkspace = () => {
         : "";
     }
 
-    if (state) {
-      if (status.activation_failed) {
-        state.textContent = status.recovery_message || jvT("ui.38176da8c559");
-      } else if (status.read_only) {
-        state.textContent = jvT("ui.5b7ffa3abf12");
-      } else if (status.checked) {
-        state.textContent = status.message || jvT("ui.4217335b2719");
-      } else if (status.reboot_required) {
-        state.textContent = jvT("ui.05c1ec7b6cd1");
-      } else {
-        state.textContent = checking ? jvT("ui.a8d707f462eb") : jvT("ui.1c97a3febb96");
-      }
+    if (status.activation_failed) {
+      jvNotify(state, "error", status.recovery_message || jvT("ui.38176da8c559"));
+    } else if (status.read_only) {
+      jvNotify(state, "error", jvT("ui.5b7ffa3abf12"));
+    } else if (status.checked && ["error", "failed", "unknown"].includes(status.check_state)) {
+      jvNotify(state, "error", status.message || jvT("ui.62083bd54303"));
+    } else if (status.checked && status.check_state === "update_available") {
+      jvNotify(state, "", jvS(status.message || ""));
+    } else if (status.reboot_required) {
+      jvNotify(state, "", jvS(status.message || jvT("ui.05c1ec7b6cd1")));
+    } else {
+      jvNotify(state);
     }
 
     const showReboot = Boolean(status.reboot_required) || status.check_state === "update_available";
@@ -1516,12 +1516,23 @@ const initSystemUpdateWorkspace = () => {
     syncActionAvailability();
   };
 
+  const showUpdateRecovery = () => {
+    if (latestStatus?.activation_failed) {
+      jvNotify(state, "error", latestStatus.recovery_message || jvT("ui.38176da8c559"));
+      return true;
+    }
+    return false;
+  };
+
   const showSystemUpdateError = (message, preserveState = false) => {
     if (error) {
-      error.textContent = message || jvT("ui.3eb4a4922fd4");
+      jvNotify(error, "error", message || jvT("ui.3eb4a4922fd4"));
       error.hidden = false;
     }
-    if (state && !preserveState) state.textContent = jvT("ui.8aea8af4c3a7");
+    if (!showUpdateRecovery()) {
+      if (!preserveState) jvNotify(state, "error", jvT("ui.8aea8af4c3a7"));
+      else if (state?.dataset.notification === "busy") jvNotify(state);
+    }
     syncActionAvailability();
   };
 
@@ -1590,7 +1601,7 @@ const initSystemUpdateWorkspace = () => {
     if (error) error.hidden = true;
     if (availableValue) availableValue.textContent = jvT("ui.ec963ffc911b");
     if (availableImage) availableImage.textContent = "";
-    if (state) state.textContent = jvT("ui.a8d707f462eb");
+    if (state) jvNotify(state, "busy", jvT("ui.a8d707f462eb"));
     syncActionAvailability();
 
     try {
@@ -1602,10 +1613,9 @@ const initSystemUpdateWorkspace = () => {
       }
       if (!csrfInput) throw new Error(jvT("ui.a6257738e943"));
 
-      if (state) {
-        state.textContent = local.activation_failed ? local.recovery_message : local.reboot_required
-          ? jvT("ui.05c1ec7b6cd1")
-          : jvT("ui.a8d707f462eb");
+      if (!showUpdateRecovery()) {
+        if (local.reboot_required) jvNotify(state, "", jvT("ui.05c1ec7b6cd1"));
+        else jvNotify(state, "busy", jvT("ui.a8d707f462eb"));
       }
       if (availableValue) availableValue.textContent = jvT("ui.ec963ffc911b");
 
@@ -1630,10 +1640,8 @@ const initSystemUpdateWorkspace = () => {
       if (sequence !== checkSequence) return;
       if (availableValue) availableValue.textContent = jvT("ui.c8813c1128d5");
       if (availableImage) availableImage.textContent = "";
-      if (state) {
-        state.textContent = latestStatus?.activation_failed ? latestStatus.recovery_message : latestStatus?.reboot_required
-          ? jvT("ui.91f978bbee4c")
-          : jvT("ui.6809eed29996");
+      if (!showUpdateRecovery()) {
+        jvNotify(state, "", latestStatus?.reboot_required ? jvT("ui.91f978bbee4c") : jvT("ui.6809eed29996"));
       }
       showSystemUpdateError(caught?.message || jvT("ui.62083bd54303"), true);
     } finally {
@@ -1653,6 +1661,7 @@ const initSystemUpdateWorkspace = () => {
 
     rebootButton.disabled = true;
     rebootButton.textContent = jvT("ui.ec963ffc911b");
+    if (!showUpdateRecovery()) jvNotify(state, "busy", jvT("ui.ec963ffc911b"));
     if (error) error.hidden = true;
 
     const body = new URLSearchParams();
@@ -1674,6 +1683,7 @@ const initSystemUpdateWorkspace = () => {
       });
       if (handleAuthResponse(response)) return;
       const result = await readResponse(response);
+      if (!showUpdateRecovery()) jvNotify(state);
       if (result.confirmation_required) {
         renderRebootStatus(result);
         return;
@@ -1681,7 +1691,7 @@ const initSystemUpdateWorkspace = () => {
       if (!response.ok) {
         renderRebootStatus(result);
         if (error && error.hidden) {
-          error.textContent = result.message || result.error || jvT("ui.c6dc8963b640");
+          jvNotify(error, "error", result.message || result.error || jvT("ui.c6dc8963b640"));
           error.hidden = false;
         }
         return;
@@ -1689,10 +1699,11 @@ const initSystemUpdateWorkspace = () => {
       renderRebootStatus(result);
       if (result.accepted) rebootPollTimer = window.setTimeout(pollRebootStatus, 250);
     } catch (_) {
+      if (!showUpdateRecovery()) jvNotify(state);
       rebootWorkflowActive = false;
       if (rebootButton) rebootButton.textContent = baseRebootLabel();
       if (error) {
-        error.textContent = jvT("ui.c6dc8963b640");
+        jvNotify(error, "error", jvT("ui.c6dc8963b640"));
         error.hidden = false;
       }
       syncActionAvailability();
@@ -1707,7 +1718,7 @@ const initSystemUpdateWorkspace = () => {
     updateButton.setAttribute("aria-busy", "true");
     updateButton.textContent = rebootAfter ? jvT("ui.a778d3492af2") : jvT("ui.a778d3492af2");
     if (rebootButton) rebootButton.disabled = true;
-    if (state) state.textContent = jvT("ui.a732f56a855b");
+    if (state) jvNotify(state, "busy", jvT("ui.a732f56a855b"));
     if (error) error.hidden = true;
     syncActionAvailability();
 
@@ -1755,7 +1766,7 @@ const initSystemUpdateWorkspace = () => {
     resetPlayerConfirmation();
     updating = true;
     syncActionAvailability();
-    if (state) state.textContent = jvT("ui.273af1640c6a");
+    if (state) jvNotify(state, "busy", jvT("ui.273af1640c6a"));
     if (error) error.hidden = true;
     try {
       const response = await fetch("/api/system-updates/force", {
@@ -2228,7 +2239,7 @@ if (storageOpen && storageDialog) {
 
   const loadStorage = async (url = "/workspace/storage", request = {}) => {
     const sequence = ++loadSequence;
-    if (state) state.textContent = jvT("ui.dd427d4c1995");
+    if (state) jvNotify(state, "busy", jvT("ui.dd427d4c1995"));
     if (refreshButton) refreshButton.disabled = true;
     try {
       await ensureStorageBrowserAssets();
@@ -2265,11 +2276,11 @@ if (storageOpen && storageDialog) {
         });
       });
       root.querySelectorAll('a[href="/workspace/storage"]').forEach(link => link.addEventListener("click", event => { event.preventDefault(); loadStorage(); }));
-      if (state) state.textContent = "";
+      if (state) jvNotify(state);
     } catch (error) {
       if (sequence !== loadSequence) return;
       if (content) content.replaceChildren();
-      if (state) state.textContent = error?.message || jvT("ui.6225995eb81b");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.6225995eb81b"));
     } finally {
       if (sequence === loadSequence && refreshButton) refreshButton.disabled = false;
     }
@@ -2370,7 +2381,7 @@ if (backupsOpen && backupsDialog) {
       if (reviewDialog) reviewDialog.dataset.busy = "true";
       if (reviewClose) reviewClose.disabled = true;
       if (submitter) submitter.disabled = true;
-      if (state) state.textContent = jvT("ui.5474eef8d0f1");
+      if (state) jvNotify(state, "busy", jvT("ui.5474eef8d0f1"));
 
       try {
         const body = new URLSearchParams();
@@ -2419,13 +2430,13 @@ if (backupsOpen && backupsDialog) {
         const responseMarkup = await response.text();
         if (sequence !== loadSequence || selection !== globalThis.justVoxelSelectionGeneration.backups) return;
         renderBackupsMarkup(responseMarkup);
-        if (state) state.textContent = "";
+        if (state) jvNotify(state);
       } catch (error) {
         if (sequence !== loadSequence || selection !== globalThis.justVoxelSelectionGeneration.backups) return;
         if (reviewDialog) reviewDialog.dataset.busy = "false";
         if (reviewClose) reviewClose.disabled = false;
         if (submitter) submitter.disabled = false;
-        if (state) state.textContent = error?.message || jvT("ui.90b05e7eb0f5");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.90b05e7eb0f5"));
       }
     };
 
@@ -2455,7 +2466,7 @@ if (backupsOpen && backupsDialog) {
     if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
     const selection = globalThis.justVoxelSelectionGeneration.backups;
     const sequence = ++loadSequence;
-    if (state) state.textContent = jvT("ui.20af4b11362c");
+    if (state) jvNotify(state, "busy", jvT("ui.20af4b11362c"));
     if (refreshButton) refreshButton.disabled = true;
     try {
       await ensureBackupsAssets();
@@ -2497,11 +2508,11 @@ if (backupsOpen && backupsDialog) {
         currentURL = url;
       }
       renderBackupsMarkup(markup);
-      if (state) state.textContent = "";
+      if (state) jvNotify(state);
     } catch (error) {
       if (sequence !== loadSequence || selection !== globalThis.justVoxelSelectionGeneration.backups) return;
       if (content) content.replaceChildren();
-      if (state) state.textContent = error?.message || jvT("ui.1e30d919bf9e");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.1e30d919bf9e"));
     } finally {
       if ((sequence === loadSequence && selection === globalThis.justVoxelSelectionGeneration.backups) && refreshButton) refreshButton.disabled = false;
     }
@@ -2515,8 +2526,11 @@ if (backupsOpen && backupsDialog) {
     if (backupsDialog.open) void loadBackups();
   });
 
-  const refreshWorkspace = () => globalThis.justVoxelServerSelection(backupsDialog.querySelector("[data-server-selector-slot]"), true)
-    .then(() => loadBackups(currentURL)).catch(error => { if (state) state.textContent = error.message; });
+  const refreshWorkspace = () => {
+    jvNotify(state, "busy", jvT("ui.20af4b11362c"));
+    return globalThis.justVoxelServerSelection(backupsDialog.querySelector("[data-server-selector-slot]"), true)
+      .then(() => loadBackups(currentURL)).catch(error => { if (state) jvNotify(state, "error", error.message); });
+  };
   const workspaceWindow = setupWorkspaceWindow(backupsDialog, { onOpen: refreshWorkspace });
 
   window.JustVoxelBackupsWorkspace = {
@@ -2578,7 +2592,6 @@ if (migrationOpen && migrationDialog) {
   const content = migrationDialog.querySelector("[data-migration-workspace-content]");
   const tabs = Array.from(migrationDialog.querySelectorAll("[data-migration-tab]"));
   const recoveryTab = tabs.find((button) => button.dataset.migrationTab === "recovery");
-  globalThis.justVoxelServerSelection(migrationDialog.querySelector("[data-server-selector-slot]")).catch((error) => { if (state) state.textContent = error.message; });
   const tabURLs = {
     export: "/workspace/migration/export",
     import: "/workspace/migration/import",
@@ -2595,7 +2608,8 @@ if (migrationOpen && migrationDialog) {
   let migrationLoadController = null;
   let migrationSubmitController = null;
   let migrationRootSelection = null;
-  let migrationBusyOwner = null;
+  const initialSelectionOwner = {};
+  let migrationBusyOwner = initialSelectionOwner;
 
   const updateMigrationLocation = (tab = "", operation = "") => {
     const destination = new URL(globalThis.justVoxelSelectedURL("/?workspace=migration", "migration"), window.location.href);
@@ -2609,17 +2623,17 @@ if (migrationOpen && migrationDialog) {
 
   const setMigrationBusy = (message = "", kind = "busy", owner = null) => {
     migrationBusyOwner = owner;
-    if (state) {
-      state.textContent = message;
-      state.classList.remove("is-busy", "is-error", "is-info");
-      if (message) state.classList.add(kind === "error" ? "is-error" : kind === "info" ? "is-info" : "is-busy");
-    }
+    jvNotify(state, kind, message);
     migrationDialog.classList.toggle("is-busy", Boolean(message) && kind === "busy");
   };
 
   const clearMigrationBusy = (owner) => {
     if (migrationBusyOwner === owner) setMigrationBusy("");
   };
+
+  globalThis.justVoxelServerSelection(migrationDialog.querySelector("[data-server-selector-slot]")).catch(error => {
+    if (migrationBusyOwner === initialSelectionOwner) setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"), "error");
+  });
 
   const abortMigrationRequests = () => {
     migrationLoadController?.abort();
@@ -2919,7 +2933,7 @@ if (migrationOpen && migrationDialog) {
             const result = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(result.error || jvT("ui.7cfc47e3f260"));
             if (!isCurrentRoot()) return;
-            setMigrationBusy(jvT("ui.ca7e73d1bf34"), "info");
+            setMigrationBusy("");
             await loadMigration(tabURLs[currentTab]);
           } catch (error) {
             if (error?.name === "AbortError" || !isCurrentRoot()) return;
@@ -3075,18 +3089,18 @@ if (migrationOpen && migrationDialog) {
     initializeMigrationRoot(root);
   };
 
-  const loadMigration = async (url = currentURL, preserveLocation = false) => {
+  const loadMigration = async (url = currentURL, preserveLocation = false, isCurrentRefresh = () => true) => {
     if (globalThis.justVoxelSelectionReady) {
       await globalThis.justVoxelSelectionReady.catch(error => {
         if (new URL(url, window.location.href).pathname !== tabURLs.switch) throw error;
       });
     }
-    if (!migrationDialog.open) return;
+    if (!migrationDialog.open || !isCurrentRefresh()) return;
     const selection = globalThis.justVoxelSelectionGeneration.migration;
     migrationLoadController?.abort();
     const loadController = new AbortController();
     migrationLoadController = loadController;
-    const isCurrentLoad = () => migrationLoadController === loadController && migrationDialog.open &&
+    const isCurrentLoad = () => migrationLoadController === loadController && migrationBusyOwner === loadController && migrationDialog.open &&
       selection === globalThis.justVoxelSelectionGeneration.migration;
     setMigrationBusy(jvT("ui.32b3e138ccff"), "busy", loadController);
     if (refreshButton) refreshButton.disabled = true;
@@ -3107,7 +3121,7 @@ if (migrationOpen && migrationDialog) {
 
       const finalURL = new URL(response.url || url, window.location.href);
       if (finalURL.pathname === "/workspace/migration") {
-        await loadMigration(tabURLs[currentTab], preserveLocation);
+        await loadMigration(tabURLs[currentTab], preserveLocation, isCurrentLoad);
         return;
       }
       const markup = await response.text();
@@ -3116,9 +3130,7 @@ if (migrationOpen && migrationDialog) {
     } catch (error) {
       if (error?.name === "AbortError" || !isCurrentLoad()) return;
       if (content) content.replaceChildren();
-      setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"));
-      state?.classList.remove("is-busy");
-      migrationDialog.classList.remove("is-busy");
+      setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"), "error");
     } finally {
       clearMigrationBusy(loadController);
       if (migrationLoadController === loadController) {
@@ -3128,15 +3140,15 @@ if (migrationOpen && migrationDialog) {
     }
   };
 
-  const loadMigrationEntry = async () => {
+  const loadMigrationEntry = async (isCurrentRefresh = () => true) => {
     if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
-    if (!migrationDialog.open) return;
+    if (!migrationDialog.open || !isCurrentRefresh()) return;
     syncMigrationTabs();
     const selection = globalThis.justVoxelSelectionGeneration.migration;
     migrationLoadController?.abort();
     const loadController = new AbortController();
     migrationLoadController = loadController;
-    const isCurrentLoad = () => migrationLoadController === loadController && migrationDialog.open &&
+    const isCurrentLoad = () => migrationLoadController === loadController && migrationBusyOwner === loadController && migrationDialog.open &&
       selection === globalThis.justVoxelSelectionGeneration.migration;
     setMigrationBusy(jvT("ui.32b3e138ccff"), "busy", loadController);
     if (refreshButton) refreshButton.disabled = true;
@@ -3174,13 +3186,11 @@ if (migrationOpen && migrationDialog) {
           window.history.replaceState(window.history.state, "", selectedURL.pathname + selectedURL.search);
         }
       }
-      await loadMigration(tabURLs[currentTab]);
+      await loadMigration(tabURLs[currentTab], false, isCurrentLoad);
     } catch (error) {
       if (error?.name === "AbortError" || !isCurrentLoad()) return;
       if (content) content.replaceChildren();
-      setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"));
-      state?.classList.remove("is-busy");
-      migrationDialog.classList.remove("is-busy");
+      setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"), "error");
     } finally {
       clearMigrationBusy(loadController);
       if (migrationLoadController === loadController) {
@@ -3213,25 +3223,38 @@ if (migrationOpen && migrationDialog) {
     if (migrationDialog.open) void loadMigration(currentURL, true);
   });
 
-  const refreshSelection = (allowUnavailable = false) =>
-    globalThis.justVoxelServerSelection(migrationDialog.querySelector("[data-server-selector-slot]"), true)
-      .catch(error => { if (!allowUnavailable) throw error; });
+  const refreshSelection = async (load, allowUnavailable = false) => {
+    const owner = {};
+    const selection = globalThis.justVoxelSelectionGeneration.migration;
+    const isCurrent = () => migrationBusyOwner === owner && migrationDialog.open &&
+      selection === globalThis.justVoxelSelectionGeneration.migration;
+    setMigrationBusy(jvT("ui.32b3e138ccff"), "busy", owner);
+    try {
+      const refresh = globalThis.justVoxelServerSelection(migrationDialog.querySelector("[data-server-selector-slot]"), true);
+      // The selector can already be refreshing when the workspace opens.
+      await Promise.all([refresh, globalThis.justVoxelSelectionReady]).catch(error => {
+        if (!allowUnavailable) throw error;
+      });
+      if (isCurrent()) await load(isCurrent);
+    } catch (error) {
+      if (isCurrent() && !error?.staleSelection) setMigrationBusy(error?.message || jvT("ui.9418a8c7b777"), "error");
+    } finally {
+      clearMigrationBusy(owner);
+    }
+  };
   const workspaceWindow = setupWorkspaceWindow(migrationDialog, {
-    onOpen: async () => {
-      try {
-        const destination = new URLSearchParams(window.location.search);
-        const migrationRequested = destination.get("workspace") === "migration";
-        const requestedMigrationOperation = migrationRequested ? destination.get("operation") : "";
-        const requestedMigrationTab = migrationRequested ? destination.get("tab") : "";
-        const tab = Object.hasOwn(tabURLs, requestedMigrationTab) ? requestedMigrationTab : currentTab;
-        await refreshSelection(!requestedMigrationOperation && tab === "switch");
-        if (requestedMigrationOperation) return await loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation));
+    onOpen: () => {
+      const destination = new URLSearchParams(window.location.search);
+      const migrationRequested = destination.get("workspace") === "migration";
+      const requestedMigrationOperation = migrationRequested ? destination.get("operation") : "";
+      const requestedMigrationTab = migrationRequested ? destination.get("tab") : "";
+      const tab = Object.hasOwn(tabURLs, requestedMigrationTab) ? requestedMigrationTab : currentTab;
+      return refreshSelection(isCurrent => {
+        if (requestedMigrationOperation) return loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation), false, isCurrent);
         if (Object.hasOwn(tabURLs, requestedMigrationTab)) currentTab = requestedMigrationTab;
-        if (requestedMigrationTab === "recovery" || currentTab === "switch") return await loadMigration(tabURLs[currentTab]);
-        await loadMigrationEntry();
-      } catch (error) {
-        if (state) state.textContent = error.message;
-      }
+        if (requestedMigrationTab === "recovery" || currentTab === "switch") return loadMigration(tabURLs[currentTab], false, isCurrent);
+        return loadMigrationEntry(isCurrent);
+      }, !requestedMigrationOperation && tab === "switch");
     },
     onClose: () => {
       abortMigrationRequests();
@@ -3245,7 +3268,7 @@ if (migrationOpen && migrationDialog) {
     workspaceWindow?.open();
   });
   closeButton?.addEventListener("click", () => workspaceWindow?.close());
-  refreshButton?.addEventListener("click", () => refreshSelection(currentTab === "switch").then(() => loadMigration(currentURL)).catch(error => { if (state) state.textContent = error.message; }));
+  refreshButton?.addEventListener("click", () => refreshSelection(isCurrent => loadMigration(currentURL, false, isCurrent), currentTab === "switch"));
   tabs.forEach((button) => {
     button.addEventListener("click", async () => {
       abortMigrationRequests();
@@ -3320,10 +3343,10 @@ if (systemMonitorOpen && systemMonitorDialog) {
       }
       if (!response.ok) throw new Error(jvT("ui.97553b499b4d"));
       profile = { ...defaultProfile, ...(await response.json()) };
-      if (profileStatus) profileStatus.textContent = "";
+      jvNotify(profileStatus);
     } catch (_) {
       profile = { ...defaultProfile };
-      if (profileStatus) profileStatus.textContent = jvT("ui.eca5c13b4da8");
+      jvNotify(profileStatus, "error", jvT("ui.eca5c13b4da8"));
     }
     syncProfile();
   };
@@ -3338,7 +3361,7 @@ if (systemMonitorOpen && systemMonitorDialog) {
     body.set("process_count", String(profile.process_count || 10));
 
     saveButton.disabled = true;
-    if (profileStatus) profileStatus.textContent = jvT("ui.23e39291d613");
+    jvNotify(profileStatus, "busy", jvT("ui.23e39291d613"));
     try {
       const response = await fetch("/api/system-monitor/profile", {
         method: "POST",
@@ -3354,10 +3377,10 @@ if (systemMonitorOpen && systemMonitorDialog) {
       profile = { ...defaultProfile, ...(await response.json()) };
       syncProfile();
       refreshMonitor();
-      if (profileStatus) profileStatus.textContent = jvT("ui.b5c120b316c2");
+      jvNotify(profileStatus);
       if (profilePanel) profilePanel.hidden = true;
     } catch (_) {
-      if (profileStatus) profileStatus.textContent = jvT("ui.16efcd21d74f");
+      jvNotify(profileStatus, "error", jvT("ui.16efcd21d74f"));
     } finally {
       saveButton.disabled = false;
     }
@@ -3478,7 +3501,7 @@ if (systemMonitorOpen && systemMonitorDialog) {
         {label:jvT("ui.2f77668a9dfb"), render:(row)=>row.global_msg || row.desc || jvT("ui.c56c69f95ff5")}
       ]);
     }
-    if (state) state.textContent = jvT("ui.9bc551fa1148");
+    jvNotify(state);
     if (error) error.hidden = true;
   };
   let monitorRequest = 0;
@@ -3490,13 +3513,14 @@ if (systemMonitorOpen && systemMonitorDialog) {
       if (!response.ok) throw new Error(jvT("ui.c0988d33f576"));
       const data = await response.json();
       if (request === monitorRequest) { lastMonitorData = data; renderMonitor(data); }
-    } catch (_) {
-      if (state) state.textContent = jvT("ui.1fb26c33bad7");
-      if (error) { error.textContent = jvT("ui.9b6afc6eb4b3"); error.hidden = false; }
+    } catch (failure) {
+      if (request !== monitorRequest) return;
+      jvNotify(state, "error", failure?.message || jvT("ui.9b6afc6eb4b3"));
     }
   };
   const stopRefresh = () => { if (refreshTimer) window.clearInterval(refreshTimer); refreshTimer = null; };
   const startRefresh = async () => {
+    jvNotify(state, "busy", jvT("ui.a6bc1a4d4491"));
     if (profilePanel) profilePanel.hidden = true;
     await loadProfile();
     refreshMonitor();
@@ -3612,17 +3636,20 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
       apply.disabled = true;
       slider.disabled = true;
       toggle.disabled = true;
+      feedback.hidden = false;
+      jvNotify(feedback, "busy", jvT("ui.43b5894c3e4e"));
       try {
         const result = await request("/api/minecraft/workspace/delete", {
           method: "POST", body: new URLSearchParams({csrf, confirm_name: name}),
         });
         if (result) {
           await onDeleted(result);
+          jvNotify(feedback);
           if (dismissOnDeleted) dialog.close();
         }
       } catch (error) {
         if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
-        feedback.textContent = error.message;
+        jvNotify(feedback, "error", error.message);
         feedback.hidden = false;
         onError(error);
       } finally {
@@ -3808,7 +3835,7 @@ function createMinecraftRconView({model, running, request, isCurrent}) {
     event.preventDefault();
     if (!running || model.busy || discovering || !isCurrent() || !input.value.trim()) return;
     const command = input.value.trim();
-    show("console"); model.busy = true; updateDisabled(); status.textContent = jvT("ui.b8ed5279e897");
+    show("console"); model.busy = true; updateDisabled(); jvNotify(status, "busy", jvT("ui.b8ed5279e897"));
     model.history.push(command);
     if (model.history.length > 100) model.history.shift();
     model.cursor = model.history.length; model.draft = ""; input.value = "";
@@ -3819,8 +3846,8 @@ function createMinecraftRconView({model, running, request, isCurrent}) {
       model.transcript.push(`> ${command}\n${result.output || "Command completed."}`);
       // Keep browser memory bounded even during a long session.
       while (model.transcript.length > 100 || model.transcript.join("\n\n").length > 65536) model.transcript.shift();
-      paintTranscript(); status.textContent = "";
-    } catch (error) { if (isCurrent() && !error.staleSelection) status.textContent = error.message; }
+      paintTranscript(); jvNotify(status);
+    } catch (error) { if (isCurrent() && !error.staleSelection) jvNotify(status, "error", error.message); }
     finally {
       model.busy = false; model.onChange?.();
       if (isCurrent()) input.focus();
@@ -3913,7 +3940,7 @@ if (minecraftOpen && minecraftDialog) {
   const openDeleteDialog = (name, description, sequence) => globalThis.justVoxelOpenDeleteServer({
     name, description, csrf, request: requestWorkspaceJSON,
     isCurrent: () => sequence === loadSequence,
-    onError: error => { if (state) state.textContent = error.message; },
+    onError: error => { if (state) jvNotify(state, "error", error.message); },
   });
 
   const renderOverview = async (sequence, message = "") => {
@@ -4005,7 +4032,7 @@ if (minecraftOpen && minecraftDialog) {
         if (pending || control.disabled || !isCurrent(sequence)) return;
         pending = true;
         running.disabled = boot.disabled = true;
-        if (state) state.textContent = jvT("ui.3329a9bb48b9");
+        if (state) jvNotify(state, "busy", jvT("ui.3329a9bb48b9"));
         let failure, recovery;
         try { recovery = await action(requested); }
         catch (error) {
@@ -4016,7 +4043,7 @@ if (minecraftOpen && minecraftDialog) {
         // Both success and refusal reload authoritative values.
         const reloadSequence = await loadCurrentTab();
         if (!isCurrent(reloadSequence)) return;
-        if (failure && state) state.textContent = failure.message;
+        if (failure && state) jvNotify(state, "error", failure.message);
         if (recovery) globalThis.justVoxelPluginRuntimeRecovery.open({
           recovery, id: selectedID, csrf, selected: selectedURL,
           request: (path, {body}, operationID) => selectedRequest(path, body, operationID),
@@ -4052,7 +4079,7 @@ if (minecraftOpen && minecraftDialog) {
         const save = details.querySelector("button");
         const proposedName = details.elements.display_name.value;
         const motd = details.elements.motd.value.trim();
-        if (!motd) { if (state) state.textContent = jvT("ui.0e596941556e"); return; }
+        if (!motd) { if (state) jvNotify(state, "error", jvT("ui.0e596941556e")); return; }
         save.disabled = true;
         const reloadAfterError = async (error) => {
           if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
@@ -4069,7 +4096,7 @@ if (minecraftOpen && minecraftDialog) {
             remainingError += " " + refreshError.message;
           }
           await loadCurrentTab();
-          if (selection === globalThis.justVoxelSelectionGeneration.minecraft && state) state.textContent = remainingError;
+          if (selection === globalThis.justVoxelSelectionGeneration.minecraft && state) jvNotify(state, "error", remainingError);
         };
         const finishSave = async () => {
           if (selection !== globalThis.justVoxelSelectionGeneration.minecraft || sequence !== loadSequence) throw globalThis.justVoxelStaleSelection();
@@ -4473,7 +4500,7 @@ if (minecraftOpen && minecraftDialog) {
       if (playerConfirmation) playerConfirmation.disabled = true;
       apply.disabled = true;
       cancel.disabled = true;
-      if (state) state.textContent = plan.memory_restart_required ? jvT("ui.7938d0e41498") : jvT("ui.3329a9bb48b9");
+      if (state) jvNotify(state, "busy", plan.memory_restart_required ? jvT("ui.7938d0e41498") : jvT("ui.3329a9bb48b9"));
       try {
         const applyParams = new URLSearchParams(params);
         if (plan.review) applyParams.set("review", plan.review);
@@ -4485,7 +4512,7 @@ if (minecraftOpen && minecraftDialog) {
         });
         if (!result) return;
         if (!result.applied && (result.confirmation_required || result.apply_blocked)) {
-          if (state) state.textContent = "";
+          if (state) jvNotify(state);
           renderSettingsReview(root, result, params, options);
           return;
         }
@@ -4499,7 +4526,7 @@ if (minecraftOpen && minecraftDialog) {
         if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
         if (options.onError) { await options.onError(error); return; }
         review.appendChild(noticeNode(error?.message || jvT("ui.96736db71e0a"), "warning"));
-        if (state) state.textContent = "";
+        if (state) jvNotify(state);
         applying = false;
         if (playerConfirmation) playerConfirmation.disabled = false;
         updateApply();
@@ -4519,7 +4546,7 @@ if (minecraftOpen && minecraftDialog) {
       event.preventDefault();
       const submitter = event.submitter;
       if (submitter) submitter.disabled = true;
-      if (state) state.textContent = jvT("ui.fcc53388888f");
+      if (state) jvNotify(state, "busy", jvT("ui.fcc53388888f"));
       try {
         const params = settingsParams(form);
         const plan = await requestWorkspaceJSON("/api/minecraft/workspace/settings/plan", {
@@ -4529,10 +4556,10 @@ if (minecraftOpen && minecraftDialog) {
         });
         if (!plan) return;
         renderSettingsReview(root, plan, params);
-        if (state) state.textContent = "";
+        if (state) jvNotify(state);
       } catch (error) {
         if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
-        if (state) state.textContent = error?.message || jvT("ui.6081772cc7a8");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.6081772cc7a8"));
       } finally {
         if (submitter) submitter.disabled = false;
       }
@@ -4600,7 +4627,7 @@ if (minecraftOpen && minecraftDialog) {
           const message = error?.message || jvT("ui.fa3b35c1d480");
           // Reload authoritative state after recovery; never optimistically flip.
           try { await loadCurrentTab(); } catch (_) { /* Keep the last authoritative state visible. */ }
-          if (state) state.textContent = message;
+          jvNotify(state, "error", message);
         } finally {
           toggle.disabled = false;
         }
@@ -4611,7 +4638,7 @@ if (minecraftOpen && minecraftDialog) {
     const changeWhitelist = async (params, submitter) => {
       const selection = globalThis.justVoxelSelectionGeneration.minecraft;
       if (submitter) submitter.disabled = true;
-      if (state) state.textContent = jvT("ui.6509e178ad5a");
+      if (state) jvNotify(state, "busy", jvT("ui.6509e178ad5a"));
       try {
         params.set("csrf", csrf);
         const result = await requestWorkspaceJSON("/api/minecraft/workspace/whitelist", {
@@ -4623,7 +4650,7 @@ if (minecraftOpen && minecraftDialog) {
         await loadCurrentTab(result.message || jvT("ui.f3ac5dffc52f"));
       } catch (error) {
         if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
-        if (state) state.textContent = error?.message || jvT("ui.85d6efa05283");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.85d6efa05283"));
       } finally {
         if (submitter) submitter.disabled = false;
       }
@@ -4730,7 +4757,7 @@ if (minecraftOpen && minecraftDialog) {
     if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
     const selection = globalThis.justVoxelSelectionGeneration.minecraft;
     const sequence = ++loadSequence;
-    if (state) state.textContent = jvT("ui.ba3bbbe10d8b");
+    if (state) jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
     if (refreshButton) refreshButton.disabled = true;
     if (content) content.replaceChildren();
     try {
@@ -4739,12 +4766,12 @@ if (minecraftOpen && minecraftDialog) {
       else if (currentTab === "logs") await renderLogs(sequence, message);
       else if (currentTab === "rcon") await renderRcon(sequence);
       else await renderOverview(sequence, message);
-      if (sequence === loadSequence && state?.textContent === jvT("ui.ba3bbbe10d8b")) state.textContent = "";
+      if (sequence === loadSequence && state?.textContent === jvT("ui.ba3bbbe10d8b")) jvNotify(state);
     } catch (error) {
       if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
       if (sequence !== loadSequence) return;
       if (content) content.replaceChildren();
-      if (state) state.textContent = error?.message || jvT("ui.e0d15c678c4b");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.e0d15c678c4b"));
     } finally {
       if (sequence === loadSequence && refreshButton) refreshButton.disabled = false;
     }
@@ -4767,13 +4794,16 @@ if (minecraftOpen && minecraftDialog) {
       currentTab = "overview";
       tabs.forEach((button) => button.setAttribute("aria-selected", button.dataset.minecraftTab === currentTab ? "true" : "false"));
       content?.appendChild(messageNode(jvT("ui.be9166f41a41")));
-      if (state) state.textContent = jvT("ui.3807733d20d3");
+      if (state) jvNotify(state, "", jvT("ui.3807733d20d3"));
       return;
     }
     if (minecraftDialog.open) void loadCurrentTab();
   });
-  const refreshWorkspace = () => globalThis.justVoxelServerSelection(minecraftDialog.querySelector("[data-server-selector-slot]"), true)
-    .then(() => loadCurrentTab()).catch(error => { if (state) state.textContent = error.message; });
+  const refreshWorkspace = () => {
+    jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
+    return globalThis.justVoxelServerSelection(minecraftDialog.querySelector("[data-server-selector-slot]"), true)
+      .then(() => loadCurrentTab()).catch(error => { if (state) jvNotify(state, "error", error.message); });
+  };
   const workspaceWindow = setupWorkspaceWindow(minecraftDialog, { onOpen: refreshWorkspace });
 
   minecraftOpen.addEventListener("click", () => {
@@ -4873,7 +4903,7 @@ function createTerminalWorkspace(dialog, csrf) {
     const ticket = ++generation;
     touched = true;
     clearFrame();
-    state.textContent = jvT("ui.d62477f0d7d2");
+    jvNotify(state, "busy", jvT("ui.d62477f0d7d2"));
     retry.hidden = true;
     const current = () => ticket === generation && dialog.open;
     try {
@@ -4895,11 +4925,11 @@ function createTerminalWorkspace(dialog, csrf) {
         if (!status.ready && status.state === 'failed') throw new Error(jvT("ui.c145a020ecf5"));
       }
       if (!current()) return;
-      state.textContent = '';
+      jvNotify(state);
       frame.src = terminalAppearanceURL();
       frame.hidden = false;
     } catch (error) {
-      if (current()) { clearFrame(); state.textContent = error.message; retry.hidden = false; }
+      if (current()) { clearFrame(); jvNotify(state, "error", error.message); retry.hidden = false; }
     }
   };
   retry.addEventListener('click', () => void show(true));
@@ -4910,7 +4940,7 @@ function createTerminalWorkspace(dialog, csrf) {
       clearFrame();
       if (touched) {
         touched = false;
-        void mutate('stop').catch(() => { state.textContent = jvT("ui.72318018d103"); });
+        void mutate('stop').catch(() => { jvNotify(state, "error", jvT("ui.72318018d103")); });
       }
     },
   };
@@ -5103,7 +5133,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       return null;
     }
     if (!response.ok) {
-      throw new Error(payload.error || jvT("ui.74d3afec7da4"));
+      throw new Error(jvResetDiagnostic(payload.error || jvT("ui.74d3afec7da4")));
     }
     return payload;
   };
@@ -5235,7 +5265,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
               });
               if (result) await renderHistory(++loadSequence, result.message || jvT("ui.4f376daea4c4"));
             } catch (error) {
-              if (state) state.textContent = error?.message || jvT("ui.a63ba84b3034");
+              if (state) jvNotify(state, "error", error?.message || jvT("ui.a63ba84b3034"));
               button.disabled = false;
             }
           });
@@ -5592,7 +5622,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         const result = await systemPostForm("/api/system/workspace/users/create", data);
         if (result) await renderUsers(++loadSequence, result.message || jvT("ui.8b71b6651c39"));
       } catch (error) {
-        if (state) state.textContent = error?.message || jvT("ui.969cadf867fb");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.969cadf867fb"));
         if (submit) submit.disabled = false;
       }
     });
@@ -5839,7 +5869,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       dialog.remove();
       trigger.focus();
       if (changed) Promise.resolve().then(refresh).catch((error) => {
-        if (state && currentTab === "users") state.textContent = error?.message || jvT("two_factor.unavailable");
+        if (state && currentTab === "users") jvNotify(state, "error", error?.message || jvT("two_factor.unavailable"));
       });
     }, { once: true });
     dialog.addEventListener("cancel", (event) => { if (cancel.disabled) event.preventDefault(); });
@@ -6286,6 +6316,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   const renderResetOperation = (operation) => {
     clearResetPoll();
     if (!content || !operation) return;
+    jvNotify(state);
     window.JustVoxelLiveConsole.updateState(operation.operation_id, operation.state, operation.stage);
     if (operation.operation_type === "factory_reset" && operation.state === "succeeded") {
       showFactoryResetComplete();
@@ -6339,7 +6370,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     const status = document.createElement("p");
     status.className = "system-reset-progress-status";
     const routerRevocationFailed = operation.operation_type === "factory_reset" && operation.stage === "routeros_revocation_failed";
-    const statusMessage = routerRevocationFailed ? jvT("network.router.factory_reset_failed") : operation.status;
+    const statusMessage = routerRevocationFailed ? jvT("network.router.factory_reset_failed") : jvResetDiagnostic(operation.status || "");
     status.textContent = statusMessage || jvT("ui.7cd4cd6b5a1f");
     const stage = document.createElement("p");
     stage.className = "muted compact";
@@ -6383,7 +6414,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
           if (!window.confirm(jvT("ui.6d795dedffb9"))) return;
           keep.disabled = true;
           retry.disabled = true;
-          if (state) state.textContent = jvT("ui.71be1fccb60a");
+          if (state) jvNotify(state, "busy", jvT("ui.71be1fccb60a"));
           try {
             const result = await systemPostForm("/api/system/workspace/reset/factory/resolve", {
               operation_id: operation.operation_id,
@@ -6392,7 +6423,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
             if (result?.operation) renderResetOperation(result.operation);
             else await renderReset(++loadSequence);
           } catch (error) {
-            if (state) state.textContent = error?.message || jvT("ui.7cfc47e3f260");
+            if (state) jvNotify(state, "error", error?.message || jvT("ui.7cfc47e3f260"));
             keep.disabled = false;
             retry.disabled = false;
           }
@@ -6428,11 +6459,11 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     root.appendChild(built.panel);
     content.replaceChildren(root);
 
+    const failed = ["needs_attention", "failed"].includes(operation.state);
     const terminal = ["succeeded", "needs_attention", "resolved", "rolled_back"].includes(operation.state);
-    if (terminal) {
-      if (state) state.textContent = statusMessage || systemResetOperationLabel(operation);
-      return;
-    }
+    if (failed) jvNotify(state, "error", statusMessage || systemResetOperationLabel(operation));
+    if (terminal) return;
+    if (!failed) jvNotify(state, "busy", jvT("ui.0dbd144fff0f"));
 
     resetPollTimer = window.setTimeout(async () => {
       if (currentTab !== "reset" || !content?.isConnected) return;
@@ -6442,7 +6473,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
           operation.operation_type === "factory_reset" ? operation.operation_id : "");
         if (payload?.operation) renderResetOperation(payload.operation);
       } catch (error) {
-        if (state) state.textContent = error?.message || jvT("ui.1823a62fdb5c");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.1823a62fdb5c"));
         resetPollTimer = window.setTimeout(() => renderReset(++loadSequence), 2500);
       }
     }, 1800);
@@ -6643,7 +6674,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       finalConfirm.disabled = true;
       if (playersConfirm) playersConfirm.disabled = true;
       if (password) password.disabled = true;
-      if (state) state.textContent = jvT("ui.0dbd144fff0f");
+      if (state) jvNotify(state, "busy", jvT("ui.0dbd144fff0f"));
       try {
         const fields = {
           plan_fingerprint: plan.plan_fingerprint,
@@ -6659,7 +6690,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         renderResetOperation(result.operation);
       } catch (error) {
         if (password) password.value = "";
-        if (state) state.textContent = error?.message || jvT("ui.31c5cbfa01f2");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.31c5cbfa01f2"));
         cancel.disabled = false;
         slider.disabled = false;
         if (playersConfirm) playersConfirm.disabled = false;
@@ -6674,7 +6705,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   };
 
   const planReset = async (mode, retry = false) => {
-    if (state) state.textContent = jvT("ui.80c65200649f");
+    if (state) jvNotify(state, "busy", jvT("ui.80c65200649f"));
     try {
       if (mode === "minecraft" && !retry) {
         const current = await systemFetchJSON("/api/system/workspace/reset/minecraft/current");
@@ -6696,9 +6727,9 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         requireCurrentPassword = security.mode === "separate";
       }
       renderResetPlan(mode, plan, requireCurrentPassword);
-      if (state) state.textContent = "";
+      if (state) jvNotify(state);
     } catch (error) {
-      if (state) state.textContent = error?.message || jvT("ui.fc7fc36b9b26");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.fc7fc36b9b26"));
     }
   };
 
@@ -6754,6 +6785,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       return;
     }
     renderResetChoices();
+    jvNotify(state);
   };
 
   const renderAbout = async (sequence) => {
@@ -7027,7 +7059,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         upsAvailable = Boolean(result.available);
         if (upsTabButton) upsTabButton.hidden = !showUPSTab();
         renderUPSMarkup(result, await loadIdentity());
-        if (state) state.textContent = "";
+        if (state) jvNotify(state);
       } catch (failure) {
         error.textContent = failure?.message || fallback;
         error.hidden = false;
@@ -7069,7 +7101,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         upsAvailable = Boolean(result.available);
         if (upsTabButton) upsTabButton.hidden = !showUPSTab();
         renderUPSMarkup(result, await loadIdentity());
-        if (state) state.textContent = "";
+        if (state) jvNotify(state);
       } catch (failure) {
         error.textContent = failure?.message || jvT("ui.58c4983a2560");
         error.hidden = false;
@@ -7303,7 +7335,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     new FormData(form).forEach((value, key) => body.append(key, String(value)));
     const submitter = form.querySelector('button[type="submit"]');
     if (submitter) submitter.disabled = true;
-    if (state) state.textContent = jvT("ui.6c5d7ea5a0a6");
+    if (state) jvNotify(state, "busy", jvT("ui.6c5d7ea5a0a6"));
     try {
       const response = await systemFetchPage("/api/ups/source", {
         method: "POST",
@@ -7319,9 +7351,9 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       upsAvailable = Boolean(result.available);
       if (upsTabButton) upsTabButton.hidden = !showUPSTab();
       renderUPSMarkup(result, await loadIdentity());
-      if (state) state.textContent = "";
+      if (state) jvNotify(state);
     } catch (error) {
-      if (state) state.textContent = error?.message || jvT("ui.8d6f6ead6906");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.8d6f6ead6906"));
     } finally {
       if (submitter && submitter.isConnected) submitter.disabled = false;
     }
@@ -7341,7 +7373,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     window.JustVoxelWallpaper?.leave();
     parkSettingsPanels();
     const sequence = ++loadSequence;
-    if (state) state.textContent = jvT("ui.ba3bbbe10d8b");
+    if (state) jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
     if (refreshButton) refreshButton.disabled = true;
     if (content) content.replaceChildren();
 
@@ -7371,11 +7403,11 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       else if (currentTab === "reset") await renderReset(sequence);
       else if (currentTab === "ups") await loadUPS(sequence);
       else await renderAbout(sequence);
-      if (sequence === loadSequence && state) state.textContent = "";
+      if (sequence === loadSequence && currentTab !== "reset") jvNotify(state);
     } catch (error) {
       if (sequence !== loadSequence) return;
       if (content) content.replaceChildren();
-      if (state) state.textContent = error?.message || jvT("ui.6b27df281793");
+      if (state) jvNotify(state, "error", error?.message || jvT("ui.6b27df281793"));
     } finally {
       if (sequence === loadSequence && refreshButton) refreshButton.disabled = false;
     }
@@ -7383,10 +7415,20 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
 
   const selectSystemTab = async (tab) => {
     if (window.JustVoxelWallpaper?.canLeave() === false) return;
-    const user = await loadIdentity();
+    jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
+    const user = await loadIdentity().catch(error => {
+      jvNotify(state, "error", error.message);
+      return null;
+    });
     if (!user) return;
-    if (administratorTabs.has(tab) && !isAdministratorLevel(user.role)) return;
-    if (tab === "ups" && !showUPSTab()) return;
+    if (administratorTabs.has(tab) && !isAdministratorLevel(user.role)) {
+      jvNotify(state, "error", jvT("ui.74bccc44f472"));
+      return;
+    }
+    if (tab === "ups" && !showUPSTab()) {
+      jvNotify(state, "error", jvT("ui.8d6f6ead6906"));
+      return;
+    }
     if (currentTab === "reset" && tab !== "reset") clearResetPoll();
     failedUnitsSelected = false;
     currentTab = tab;
@@ -7406,6 +7448,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   const workspaceWindow = setupWorkspaceWindow(systemWorkspaceDialog, {
     onClose: () => { ++loadSequence; failedUnitsSelected = false; window.JustVoxelWallpaper?.leave(); clearResetPoll(); },
     onOpen: async () => {
+      jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
       try {
         const user = await loadIdentity();
         if (!user) return;
@@ -7421,7 +7464,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         }
         loadCurrentSystemTab();
       } catch (error) {
-        if (state) state.textContent = error?.message || jvT("ui.6b27df281793");
+        if (state) jvNotify(state, "error", error?.message || jvT("ui.6b27df281793"));
       }
     },
   });
@@ -7474,7 +7517,7 @@ if (pluginsDialog && pluginsOpen) {
   const form = pluginsDialog.querySelector("[data-plugins-search]");
   const results = pluginsDialog.querySelector("[data-plugins-results]");
   const state = pluginsDialog.querySelector("[data-plugins-state]");
-  globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]")).catch(error => { if (state) state.textContent = error.message; });
+  globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]")).catch(error => { if (state) jvNotify(state, "error", error.message); });
   const pagination = pluginsDialog.querySelector("[data-plugins-pagination]");
   const previous = pluginsDialog.querySelector("[data-plugins-previous]");
   const next = pluginsDialog.querySelector("[data-plugins-next]");
@@ -7695,7 +7738,11 @@ if (pluginsDialog && pluginsOpen) {
       reviewRejection = reason;
       showPanel(project.title, true);
       renderInfo();
-      if (reason) overlaySection(jvT("ui.c3fc54aa5390")).append(text("p", reason));
+      if (reason) {
+        const refusal = text("p", "");
+        jvNotify(refusal, "error", reason);
+        overlaySection(jvT("ui.c3fc54aa5390")).append(refusal);
+      }
       overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), closePanel));
     };
     if (installable) {
@@ -7874,6 +7921,8 @@ if (pluginsDialog && pluginsOpen) {
   };
   const refreshCurseForgeStatus = async () => {
     const revision = ++curseForgeRevision;
+    const visible = tab === "curseforge-api";
+    if (visible) jvNotify(curseForgeFeedback, "busy", jvT("ui.ec963ffc911b"));
     curseForgeSwitch.disabled = true;
     pluginsDialog.querySelector("[data-curseforge-mask]").hidden = true;
     curseForgeRemove.hidden = true;
@@ -7881,13 +7930,17 @@ if (pluginsDialog && pluginsOpen) {
     pluginsDialog.querySelector("[data-curseforge-status]").textContent = jvT("ui.2b0ed71bd135");
     try {
       const status = await curseForgeRequest();
-      if (revision === curseForgeRevision) applyCurseForgeStatus(status);
+      if (revision === curseForgeRevision) {
+        applyCurseForgeStatus(status);
+        if (visible && tab === "curseforge-api") jvNotify(curseForgeFeedback);
+      }
     } catch {
       if (revision !== curseForgeRevision) return;
       curseForgeConfigured = false;
       curseForgeSwitch.checked = false;
       syncCurseForgeInfo();
       pluginsDialog.querySelector("[data-curseforge-status]").textContent = jvT("ui.0f2a38aac6eb");
+      if (visible && tab === "curseforge-api") jvNotify(curseForgeFeedback, "error", jvT("ui.0f2a38aac6eb"));
     }
   };
   curseForgeSwitch.addEventListener("change", () => {
@@ -7914,18 +7967,19 @@ if (pluginsDialog && pluginsOpen) {
     event.preventDefault();
     if (curseForgeSave.disabled) return;
     if (!curseForgeKey.value.trim() || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(curseForgeKey.value)) {
-      curseForgeFeedback.textContent = jvT("ui.f4a7b374e3e2");
+      jvNotify(curseForgeFeedback, "error", jvT("ui.f4a7b374e3e2"));
       return;
     }
     const request = curseForgeRequest("PUT", curseForgeKey.value);
     curseForgeKey.value = "";
     curseForgeSave.disabled = true;
     ++curseForgeRevision;
+    jvNotify(curseForgeFeedback, "busy", jvT("ui.23e39291d613"));
     try {
       applyCurseForgeStatus(await request);
-      curseForgeFeedback.textContent = "";
+      jvNotify(curseForgeFeedback);
     } catch {
-      curseForgeFeedback.textContent = jvT("ui.bca0219e87f0");
+      jvNotify(curseForgeFeedback, "error", jvT("ui.bca0219e87f0"));
     } finally { curseForgeSave.disabled = false; }
   });
   pluginsDialog.querySelector("[data-curseforge-notice-configure]").addEventListener("click", () => {
@@ -7942,12 +7996,13 @@ if (pluginsDialog && pluginsOpen) {
     const remove = panelAction(jvT("ui.ccec3fcd8c6d"), async () => {
       remove.disabled = true; cancel.disabled = true; panel.dataset.curseforgeBusy = "true";
       ++curseForgeRevision;
+      jvNotify(error, "busy", jvT("ui.3329a9bb48b9"));
       try {
         applyCurseForgeStatus(await curseForgeRequest("DELETE"));
         curseForgeKey.value = "";
-        curseForgeFeedback.textContent = "";
+        jvNotify(curseForgeFeedback);
         dismissCurseForgeNotice(); delete panel.dataset.curseforgeBusy; closePanel();
-      } catch { error.textContent = jvT("ui.df4e22b98312"); }
+      } catch { jvNotify(error, "error", jvT("ui.df4e22b98312")); }
       finally { delete panel.dataset.curseforgeBusy; remove.disabled = false; cancel.disabled = false; }
     });
     overlayActions(cancel, remove);
@@ -7962,7 +8017,9 @@ if (pluginsDialog && pluginsOpen) {
     const current = installGeneration;
     installController = new AbortController();
     showPanel(jvT("ui.620e222fa349"), true);
-    panelBody.append(text("p", jvT("ui.a0bef54806de")));
+    const loading = text("p", "");
+    jvNotify(loading, "busy", jvT("ui.a0bef54806de"));
+    panelBody.append(loading);
     try {
       if (await blockPluginInstall(current)) return;
       const plan = await pluginRequest("manage/plan", { source: plugin.source || "Modrinth", action, project_id: plugin.project_id }, installController.signal);
@@ -8073,23 +8130,29 @@ if (pluginsDialog && pluginsOpen) {
   const panelError = (error, identity = null) => {
     showPanel();
     if (identity) overlayHeader(identity.name, "", [[identity.version, "plugins-badge-version"]], identity.project_id || identity.icon_project_id, null, identity.icon_url, identity.source);
-    panelBody.append(text("p", jvT("ui.95e14e786910")), text("p", error.message || jvT("ui.e062b46f3b50")));
+    const failure = text("p", "");
+    jvNotify(failure, "error", error.message || jvT("ui.e062b46f3b50"));
+    panelBody.append(text("p", jvT("ui.95e14e786910")), failure);
     pluginDiagnosticLink(error.diagnosticID);
     overlayActions(panelAction(jvT("ui.11a6767d5674"), closePanel, true));
   };
   const showAddonOperation = (operation) => {
     const terminal = ["succeeded", "rolled_back", "needs_attention", "resolved"].includes(operation.state);
     showPanel(jvT("ui.a5184d8cab4c"), false);
-    panelBody.append(text("h3", jvT("ui.a5184d8cab4c")), text("p", operation.status, "plugins-operation-status"));
+    const status = text("p", "", "plugins-operation-status");
+    const failure = ["needs_attention", "failed"].includes(operation.state);
+    jvNotify(status, failure ? "error" : terminal ? "" : "busy", operation.status);
+    panelBody.append(text("h3", jvT("ui.a5184d8cab4c")), status);
     if (operation.state === "needs_attention") {
       const feedback = text("p", jvT("ui.6a47d4640c27"));
       const retry = panelAction(jvT("ui.f37b055f32a8"), async () => {
         retry.disabled = true;
+        jvNotify(feedback, "busy", jvT("ui.76811ca2ebdb"));
         try {
           const payload = await pluginRequest("addons/recover", { operation_id: operation.operation_id }, installController?.signal);
           showAddonOperation(payload.operation);
           load();
-        } catch (error) { if (error.staleSelection) return; feedback.textContent = error.message; retry.disabled = false; }
+        } catch (error) { if (error.staleSelection) return; jvNotify(feedback, "error", error.message); retry.disabled = false; }
       });
       panelBody.append(feedback);
       overlayActions(retry, panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true));
@@ -8125,7 +8188,8 @@ if (pluginsDialog && pluginsOpen) {
       panelBody.append(sequence);
     }
     // The persisted status is the single source of result and final service state.
-    const status = text("p", operation.status, "plugins-operation-status");
+    const status = text("p", "", "plugins-operation-status");
+    jvNotify(status, attention || operation.state === "failed" ? "error" : terminal ? "" : "busy", operation.status);
     status.setAttribute("role", "status");
     panelBody.append(status);
     if (attention || operation.state === "rolled_back" || operation.state === "failed") {
@@ -8159,7 +8223,7 @@ if (pluginsDialog && pluginsOpen) {
         const repair = panelAction(label, async () => {
           if (repair.disabled) return;
           repair.disabled = true;
-          feedback.textContent = jvT("ui.76811ca2ebdb");
+          jvNotify(feedback, "busy", jvT("ui.76811ca2ebdb"));
           const current = installGeneration;
           try {
             const body = {operation_id: operation.operation_id, restore_runtime: "true"};
@@ -8170,7 +8234,7 @@ if (pluginsDialog && pluginsOpen) {
             else finishRecovery(payload);
           } catch (error) {
             if (current !== installGeneration || error.staleSelection || error.name === "AbortError") return;
-            feedback.textContent = error.message || jvT("ui.ead88024e125");
+            jvNotify(feedback, "error", error.message || jvT("ui.ead88024e125"));
             repair.disabled = false;
           }
         });
@@ -8180,7 +8244,7 @@ if (pluginsDialog && pluginsOpen) {
       const recheck = panelAction(jvT("ui.137a11a338a1"), async () => {
         if (recheck.disabled) return;
         recheck.disabled = true;
-        feedback.textContent = jvT("ui.76811ca2ebdb");
+        jvNotify(feedback, "busy", jvT("ui.76811ca2ebdb"));
         const current = installGeneration;
         try {
           const payload = await pluginRequest(lifecycle ? "manage/acknowledge" : "install/acknowledge", { operation_id: operation.operation_id }, installController?.signal);
@@ -8189,7 +8253,7 @@ if (pluginsDialog && pluginsOpen) {
           else finishRecovery(payload);
         } catch (error) { if (error.staleSelection) return;
           if (current === installGeneration && error.name !== "AbortError") {
-            feedback.textContent = error.message || jvT("ui.ead88024e125");
+            jvNotify(feedback, "error", error.message || jvT("ui.ead88024e125"));
             recheck.disabled = false;
           }
         }
@@ -8242,7 +8306,9 @@ if (pluginsDialog && pluginsOpen) {
     installController = new AbortController();
     showPanel();
     overlayHeader(identity.name, "", [[identity.version, "plugins-badge-version"]], identity.project_id || identity.icon_project_id, null, identity.icon_url, identity.source);
-    panelBody.append(text("h3", jvT("ui.6acfdc74eadf")));
+    const loading = text("h3", "");
+    jvNotify(loading, "busy", jvT("ui.6acfdc74eadf"));
+    panelBody.append(loading);
     try {
       if (await blockPluginInstall(current)) return;
       const payload = await pluginRequest("install", body, installController.signal);
@@ -8265,7 +8331,9 @@ if (pluginsDialog && pluginsOpen) {
     const current = installGeneration;
     installController = new AbortController();
     showPanel(`${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`, true);
-    panelBody.append(text("h3", jvT("ui.c6724b687a62")));
+    const loading = text("h3", "");
+    jvNotify(loading, "busy", jvT("ui.c6724b687a62"));
+    panelBody.append(loading);
     overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true));
     try {
       if (await blockPluginInstall(current)) return;
@@ -8365,7 +8433,7 @@ if (pluginsDialog && pluginsOpen) {
       installController = new AbortController();
       const current = installGeneration;
       if (!showOperation(payload.operation)) pollTimer = setTimeout(() => pollOperation(payload.operation.operation_id, current), 1000);
-    } catch (error) { if (error.staleSelection) return; state.textContent = error.message || jvT("ui.729215ea003e"); }
+    } catch (error) { if (error.staleSelection) return; jvNotify(state, "error", error.message || jvT("ui.729215ea003e")); }
   };
   panel.addEventListener("click", (event) => {
     if (event.target === panel && overlayDismissible) closePanel();
@@ -8390,7 +8458,7 @@ if (pluginsDialog && pluginsOpen) {
       if (pluginInventorySafe(payload.operation)) { load(); return; }
     } catch (error) { if (error.staleSelection) return;
       if (current !== generation || error.name === "AbortError") return;
-      state.textContent = error.message || jvT("ui.729215ea003e");
+      jvNotify(state, "error", error.message || jvT("ui.729215ea003e"));
     }
     inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
   };
@@ -8445,7 +8513,9 @@ if (pluginsDialog && pluginsOpen) {
     const current = installGeneration;
     installController = new AbortController();
     showPanel(jvT("ui.c6cb217ab502"), true);
-    panelBody.append(text("p", jvT("ui.0b8d6f6cbd46")));
+    const loading = text("p", "");
+    jvNotify(loading, "busy", jvT("ui.0b8d6f6cbd46"));
+    panelBody.append(loading);
     try {
       if (await blockPluginInstall(current)) return;
       const plan = await addonRequest("plan", section.kind, file);
@@ -8519,7 +8589,7 @@ if (pluginsDialog && pluginsOpen) {
     syncCurseForgeInfo();
     if (tab === "curseforge-api") {
       clearInventoryTimer(); ++generation; controller?.abort();
-      state.textContent = ""; form.hidden = true; pagination.hidden = true;
+      jvNotify(state); form.hidden = true; pagination.hidden = true;
       return;
     }
     if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
@@ -8529,7 +8599,7 @@ if (pluginsDialog && pluginsOpen) {
     const current = ++generation;
     controller?.abort();
     controller = new AbortController();
-    state.textContent = jvT("ui.e1d147ffcc21", {v0: (contentPlural())});
+    jvNotify(state, "busy", jvT("ui.e1d147ffcc21", {v0: (contentPlural())}));
     results.replaceChildren();
     results.classList.toggle("plugins-addon-results", tab === "addons");
     pagination.hidden = tab !== "discover";
@@ -8543,7 +8613,7 @@ if (pluginsDialog && pluginsOpen) {
         if (current !== generation) return;
         if (!pluginInventorySafe(installation.operation)) {
           resumeActiveOperation(installation.operation, installGeneration);
-          state.textContent = jvT("ui.59c503a7dc50");
+          jvNotify(state, "", jvT("ui.59c503a7dc50"));
           inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
           return;
         }
@@ -8557,18 +8627,18 @@ if (pluginsDialog && pluginsOpen) {
       const server = payload.server;
       const contextReady = acceptDiscoverContext(server);
       form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
-      if (!server.supported) { state.textContent = server.message; return; }
+      if (!server.supported) { jvNotify(state, "", server.message); return; }
       acceptDiscoverContext(server);
       if (tab === "discover" && !contextReady) { load(); return; }
       if (tab === "addons") {
-        if (server.content_kind !== "plugins") { state.textContent = jvT("ui.75db37c5b1a1"); return true; }
+        if (server.content_kind !== "plugins") { jvNotify(state, "", jvT("ui.75db37c5b1a1")); return true; }
         payload.sections.forEach((section) => results.append(renderAddonSection(section)));
-        state.textContent = jvT("ui.5c6bda48718f");
+        jvNotify(state, "", jvT("ui.5c6bda48718f"));
         return true;
       }
       const items = tab === "discover" ? payload.projects : payload.plugins;
       items.forEach((item) => results.append(tab === "discover" ? renderProject(item, server) : renderInstalled(item)));
-      state.textContent = tab === "discover" && !payload.modrinth && !payload.hangar && !payload.curseforge ? jvT("ui.8298decb59a3", {v0: (contentPlural())}) : server.message || (items.length ? "" : tab === "discover" ? jvT("ui.6f1468c7d9be", {v0: (contentPlural())}) : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())}));
+      jvNotify(state, "", tab === "discover" && !payload.modrinth && !payload.hangar && !payload.curseforge ? jvT("ui.8298decb59a3", {v0: (contentPlural())}) : server.message || (items.length ? "" : tab === "discover" ? jvT("ui.6f1468c7d9be", {v0: (contentPlural())}) : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
       if (tab === "discover") {
         cursor = payload.cursor;
         nextCursor = payload.next_cursor;
@@ -8584,7 +8654,7 @@ if (pluginsDialog && pluginsOpen) {
       }
       return true;
     } catch (error) { if (error.staleSelection) return;
-      if (current === generation && error.name !== "AbortError") state.textContent = error.message || jvT("ui.3e588ca3f342");
+      if (current === generation && error.name !== "AbortError") jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));
     } finally {
       if (current === generation) {
         if (tab === "discover") {
@@ -8636,8 +8706,11 @@ if (pluginsDialog && pluginsOpen) {
     results.replaceChildren();
     if (pluginsDialog.open) { load(); resumePluginInstall(); }
   });
-  const refreshWorkspace = () => globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
-    .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) state.textContent = error.message; });
+  const refreshWorkspace = () => {
+    jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
+    return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
+      .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });
+  };
   const workspaceWindow = setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }, onClose: () => { providerServerKey = null; acceptedServer = null; curseForgeKey.value = ""; dismissCurseForgeNotice(); curseForgeSwitch.checked = false; syncCurseForgeInfo(); clearTimeout(capacityTimer); clearTimeout(searchTimer); clearInventoryTimer(); ++generation; controller?.abort(); resetCursors(); closePanel(); } });
   pluginsOpen.addEventListener("click", () => {
     if (!document.body.classList.contains("role-administrator")) return;
@@ -8701,7 +8774,7 @@ if (minecraftServersDialog && minecraftServersOpen) {
     const destination = new URLSearchParams(window.location.search);
     for (const key of ["created", "deleted"]) if (destination.get(key) === "yes") query.set(key, "yes");
     actionsSlot.replaceChildren();
-    state.textContent = jvT("ui.70cede2476a8");
+    jvNotify(state, "busy", jvT("ui.70cede2476a8"));
     try {
       const response = await fetch("/workspace/minecraft-servers?" + query, {credentials:"same-origin", cache:"no-store"});
       if (!response.ok || response.redirected) throw new Error(jvT("ui.c3ba26d72a06"));
@@ -8715,11 +8788,11 @@ if (minecraftServersDialog && minecraftServersOpen) {
       globalThis.justVoxelMinecraftServers(content);
       const actions = content.querySelector(".minecraft-server-arrange-toolbar");
       if (actions) actionsSlot.replaceChildren(actions);
-      state.textContent = "";
+      jvNotify(state);
     } catch (error) {
       if (current !== sequence) return;
       content.replaceChildren();
-      state.textContent = error.message;
+      jvNotify(state, "error", error.message);
     }
   };
   const workspaceWindow = setupWorkspaceWindow(minecraftServersDialog, {onOpen: load});
@@ -8872,10 +8945,8 @@ if (minecraftNetworkDialog) {
     const current = ++sequence;
     saving = body !== null;
     content.inert = saving;
-    state.classList.toggle("notice", saving);
-    state.classList.toggle("warning", saving);
     if (saving) content.querySelectorAll(".notice.success").forEach(notice => notice.remove());
-    state.textContent = saving ? jvT("ui.b702684f4c43") : jvT("ui.2e3ea2889ba4");
+    jvNotify(state, "busy", saving ? jvT("ui.b702684f4c43") : jvT("ui.2e3ea2889ba4"));
     try {
       // POST returns freshly read authoritative status, including recovery state.
       const response = await fetch("/workspace/minecraft-network", {
@@ -8890,16 +8961,14 @@ if (minecraftNetworkDialog) {
       range.selectNodeContents(content);
       content.replaceChildren(range.createContextualFragment(html));
       establishBaseline();
-      state.textContent = "";
-      state.classList.remove("notice", "warning");
+      jvNotify(state);
       if (body && ["configure", "recover"].includes(body.get("action")) && content.querySelector(".notice.success")) {
         const servers = document.querySelector("[data-minecraft-servers-workspace-dialog]");
         if (servers?.open) servers.querySelector("[data-minecraft-servers-refresh]")?.click();
       }
     } catch (error) {
       if (current === sequence) {
-        state.classList.remove("notice", "warning");
-        state.textContent = error.message;
+        jvNotify(state, "error", error.message);
       }
     } finally {
       if (current === sequence) {
@@ -9053,7 +9122,7 @@ if (filesDialog) {
   const displayError = message => {
     frame.hidden = true;
     frame.removeAttribute("src");
-    state.textContent = message;
+    jvNotify(state, "error", message);
     retry.hidden = false;
   };
   let retryRefresh = false;
@@ -9063,7 +9132,7 @@ if (filesDialog) {
     frame.hidden = true;
     frame.removeAttribute("src");
     retry.hidden = true;
-    state.textContent = refresh ? jvT("ui.cad62bc53b77") : jvT("ui.1fcebcdd5073");
+    jvNotify(state, "busy", refresh ? jvT("ui.cad62bc53b77") : jvT("ui.1fcebcdd5073"));
     try {
       await pending;
       if (ticket !== generation || !filesDialog.open) return;
@@ -9084,7 +9153,7 @@ if (filesDialog) {
         if (!status.ready && status.state === "failed") throw new Error(jvT("ui.6df217d4f82f"));
       }
       if (ticket !== generation || !filesDialog.open) return;
-      state.textContent = "";
+      jvNotify(state);
       frame.src = "/files/";
       frame.hidden = false;
     } catch (error) {
@@ -9100,8 +9169,8 @@ if (filesDialog) {
       // Agent rereads the authoritative mode. It stops only in on-demand mode,
       // even if another Administrator changed availability in another tab.
       void mutate("stop").catch(() => {
-        state.textContent = jvT("ui.2ba753608707");
-        settingsStatus.textContent = state.textContent;
+        jvNotify(state, "error", jvT("ui.2ba753608707"));
+        jvNotify(settingsStatus, "error", state.textContent);
       });
     },
   });
@@ -9116,36 +9185,40 @@ if (filesDialog) {
   });
   retry.addEventListener("click", () => void openFiles(retryRefresh));
   settings.querySelector("[data-files-settings-dismiss]").addEventListener("click", () => settings.close());
+  let retryAvailability = false;
   settingsToggle.addEventListener("click", async () => {
-    settingsStatus.textContent = "";
+    jvNotify(settingsStatus, "busy", jvT("ui.1fcebcdd5073"));
     modes.forEach(control => { control.disabled = true; });
     settings.showModal();
     try {
       await pending;
       selectMode((await request()).availability);
-    } catch (error) { settingsStatus.textContent = error.message; }
+      jvNotify(settingsStatus);
+    } catch (error) { jvNotify(settingsStatus, "error", error.message); }
     finally { modes.forEach(control => { control.disabled = false; }); }
   });
   modes.forEach(input => input.addEventListener("change", async () => {
     const previous = mode;
+    retryAvailability = false;
     selectMode(input.value);
     modes.forEach(control => { control.disabled = true; });
-    settingsStatus.textContent = jvT("ui.23e39291d613");
+    jvNotify(settingsStatus, "busy", jvT("ui.23e39291d613"));
     try {
       await mutate("availability", input.value);
-      settingsStatus.textContent = jvT("ui.fca046ccd586");
+      jvNotify(settingsStatus);
     } catch (error) {
       // A systemd failure may follow a durable setting save. Read it back
       // instead of inventing a second local authoritative preference.
       try { selectMode((await request()).availability); }
       catch { selectMode(previous); }
-      settingsStatus.textContent = jvT("ui.6e507aba2cd0");
+      retryAvailability = true;
+      jvNotify(settingsStatus, "error", jvT("ui.6e507aba2cd0"));
     } finally { modes.forEach(control => { control.disabled = false; }); }
   }));
   // A selected radio remains active; clicking it again safely reapplies a
   // preference after an earlier service-control failure.
   modes.forEach(input => input.addEventListener("click", () => {
-    if (input.checked && input.value === mode && settingsStatus.textContent.includes("could not be applied")) input.dispatchEvent(new Event("change"));
+    if (!input.disabled && input.checked && input.value === mode && retryAvailability) input.dispatchEvent(new Event("change"));
   }));
   const restoreFiles = () => {
     if (readWorkspaceWindowState("files").open && document.body.classList.contains("primary-administrator")) workspace.open();

@@ -295,6 +295,10 @@ availability, and final host action acceptance.
 
 Desktop workspaces can be dragged by their headers and resized from the browser’s bottom corner. Window geometry is saved separately for each signed-in user. In **System → History**, drag the divider between Open notifications and Detailed history to adjust their widths. **System → Logs** has a horizontal category selector above Files and Viewer. Its divider adjusts those two columns. Both dividers can also be focused with Tab and moved with the Left and Right arrow keys.
 
+A green row with a spinner shows workspace loading or an action in progress.
+A yellow row explains a failure or refusal. Retrying replaces the warning with
+the loading row, and a successful refresh clears it.
+
 ## Plugins & Mods lifecycle and diagnostics
 
 **Minecraft → Plugins & Mods → Installed** shows Enabled or Disabled for verified
@@ -345,15 +349,16 @@ Provider cards reflow with container width from one to two (580px), three (860px
 
 In **System -> Logs -> Support**, administrators can select **Generate support report** to create a bounded, redacted local appliance snapshot. The new report opens in the existing Viewer; **Download log** saves it locally. Reports remain in private appliance storage until normal log/state cleanup removes them. There is no external transmission or automatic upload.
 
-**System → Factory Reset → Reset Minecraft** review states that Plugins-managed
-JARs installed through JustVoxel will be removed. When Minecraft data outside
-internal storage is preserved, manual plugins and plugin configuration/data
-folders are preserved too. Managed mod JARs installed through Plugins & Mods are
-also removed from preserved data; unmanaged mods and the `mods` directory remain.
-Reset stages exact verified managed plugin and mod JARs before its
-helper and retains recovery evidence through failure/retry. Internal-data reset
-continues to delete the whole Minecraft data tree. Full Factory Reset policy is
-unchanged.
+**System → Factory Reset → Reset Minecraft** removes every registered server
+and its verified internal Minecraft data. Backups, authentication, WebUI users,
+mount configuration, and data on external and network storage are preserved.
+Full Factory Reset also clears appliance-owned local configuration and restores
+password onboarding. Both resets verify private instance metadata before
+removal. Completed transaction history remains available, and an unfinished or
+unverifiable transaction blocks removal with its verification reason and an
+instance or transaction ID when available. If Minecraft Network is enabled,
+turn it off in the Minecraft Network workspace before resetting. If the Network
+workspace requires recovery, complete its existing recovery flow first.
 
 ## Local behavior
 

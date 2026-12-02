@@ -1,6 +1,6 @@
 {{define "migration_workspace_import.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}">
 <p class="migration-workspace-helper"><strong>{{t "ui.83aa4f6fbddc"}}</strong></p>
-  {{if .Error}}<div class="notice error"><strong>{{t "ui.e25be8476521"}}</strong><br>{{ts .Error}}</div>{{end}}
+  {{if .Error}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.e25be8476521"}}</strong><br>{{ts .Error}}</div>{{end}}
 
   <form method="post" action="/workspace/migration/import/review?server={{.ServerID}}" autocomplete="off" data-server-import-form>
     <input type="hidden" name="csrf" value="{{.CSRF}}">

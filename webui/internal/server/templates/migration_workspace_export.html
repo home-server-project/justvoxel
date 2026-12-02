@@ -1,6 +1,6 @@
 {{define "migration_workspace_export.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}">
 <p class="muted migration-workspace-helper">{{t "ui.b834eeadb788"}}</p>
-  {{if .Error}}<div class="notice error"><strong>{{t "ui.b178c9a91b73"}}</strong><br>{{ts .Error}}</div>{{end}}
+  {{if .Error}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.b178c9a91b73"}}</strong><br>{{ts .Error}}</div>{{end}}
 
   <form method="post" action="/workspace/migration/export/review?server={{.ServerID}}" data-server-export-form>
     <input type="hidden" name="csrf" value="{{.CSRF}}">

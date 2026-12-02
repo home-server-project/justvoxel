@@ -1,6 +1,6 @@
 {{define "minecraft_server_overview.html"}}{{template "minecraft-servers-page-start" .}}
 <a class="button-link secondary" href="/minecraft/servers">{{t "ui.5ecbf792c488"}}</a>
-{{if .Error}}<p class="notice error" role="alert">{{ts .Error}}</p>{{end}}
+{{if .Error}}<p class="notice error workspace-notification" data-notification="error" role="alert">{{ts .Error}}</p>{{end}}
 {{with .Selected}}
 <section class="panel minecraft-selected-workspace minecraft-workspace-shell" aria-labelledby="selected-server-title">
   <header class="minecraft-workspace-header"><div><p class="eyebrow">{{t "ui.b3579956378d"}}</p><h1 id="selected-server-title">{{.Name}}</h1></div></header>

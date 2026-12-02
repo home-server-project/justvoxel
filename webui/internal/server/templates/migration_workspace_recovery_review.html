@@ -1,5 +1,5 @@
 {{define "migration_workspace_recovery_review.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}">
-{{if .Error}}<div class="notice error"><strong>{{t "ui.0d34d4f6f902"}}</strong><br>{{ts .Error}}</div>{{end}}
+{{if .Error}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.0d34d4f6f902"}}</strong><br>{{ts .Error}}</div>{{end}}
 {{if .Plan.OK}}
 <section class="panel">
   <p class="eyebrow">{{t "ui.cc1007b54500"}}</p>
@@ -39,7 +39,7 @@
   </dialog>
 </form>
 {{else}}
-<section class="panel"><div class="notice error">{{if .Plan.Error}}{{ts .Plan.Error}}{{else}}{{t "ui.97df7d85b495"}}{{end}}</div></section>
+<section class="panel"><div class="notice error workspace-notification" data-notification="error">{{if .Plan.Error}}{{ts .Plan.Error}}{{else}}{{t "ui.97df7d85b495"}}{{end}}</div></section>
 <div class="action-row"><a class="button-link secondary" href="/?workspace=migration&amp;tab=recovery&amp;server={{.ServerID}}">{{t "ui.7ad7366bf52c"}}</a></div>
 {{end}}
 </div>{{end}}

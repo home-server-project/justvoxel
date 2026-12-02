@@ -16,7 +16,23 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const source = ` + fmt.Sprintf("%q", string(script)) + `;
 class Element {
- constructor(tag="div") { this.tagName=tag; this.dataset={}; this.children=[]; this.events={}; this.disabled=false; this.hidden=false; this.checked=false; this.isConnected=true; this.attributes={}; this.ownText=""; this.classes=new Set(); this.classList={toggle:(key,value)=>value?this.classes.add(key):this.classes.delete(key)}; }
+ constructor(tag="div") {
+  this.tagName=tag; this.dataset={}; this.children=[]; this.events={}; this.disabled=false; this.hidden=false; this.checked=false; this.isConnected=true; this.attributes={}; this.ownText="";
+  this.classList = {
+   add: (...names) => { this.className = [...new Set([...this.classes, ...names])].join(" "); },
+   contains: name => this.classes.has(name),
+   toggle: (name, enabled = !this.classes.has(name)) => {
+    const classes = this.classes;
+    if (Boolean(enabled) !== classes.has(name)) {
+     if (enabled) classes.add(name);
+     else classes.delete(name);
+     this.className = [...classes].join(" ");
+    }
+    return Boolean(enabled);
+   },
+  };
+ }
+ get classes() { return new Set(this.className?.match(/[^\t\n\f\r ]+/g)); }
  set textContent(value) {this.ownText=String(value);this.children=[];}
  get textContent() {return this.ownText+this.children.map(child=>child.textContent).join(" ");}
  append(...nodes) {this.children.push(...nodes);}

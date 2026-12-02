@@ -88,7 +88,7 @@
     if (snapshot.lid_available && lid.checked !== snapshot.lid_ignored) actions.push(lid.checked ? "lid-enable" : "lid-disable");
     busy = true;
     setInputs();
-    message.textContent = "";
+    jvNotify(message, "busy", jvT("ui.3329a9bb48b9"));
     try {
       for (const action of actions) {
         const body = new URLSearchParams();
@@ -108,8 +108,9 @@
       }
       snapshot = await get("/api/system-hardware");
       lid.checked = !!snapshot.lid_ignored;
+      jvNotify(message);
     } catch (error) {
-      message.textContent = error.message;
+      jvNotify(message, "error", error.message);
       // Reconcile owned policy after partial failure; never infer display state.
       try { snapshot = await get("/api/system-hardware"); } catch (_) { /* Keep the last authoritative response. */ }
       lid.checked = !!snapshot?.lid_ignored;
@@ -122,13 +123,13 @@
   open.addEventListener("click", async () => {
     if (opening || busy || open.hidden) return;
     opening = true;
-    message.textContent = "";
+    jvNotify(message);
     try {
       snapshot = await get("/api/system-hardware");
       if (!development && (!snapshot.hws || !snapshot.display_available)) { open.hidden = true; return; }
     } catch (error) {
       snapshot = null;
-      message.textContent = error.message;
+      jvNotify(message, "error", error.message);
     } finally {
       opening = false;
     }

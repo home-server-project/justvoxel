@@ -506,7 +506,9 @@ var startFactoryResetWorker = func(s *server, operationID, expectedFingerprint s
 func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFingerprint string) error {
 	ctx = withOperationTrace(ctx, s.operations, operationID)
 	failInstances := func(err error) error {
-		_, _ = s.operations.transition(operationID, operationNeedsAttention, "instance_cleanup_failed", "Factory Reset could not complete verified Minecraft instance cleanup. Review and retry Factory Reset.")
+		message := resetDiagnostic(err, resetRetirement)
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, "instance_cleanup_failed", message)
 		return err
 	}
 	lock, err := acquirePluginRuntimeLock()
@@ -526,7 +528,12 @@ func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFi
 
 	plan, status := s.factoryResetPlan(ctx)
 	if status != 0 || !plan.OK || plan.PlanFingerprint != expectedFingerprint {
-		_, _ = s.operations.transition(operationID, operationNeedsAttention, "plan_changed", "Full factory reset stopped because the reviewed plan changed.")
+		message := "Full factory reset stopped because the reviewed plan changed."
+		if plan.Code == "instance_scope_unavailable" {
+			message = plan.Error
+		}
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, "plan_changed", message)
 		return errors.New("factory reset plan changed before execution")
 	}
 

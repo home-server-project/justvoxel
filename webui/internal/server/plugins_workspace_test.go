@@ -1165,7 +1165,7 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
         if (current !== generation) return;
         if (!pluginInventorySafe(installation.operation)) {
           resumeActiveOperation(installation.operation, installGeneration);
-          state.textContent = "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.";
+          jvNotify(state, "", "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.");
           inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
           return;
         }
@@ -1187,8 +1187,8 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`const refreshWorkspace = () => globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
-    .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) state.textContent = error.message; });`,
+		`return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
+      .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });`,
 		`pluginsDialog.querySelector("[data-plugins-refresh]").addEventListener("click", refreshWorkspace)`,
 		`pluginsDialog.querySelectorAll("[data-plugins-tab]").forEach((button) => button.addEventListener("click"`,
 		`setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }`,
@@ -2325,7 +2325,7 @@ func TestPluginsPageCursorInvalidationEvents(t *testing.T) {
 	script := pluginWorkspaceScript(t)
 	cursors := pluginScriptSection(t, script, "  const firstCursor =", "  const text =")
 	capacity := pluginScriptSection(t, script, "  const updateCapacity =", "  const capacityObserver =")
-	workspace := pluginScriptSection(t, script, "  const refreshWorkspace = () => globalThis.justVoxelServerSelection(pluginsDialog", "  // Role discovery")
+	workspace := pluginScriptSection(t, script, "  const refreshWorkspace = () => {", "  // Role discovery")
 	program := `
 const assert=require("node:assert/strict");
 const eventNode=()=>({setAttribute(){},events:{},addEventListener(event,fn){this.events[event]=fn}});

@@ -13,7 +13,7 @@ const runtime = {justVoxelLanguage: {locale: 'en', source, messages: source}, do
 runInNewContext(browserRuntime, runtime);
 function install(context = globalThis) {
   if (!Object.hasOwn(context, 'justVoxelLanguage')) context.justVoxelLanguage = runtime.justVoxelLanguage;
-  for (const name of ['jvT', 'jvS', 'jvH', 'jvC']) {
+  for (const name of ['jvT', 'jvS', 'jvH', 'jvC', 'jvNotify', 'jvResetDiagnostic']) {
     if (!Object.hasOwn(context, name)) context[name] = runtime[name];
   }
   return context;

@@ -110,7 +110,7 @@ func TestVersionStackUIUsesSafeStackStateAndSingleReview(t *testing.T) {
 		`if (selection !== globalThis.justVoxelSelectionGeneration.version) return;`,
 		`new URLSearchParams({ id })`,
 		`progress.replaceChildren(...refreshed.children);`,
-		`if (failure.staleSelection) return;`,
+		`if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;`,
 	} {
 		if !strings.Contains(text[watchStart:watchEnd], want) {
 			t.Fatalf("selection-aware operation watcher missing %q", want)

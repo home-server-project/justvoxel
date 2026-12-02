@@ -128,7 +128,7 @@ func newResetAllFixture(t *testing.T, n int) *resetAllFixture {
 }
 func (x *resetAllFixture) review(t *testing.T) startOverPlan {
 	t.Helper()
-	p, err := x.f.x.b.planApplianceRetirement(context.Background(), "reset_all")
+	p, err := x.f.x.b.planApplianceRetirement(context.Background(), "reset_all", x.s.operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,8 +148,12 @@ func (x *resetAllFixture) execute(t *testing.T, p startOverPlan, confirm bool) (
 	return result, err
 }
 func TestResetAllTwoServersStorageAndPreservation(t *testing.T) {
-	for _, scope := range []string{"internal", "external", "network", "unknown"} {
-		t.Run(scope, func(t *testing.T) {
+	for _, storage := range []struct{ name, scope string }{
+		{"internal", "internal"}, {"external", "external"}, {"usb", "external"},
+		{"nfs", "network"}, {"smb", "network"}, {"unknown", "unknown"},
+	} {
+		t.Run(storage.name, func(t *testing.T) {
+			scope := storage.scope
 			x := newResetAllFixture(t, 2)
 			b := x.f.x.b
 			x.f.x.states[x.f.x.records[0].Runtime.ID] = "running"
@@ -262,7 +266,11 @@ func TestResetAllFactoryResetExclusionPreservesEvidence(t *testing.T) {
 			body, _ := json.Marshal(adminMinecraftResetApplyRequest{PlanFingerprint: p.PlanFingerprint, ConfirmPlayers: true})
 			rr := httptest.NewRecorder()
 			x.s.adminMinecraftResetAllApply(rr, surfaceRequest("POST", "/v1/admin/reset/minecraft/apply", string(body)))
-			if rr.Code != 409 || !strings.Contains(rr.Body.String(), "Minecraft reset recovery could not be verified") {
+			category := resetActive
+			if state == operationNeedsAttention {
+				category = resetUnfinished
+			}
+			if rr.Code != 409 || !strings.Contains(rr.Body.String(), category) || !strings.Contains(rr.Body.String(), op.OperationID) {
 				t.Fatal("competing Reset Minecraft accepted", rr.Code, rr.Body.String())
 			}
 			if current, e := x.s.operations.currentFactoryReset(); e != nil || current == nil || current.OperationID != op.OperationID || current.State != state {
@@ -671,7 +679,7 @@ func TestResetAllPlanFailureWithoutRecoveryDoesNotPromiseContinuation(t *testing
 	w := httptest.NewRecorder()
 	x.f.x.calls = nil
 	x.s.adminMinecraftResetAllPlan(w, r)
-	if w.Code != 409 || strings.Contains(w.Body.String(), "Continue removal") || !strings.Contains(w.Body.String(), "No additional removal was performed.") || len(startOverMutations(x.f.x.calls)) != 0 {
+	if w.Code != 409 || strings.Contains(w.Body.String(), "Continue removal") || !strings.Contains(w.Body.String(), resetMetadata) || len(startOverMutations(x.f.x.calls)) != 0 {
 		t.Fatal(w.Code, w.Body.String(), x.f.x.calls)
 	}
 	current, err := x.s.operations.currentMinecraftReset()

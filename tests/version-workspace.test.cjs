@@ -13,6 +13,11 @@ class Element {
     this.tagName = tag;
     this.children = [];
     this.dataset = {};
+    this.classList = {add: name => {
+      const classes = new Set((this.className || "").split(/\s+/).filter(Boolean));
+      classes.add(name);
+      this.className = [...classes].join(" ");
+    }};
     this.listeners = {};
     this.checked = false;
     this.disabled = false;
@@ -171,7 +176,7 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
   const messages = [];
   const content = new Element('div');
   const context = vm.createContext({
-    URLSearchParams, updateOperation: '', completedOperation: null, state: {}, content, operationKinds: new Map(),
+    URLSearchParams, updateOperation: '', completedOperation: null, state: {dataset: {notification: "busy"}, textContent: "Loading…"}, content, operationKinds: new Map(),
     justVoxelSelectionGeneration: { version: 0 },
     document: { createElement: tag => new Element(tag) },
     card: title => { const panel = new Element('section'); if (title) { const heading = new Element('h2'); heading.textContent = title; panel.append(heading); } return panel; },
@@ -244,7 +249,7 @@ test('render shows journal progress once inside the operation frame and preserve
   const context = operationPresentation();
   const root = new Element('div');
   root.append(context.operationFrame(operation));
-  Object.assign(context, { root, operation, content: new Element('div'), state: {}, ticket: 1, sequence: 1, initializePreview: undefined, settleSelectChange: async () => {} });
+  Object.assign(context, { root, operation, content: new Element('div'), state: new Element("p"), failed: false, ticket: 1, sequence: 1, initializePreview: undefined, settleSelectChange: async () => {} });
   const start = source.indexOf('      await settleSelectChange();\n      if (ticket !== sequence) return;\n      content.replaceChildren(root);');
   assert.ok(start >= 0);
   const finish = source.slice(start, source.indexOf('    } catch (failure)', start));
@@ -340,7 +345,7 @@ test('selection generation detaches scheduled update watching without cancelling
   let nextPoll;
   const context = vm.createContext({
     justVoxelSelectionGeneration: {version: 0}, URLSearchParams, updateOperation:'', completedOperation:null,
-    state:{}, content:{querySelector:()=>null},
+    state:new Element("p"), content:{querySelector:()=>null},
     request:async url => {
       requests.push(url);
       return {operation:{operation_id:'old-operation',state:'running'}};
@@ -378,7 +383,7 @@ function containerWorkspace({status = 'up_to_date', running = true, pending, sta
   const context = vm.createContext({
     URLSearchParams, encodeURIComponent, Number, Boolean, String,
     justVoxelSelectionGeneration: {version: 0}, currentTab: 'container', sequence: 1,
-    csrf: 'csrf', content, state: {}, operationKinds: new Map(), completedOperation: null, updateOperation: '',
+    csrf: 'csrf', content, state: new ContainerElement("p"), operationKinds: new Map(), completedOperation: null, updateOperation: '',
     statusURL: (policy='',version='',server_type='',image_tag='') => '/api/version/workspace/status?' + new URLSearchParams({policy,version,server_type,image_tag}),
     stackLabel: value => value, policyLabel: value => value,
     watchUpdate: id => {calls.push({watch:id});},

@@ -76,7 +76,7 @@
   let busy = false;
   let generation = 0;
   const primary = () => document.body.classList.contains('primary-administrator');
-  const message = text => { feedback.textContent = text; };
+  const message = (text = "", kind = "") => jvNotify(feedback, kind, text);
   const text = (tag, value) => { const element = document.createElement(tag); element.textContent = value; return element; };
   const send = async payload => {
     if (!primary()) throw new Error(jvT("ui.220fabe28e2a"));
@@ -122,7 +122,7 @@
   const load = async () => {
     if (!primary()) return;
     const ticket = ++generation;
-    message(jvT("ui.8aa3f4352701"));
+    message(jvT("ui.8aa3f4352701"), "busy");
     try {
       const next = await send();
       // Use the established inventory presentation endpoint; only immutable IDs
@@ -136,8 +136,8 @@
       const selected = snapshot.connections.find(c => c.id === selectedID);
       if (surface === 'settings' && selected) renderSettings(selected);
       else if (surface === 'settings' && selectedID) { selectedID = ''; details.replaceChildren(); showSurface('overview'); }
-      message('');
-    } catch (error) { message(error.message); }
+      message();
+    } catch (error) { if (ticket === generation) message(error.message, "error"); }
   };
   const mutate = async (payload, onFailure) => {
     if (busy) return;
@@ -145,12 +145,13 @@
     const controls = [...dialog.querySelectorAll('button, input, select')];
     const disabled = controls.map(control => control.disabled);
     controls.forEach(control => { control.disabled = true; });
+    message(jvT("ui.23e39291d613"), "busy");
     try {
       const result = await send(payload);
       if (result.connection?.id) { selectedID = result.connection.id; showSurface('settings'); }
       if (result.connection?.auth_mode !== 'oauth_local') showTokenOnce(result);
       await load();
-    } catch (error) { if (onFailure) onFailure(); message(error.message); }
+    } catch (error) { if (onFailure) onFailure(); message(error.message, "error"); }
     finally { busy = false; controls.forEach((control, index) => { control.disabled = disabled[index]; }); }
   };
   levelDialog.querySelector('form').addEventListener('submit', event => {

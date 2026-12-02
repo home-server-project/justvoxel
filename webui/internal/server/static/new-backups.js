@@ -127,15 +127,15 @@
       if (event.target === restoreDialog) closeRestoreDialog();
     });
 
-    function showError(node, message) {
+    function showNotification(node, kind, message) {
       if (!node) return;
-      node.textContent = message;
+      jvNotify(node, kind, message);
       node.hidden = false;
     }
 
     function clearError(node) {
       if (!node) return;
-      node.textContent = "";
+      jvNotify(node);
       node.hidden = true;
     }
 
@@ -217,7 +217,7 @@
       if (ids.length === 0 || !dialog) return;
       const generation = filterGeneration;
 
-      clearError(pageError);
+      showNotification(pageError, "busy", jvT("ui.fcc53388888f"));
       deleteButton.disabled = true;
       const originalLabel = deleteButton.textContent;
       deleteButton.textContent = jvT("ui.fcc53388888f");
@@ -229,8 +229,9 @@
         dialog.showModal();
         confirmationSlider?.focus();
       } catch (error) {
-        showError(pageError, error.message);
+        showNotification(pageError, "error", error.message);
       } finally {
+        if (pageError?.dataset.notification === "busy") clearError(pageError);
         deleteButton.textContent = originalLabel;
         updateSelection();
       }
@@ -257,12 +258,12 @@
       if (!reviewedPlan || reviewedIDs.length === 0) return;
       const entered = confirmation?.value || "";
       if (entered !== reviewedPlan.confirmation) {
-        showError(dialogError, jvT("ui.5b034338b8f0"));
+        showNotification(dialogError, "error", jvT("ui.5b034338b8f0"));
         confirmationSlider?.focus();
         return;
       }
 
-      clearError(dialogError);
+      showNotification(dialogError, "busy", jvT("ui.43b5894c3e4e"));
       deleteApplying = true;
       applyButton.disabled = true;
       if (closeButton) closeButton.disabled = true;
@@ -283,7 +284,7 @@
         }
       } catch (error) {
         deleteApplying = false;
-        showError(dialogError, error.message);
+        showNotification(dialogError, "error", error.message);
         if (closeButton) closeButton.disabled = false;
         if (cancelButton) cancelButton.disabled = false;
         applyButton.disabled = false;

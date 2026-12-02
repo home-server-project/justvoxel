@@ -163,7 +163,7 @@
     clearAutomaticTimer();
   };
   const showError = (failure) => {
-    error.textContent = failure.message || jvT("ui.89df4d47579a");
+    jvNotify(error, "error", failure.message || jvT("ui.89df4d47579a"));
     error.hidden = false;
   };
   const setBusy = (value) => {
@@ -292,11 +292,12 @@
   form.querySelector("[data-wallpaper-reset]").addEventListener("click", async () => {
     committing = true;
     setBusy(true);
-    error.hidden = true;
-    try { await reset(); } catch (failure) { showError(failure); }
+    error.hidden = false;
+    jvNotify(error, "busy", jvT("ui.23e39291d613"));
+    try { await reset(); jvNotify(error); } catch (failure) { showError(failure); }
     finally {
       committing = false; setBusy(false);
-      const message = error.hidden ? "" : error.textContent;
+      const message = error.dataset.notification === "error" ? error.textContent : "";
       prepare();
       if (message) showError(new Error(message));
     }
@@ -309,7 +310,8 @@
     const currentOperation = ++operation;
     let candidateObjectURL = null;
     setBusy(true);
-    error.hidden = true;
+    error.hidden = false;
+    jvNotify(error, "busy", jvT("ui.23e39291d613"));
     try {
       if (mode === "builtin") {
         const next = builtinPreference({
@@ -347,6 +349,8 @@
         candidateObjectURL = null;
       }
       // Keep the controls inside System after applying the preference.
+      jvNotify(error);
+      error.hidden = true;
     } catch (failure) {
       showError(failure);
     } finally {

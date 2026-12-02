@@ -5,12 +5,12 @@ const vm = require('node:vm');
 const source = readFileSync(`${__dirname}/../webui/internal/server/static/app.js`, 'utf8');
 const update = source.slice(source.indexOf('const initSystemUpdateWorkspace ='), source.indexOf('const workspaceWindows ='));
 class Element {
-  constructor() { this.events = {}; this.hidden = false; this.checked = false; this.disabled = false; this.value = 'csrf'; this.classList = { add() {}, remove() {}, contains() { return false; } }; }
+  constructor() { this.events = {}; this.dataset = {}; this.hidden = false; this.checked = false; this.disabled = false; this.value = 'csrf'; this.classList = { add() {}, remove() {}, contains() { return false; } }; }
   addEventListener(name, handler) { this.events[name] = handler; }
   setAttribute() {}
   removeAttribute() {}
 }
-function workspace(initial, recoveryError = false) {
+function workspace(initial, recoveryError = false, checkError = false) {
   const nodes = new Map();
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, new Element()); return nodes.get(selector); };
   const dialog = node('[data-system-update-dialog]');
@@ -28,6 +28,9 @@ function workspace(initial, recoveryError = false) {
     fetch: async (url, request = {}) => {
       requests.push({ url, request });
       if (url.endsWith('/reboot')) return { ok: true, json: async () => ({ ok: true, state: 'idle' }) };
+      if (checkError && url.endsWith('/check')) {
+        return { ok: false, json: async () => ({ error: 'Registry unavailable.' }) };
+      }
       if (url.endsWith('/force')) {
         if (recoveryError) { state = { ...state, activation_recoverable: false, recovery_status: 'unavailable' }; return { ok: false, json: async () => ({ error: 'Update recovery could not be verified. See Update logs.' }) }; }
         state = { ...state, activation_recoverable: false, recovery_status: 'finalized', recovery_message: 'Update recovery is verified. Press Reboot into update to activate it.' };
@@ -80,5 +83,17 @@ test('Force update failure refreshes backend authority, shows bounded error, and
   assert.equal(page.node('[data-system-update-force]').hidden, true);
   assert.equal(page.node('[data-system-update-quick]').checked, true);
   assert.match(page.node('[data-system-update-error]').textContent, /See Update logs/);
+  assert.equal(page.requests.filter(item => item.url.endsWith('/reboot') && item.request.method === 'POST').length, 0);
+});
+
+test('a failed update check keeps activation recovery and the explicit reboot action', async () => {
+  const page = workspace({ ...staged, activation_failed: true, activation_recoverable: true }, false, true);
+  await page.open();
+  const state = page.node('[data-system-update-state]');
+  assert.match(state.textContent, /previous reboot.*See Update logs/);
+  assert.equal(state.dataset.notification, 'error');
+  assert.match(page.node('[data-system-update-error]').textContent, /Registry unavailable/);
+  assert.equal(page.node('[data-system-update-force]').hidden, false);
+  assert.equal(page.node('[data-system-update-reboot-button]').textContent, 'Reboot into update');
   assert.equal(page.requests.filter(item => item.url.endsWith('/reboot') && item.request.method === 'POST').length, 0);
 });

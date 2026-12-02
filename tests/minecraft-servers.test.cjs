@@ -10,8 +10,15 @@ const ids = ['jv-family1', 'jv-kids001', 'jv-new0001'];
 // Small DOM fixture for the page script's native buttons, visibility and moves.
 class Element {
   constructor(selector, dataset = {}) {
-    const classes = new Set();
-    this.classList = {toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); }, contains(name) { return classes.has(name); }};
+    const classes = () => new Set((this.className || '').split(/\s+/).filter(Boolean));
+    const toggle = (name, enabled = !classes().has(name)) => {
+      const names = classes();
+      if (enabled) names.add(name);
+      else names.delete(name);
+      this.className = [...names].join(' ');
+      return enabled;
+    };
+    this.classList = {add: name => toggle(name, true), toggle, contains: name => classes().has(name)};
     this.selector = selector;
     this.dataset = dataset;
     this.children = [];
@@ -953,7 +960,8 @@ test('Network running OFF restores ON, warns in yellow and sends no Stop', async
   assert.equal(f.running.checked, true);
   assert.equal(f.calls.length, 0);
   assert.equal(f.refreshes(), 0);
-  assert.equal(f.feedback.className, 'notice warning');
+  assert.equal(f.feedback.className, 'notice warning workspace-notification');
+  assert.equal(f.feedback.dataset.notification, undefined);
   assert.equal(f.feedback.hidden, false);
   assert.equal(f.feedback.textContent, 'Managed by Minecraft Network. Remove this server from Network or disable Minecraft Network before stopping it.');
   const css = readFileSync(`${root}static/minecraft-servers.css`, 'utf8');
@@ -974,7 +982,7 @@ test('standalone Stop, stopped member Start, and member Restart retain mutations
     if (action === 'restart') assert.ok(url.includes('/restart?server=' + ids[1]));
     else assert.equal(body.get('action'), action);
     assert.equal(body.get('csrf'), 'csrf-token');
-    assert.notEqual(f.feedback.className, 'notice warning');
+    assert.equal(f.feedback.classList.contains('warning'), false);
   }
 });
 
@@ -983,10 +991,12 @@ test('Network informational warning does not change backend error treatment', as
   const f = cardHarness({member: true, runningChecked: true, responses: [{error: 'Restart could not be completed.'}]});
   f.running.checked = false;
   f.fire(f.running, 'change');
-  assert.equal(f.feedback.className, 'notice warning');
+  assert.equal(f.feedback.className, 'notice warning workspace-notification');
+  assert.equal(f.feedback.dataset.notification, undefined);
   f.fire(f.restart, 'click');
   await f.settle();
   assert.equal(f.calls.length, 1);
-  assert.equal(f.feedback.className, 'notice error');
+  assert.equal(f.feedback.className, 'notice error workspace-notification');
+  assert.equal(f.feedback.dataset.notification, 'error');
   assert.equal(f.feedback.textContent, 'Restart could not be completed.');
 });

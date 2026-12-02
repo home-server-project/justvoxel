@@ -278,9 +278,9 @@
       const confirmPlayers = !start && recovery.confirmation_required === true;
       apply.textContent = start ? jvT("plugins.recovery.start") :
         confirmPlayers ? jvT("plugins.recovery.confirm_stop") : jvT("plugins.recovery.stop");
-      status.textContent = confirmPlayers
+      jvNotify(status, confirmPlayers ? 'error' : '', confirmPlayers
         ? jvT("plugins.recovery.players", {count: (recovery.online)}) + (recovery.players?.length ? ' ' + recovery.players.join(', ') : '')
-        : '';
+        : '');
     };
     const dismissIfStale = () => {
       if (isCurrent()) return false;
@@ -291,7 +291,7 @@
     apply.addEventListener('click', async () => {
       if (!dialog.open || busy || dismissIfStale()) return;
       busy = apply.disabled = close.disabled = true;
-      status.textContent = jvT("ui.76811ca2ebdb");
+      jvNotify(status, "busy", jvT("ui.76811ca2ebdb"));
       try {
         const body = new URLSearchParams({csrf, operation_id: operationID, restore_runtime: 'true'});
         if (recovery.recovery_action === 'stop' && recovery.confirmation_required === true) body.set('confirm_players', 'true');
@@ -308,7 +308,7 @@
         await refresh();
         if (dialog.open) dialog.close();
       } catch (error) {
-        if (!dismissIfStale()) status.textContent = error.message;
+        if (!dismissIfStale()) jvNotify(status, "error", error.message);
       } finally {
         busy = apply.disabled = close.disabled = false;
       }
@@ -419,11 +419,11 @@
     const selected = path => path + (path.includes('?') ? '&' : '?') + new URLSearchParams({server: id});
     const settingsURL = selected('/?workspace=minecraft');
     const connectURL = selected('/minecraft/how-to-connect');
-    const feedback = (message, connect = false, review = false, warning = false) => {
+    const feedback = (message, connect = false, review = false, warning = false, pending = false) => {
       const node = root.querySelector('[data-server-feedback]');
       if (!node) return;
       node.className = warning ? 'notice warning' : 'notice error';
-      node.textContent = message;
+      jvNotify(node, pending ? 'busy' : warning ? '' : 'error', message);
       node.hidden = !message;
       if (connect || review) {
         const link = document.createElement('a');
@@ -450,10 +450,12 @@
       if (pending || isArranging()) return;
       pending = true;
       controls.forEach(control => { control.disabled = true; });
-      feedback('');
+      feedback(jvT("ui.3329a9bb48b9"), false, false, false, true);
       try { await action(); }
       catch (error) { feedback(error.message, connect); }
       finally {
+        const notice = root.querySelector('[data-server-feedback]');
+        if (notice?.dataset?.notification === "busy") feedback('');
         pending = false;
         controls.forEach(control => { control.disabled = originalDisabled.get(control); });
       }

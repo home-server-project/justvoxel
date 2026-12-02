@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
+require('./helpers/webui-i18n.cjs');
 
 const read = file => readFileSync(path.join(__dirname, '../webui/internal/server', file), 'utf8');
 const source = read('static/server-migration-switch.js');
@@ -30,10 +31,23 @@ class Element {
     this.style = { setProperty() {} };
     this.attributes = {};
     this.disabled = false;
-    const classes = new Set();
+    const tokens = () => new Set(this.className?.match(/[^\t\n\f\r ]+/g));
+    const write = classes => { this.className = [...classes].join(' '); };
     this.classList = {
-      contains: name => classes.has(name),
-      toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name),
+      add: (...names) => write(new Set([...tokens(), ...names])),
+      remove: (...names) => {
+        const classes = tokens();
+        names.forEach(name => classes.delete(name));
+        if (this.className !== undefined) write(classes);
+      },
+      contains: name => tokens().has(name),
+      toggle: (name, enabled = !this.classList.contains(name)) => {
+        if (Boolean(enabled) !== this.classList.contains(name)) {
+          if (enabled) this.classList.add(name);
+          else this.classList.remove(name);
+        }
+        return Boolean(enabled);
+      },
     };
   }
   append(...nodes) { this.children.push(...nodes); }
@@ -88,7 +102,6 @@ function fixture(operation, readPlan = plan, apply, recover, setupNavigation, ma
   })[selector];
   const context = {
     window: {}, URLSearchParams, justVoxelSelectionGeneration: { migration: 1 },
-    jvT: (key, values = {}) => (english[key] ?? key).replace(/\{(\w+)\}/g, (token, name) => values[name] ?? token),
     document: { createElement: tag => new Element(tag) },
     setTimeout: callback => timers.push(callback),
     fetch: async (request, options) => {
@@ -488,13 +501,15 @@ test('catalogue loading, refresh and network errors use the shared state row', a
   finish(new Error('Unavailable'));
   await flush();
   assert.equal(f.state.textContent, english['ui.f2d442c804c0']);
-  assert.equal(f.state.classList.contains('migration-switch-error'), true);
+  assert.equal(f.state.dataset.notification, 'error');
+  assert.equal(f.state.classList.contains('workspace-notification'), true);
   assert.equal(f.review.hidden, true);
 
   const failed = fixture(() => { throw new Error('Operation lookup failed'); });
   await flush();
   assert.equal(failed.state.textContent, 'Operation lookup failed');
-  assert.equal(failed.state.classList.contains('migration-switch-error'), true);
+  assert.equal(failed.state.dataset.notification, 'error');
+  assert.equal(failed.state.classList.contains('workspace-notification'), true);
 });
 
 test('successful clone shares the recovery row layout and opens or raises the native Servers workspace', async () => {
@@ -886,7 +901,6 @@ function nativeMatrixLogs(context) {
     '[data-system-workspace-dialog]': system,
   })[selector] ?? find(selector);
   Object.assign(context.document.body.classList, { remove() {}, toggle() {}, add() {} });
-  context.jvS = value => value;
   context.formatDiagnosticLogTimestamp = () => '';
   const requests = [];
   const fetch = context.fetch;

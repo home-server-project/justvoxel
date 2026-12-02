@@ -1660,6 +1660,138 @@ def check():
         validate_artifacts()
 
 
+def retire_backend_stage(instance, apply=False, resume=False):
+    """Retire only private, completed standalone preflight artifacts."""
+    if not re.fullmatch(r'jv-[a-z0-9]{6,12}',instance):
+        raise ValueError('invalid instance')
+    base = safe(INSTANCE_ROOT+'/'+instance)
+    record = private_json(base+'/config.json')
+    if (record['runtime']['id'] != instance or record.get('network_member',False)
+            or any(os.path.lexists(path) for path in (ROOT+'/pending.json',base+'/network-before',base+'/network-before.json'))):
+        raise ValueError('invalid standalone instance')
+    live, retiring = safe(base+'/network-staging'), safe(base+'/network-retiring')
+    pending = os.path.lexists(retiring)
+    if pending and (not resume or os.path.lexists(live)):
+        raise ValueError('unexpected retirement staging')
+    folder = retiring if pending else live
+    if not os.path.lexists(folder):
+        return
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode))!=(0,0,0o700):
+        raise ValueError('invalid private stage')
+    def mount_id(path):
+        fd = os.open(path,os.O_PATH|os.O_NOFOLLOW)
+        try:
+            with open('/proc/self/fdinfo/'+str(fd)) as stream:
+                return next(line.split()[1] for line in stream if line.startswith('mnt_id:'))
+        finally:
+            os.close(fd)
+    owner_mount = mount_id(INSTANCE_ROOT)
+    if mount_id(base)!=owner_mount or mount_id(folder)!=owner_mount:
+        raise ValueError('unexpected staging mount')
+    names = set(os.listdir(folder))
+    if names or not pending:
+        def unique_object(pairs):
+            obj = dict(pairs)
+            if len(obj)!=len(pairs):
+                raise ValueError('duplicate staging field')
+            return obj
+        manifest_path = safe(folder+'/manifest.json')
+        manifest_info = os.lstat(manifest_path)
+        if (not stat.S_ISREG(manifest_info.st_mode) or mount_id(manifest_path)!=owner_mount or
+                (manifest_info.st_uid,manifest_info.st_gid,manifest_info.st_nlink,stat.S_IMODE(manifest_info.st_mode))!=(0,0,1,0o600)):
+            raise ValueError('invalid staging manifest ownership')
+        manifest = json.loads(read(manifest_path),object_pairs_hook=unique_object)
+        context = manifest['context']
+        profile = backend_profile(context['software'])
+        fields = {'schema','instance','context','inventory','original_config_sha256','artifacts'}
+        common = {'profile','software','game','loader','data_path'}
+        if (type(manifest['schema']) is not int or manifest['schema']!=1 or manifest['instance']!=instance
+                or context['profile']!=profile or context['data_path']!=record['storage']['data_path']
+                or not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?',context['game'])
+                or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?',context['loader'])
+                or len(context['loader'])>64 or not isinstance(manifest['inventory'],dict)):
+            raise ValueError('invalid staging identity')
+        original = manifest['original_config_sha256']
+        if original is not None and not re.fullmatch('[a-f0-9]{64}',original):
+            raise ValueError('invalid original configuration hash')
+        artifacts = manifest['artifacts']
+        if not isinstance(artifacts,dict):
+            raise ValueError('invalid staging artifacts')
+        if profile=='fabric-family':
+            if (set(manifest)!=fields|{'fabric_loader'} or set(context)!=common|{'java'}
+                    or context['java'] not in ('21.0','25.0') or not manifest['fabric_loader']
+                    or set(artifacts) not in ({FPL_FILE},{FPL_FILE,API_FILE})):
+                raise ValueError('invalid Fabric staging')
+        elif profile=='forge-family':
+            if (set(manifest)!=fields|{'project_id'} or set(context)!=common|{'image_tag','version_policy','bedrock_enabled','storage','data_inode'}
+                    or context['image_tag'] not in ('java21','java25') or context['version_policy']!='pinned'
+                    or type(context['bedrock_enabled']) is not bool or type(context['data_inode']) is not int
+                    or context['data_inode']<=0 or context['storage']['data_path']!=context['data_path']
+                    or set(artifacts)!={PCF_FILE}):
+                raise ValueError('invalid Forge staging')
+        else:
+            raise ValueError('unrecognized staging profile')
+        expected = {'manifest.json'} | {os.path.basename(path) for path in artifacts}
+        if not names <= expected or (not pending and names!=expected):
+            raise ValueError('unexpected staging contents')
+        for path,entry in artifacts.items():
+            filename = os.path.basename(path)
+            keys = {'project_id','release_id','sha256','sha512'}
+            if not re.fullmatch('[A-Za-z0-9]{1,64}',entry['release_id']):
+                raise ValueError('invalid staged release')
+            if profile=='fabric-family':
+                if set(entry)!=keys or entry['project_id']!=(FPL_PROJECT if path==FPL_FILE else API_PROJECT):
+                    raise ValueError('invalid staged Fabric publisher')
+            elif (set(entry)!=keys|{'project_slug','destination','version'} or entry['project_slug']!=PCF_SLUG
+                    or entry['destination']!=PCF_FILE or entry['project_id']!=manifest['project_id']
+                    or not re.fullmatch('[A-Za-z0-9]{1,64}',entry['project_id'])):
+                raise ValueError('invalid staged Forge publisher')
+            if not re.fullmatch('[a-f0-9]{64}',entry['sha256']) or not re.fullmatch('[a-f0-9]{128}',entry['sha512']):
+                raise ValueError('invalid staged artifact hash')
+            if filename not in names:
+                continue
+            path_on_disk = safe(folder+'/'+filename)
+            obj = os.lstat(path_on_disk)
+            if (not stat.S_ISREG(obj.st_mode) or mount_id(path_on_disk)!=owner_mount
+                    or (obj.st_uid,obj.st_gid,obj.st_nlink,stat.S_IMODE(obj.st_mode))!=(0,0,1,0o600)):
+                raise ValueError('invalid staged artifact ownership')
+            data = read(path_on_disk,MAX_JAR)
+            if hashlib.sha256(data).hexdigest()!=entry['sha256'] or hashlib.sha512(data).hexdigest()!=entry['sha512']:
+                raise ValueError('staged artifact changed')
+            if profile=='fabric-family':
+                desc,_ = jar_descriptors(data)
+                if desc['id']!=FABRIC_ARTIFACTS[path]:
+                    raise ValueError('staged artifact identity mismatch')
+            else:
+                verify_pcf(data,context,entry['version'])
+    if not apply:
+        return
+    if not pending:
+        os.rename(live,retiring)
+        sync = os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(sync)
+        finally:
+            os.close(sync)
+    sync = os.open(retiring,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        for filename in sorted(names-{'manifest.json'}):
+            os.unlink(filename,dir_fd=sync)
+        os.fsync(sync)
+        if 'manifest.json' in names:
+            os.unlink('manifest.json',dir_fd=sync)
+            os.fsync(sync)
+    finally:
+        os.close(sync)
+    os.rmdir(retiring)
+    sync = os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(sync)
+    finally:
+        os.close(sync)
+
+
 def main():
     if os.geteuid() != 0:
         raise ValueError('root required')
@@ -1672,6 +1804,8 @@ def main():
     elif sys.argv[1:] == ['start-velocity']:
         check()
         publish(sys.argv[1].removeprefix('start-'))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'backend-retire-stage' and sys.argv[3] in ('check','resume','apply'):
+        retire_backend_stage(sys.argv[2],apply=sys.argv[3]=='apply',resume=sys.argv[3]!='check')
     elif len(sys.argv) == 3 and sys.argv[1] == 'backend-availability-key':
         print(availability_key(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == 'backend-availability':

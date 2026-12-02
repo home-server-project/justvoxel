@@ -1,6 +1,6 @@
 {{define "migration_workspace_recovery.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}" data-migration-recovery-available="true">
 <p class="muted">{{t "ui.491f6fbc1148"}}</p>
-  {{if .Error}}<div class="notice error">{{ts .Error}}</div>{{end}}
+  {{if .Error}}<div class="notice error workspace-notification" data-notification="error">{{ts .Error}}</div>{{end}}
   {{if .ImportNeedsAttention}}<div class="notice warning"><strong>{{t "ui.7623c72221c7"}}</strong><br>{{t "ui.b2d9bd5994e0"}}</div>{{end}}
   {{if .RecoveryNeedsAttention}}<div class="notice warning"><strong>{{t "ui.fce4ec5d876b"}}</strong><br>{{t "ui.a75db43bb9a5"}}</div>{{end}}
 

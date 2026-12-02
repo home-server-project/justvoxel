@@ -97,7 +97,7 @@ func TestServerImportIncompatibleWorkspaceReview(t *testing.T) {
 				for _, want := range []string{
 					"Reviewed source plan", "Reviewed destination plan", "Online identity", "Imported data", "Game settings", "Plugins",
 					"Minecraft data", "Backups", "Ports", "Memory / timezone",
-					`<section class="panel notice error">`, "Safety checks and confirmations", "This import can’t continue",
+					`<section class="panel notice error workspace-notification" data-notification="error">`, "Safety checks and confirmations", "This import can’t continue",
 					`class="button-link" href="/?workspace=version&amp;tab=software&amp;server=jv-a1b2c3">Server Version`,
 					`class="button-link secondary" href="/?workspace=migration&amp;tab=import&amp;server=jv-a1b2c3">Back to Server Import`,
 				} {

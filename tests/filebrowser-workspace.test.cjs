@@ -168,7 +168,7 @@ test('supported proxy auth disables second login and internal settings', () => {
 });
 
 class Element {
-  constructor() { this.events={}; this.hidden=false; this.checked=false; this.value=''; this.textContent=''; this.srcWrites=0; this.srcRemovals=0; this.open=false; }
+  constructor() { this.events={}; this.dataset={}; this.hidden=false; this.checked=false; this.value=''; this.textContent=''; this.srcWrites=0; this.srcRemovals=0; this.open=false; }
   set src(value) { this.frameSrc=value; this.srcWrites++; }
   get src() { return this.frameSrc; }
   showModal() { this.open=true; }
@@ -224,7 +224,8 @@ test('settings select one enum and save one authoritative value',async()=>{
   assert.ok(b.modes.every(m=>m.disabled));
   await saving;await b.flush();
   assert.deepEqual(b.modes.map(m=>m.checked),[false,true]);
-  assert.equal(b.elements['settings-status'].textContent,'Saved.');
+  assert.equal(b.elements['settings-status'].textContent,'');
+  assert.equal(b.elements['settings-status'].dataset.notification,undefined);
   assert.ok(b.modes.every(m=>!m.disabled));
   const saved=b.calls.find(c=>c.url==='/api/files/availability');
   assert.equal(saved.options.body.get('availability'),'always');
@@ -261,9 +262,12 @@ test('availability failure rereads persisted mode and the selected radio can ret
   assert.deepEqual(b.modes.map(m=>m.checked),[false,true]);
   assert.equal(b.elements['settings-status'].textContent,'Availability could not be applied. Select the mode again to retry.');
   assert.ok(b.modes.every(m=>!m.disabled));
+  assert.equal(b.elements['settings-status'].dataset.notification,'error');
+  b.elements['settings-status'].textContent = 'Translated retry guidance';
   b.setFailedAvailability(false);await b.modes[1].click();await b.flush();
   assert.equal(b.calls.filter(c=>c.url==='/api/files/availability').length,2);
-  assert.equal(b.elements['settings-status'].textContent,'Saved.');
+  assert.equal(b.elements['settings-status'].textContent,'');
+  assert.equal(b.elements['settings-status'].dataset.notification,undefined);
   assert.equal(b.elements.frame.src,'/files/');
   assert.equal(b.dialog.open,true);
 });

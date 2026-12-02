@@ -15,6 +15,7 @@ class Node {
     this.children = []; this.events = {}; this.one = {}; this.many = {}; this.attributes = {};
     this.classes = new Set();
     this.classList = {
+      add: (...names) => names.forEach(name => this.classes.add(name)),
       contains: name => this.classes.has(name),
       toggle: (name, force = !this.classes.has(name)) => {
         if (force) this.classes.add(name);

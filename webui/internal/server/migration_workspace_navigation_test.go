@@ -279,7 +279,7 @@ func TestMigrationWorkspaceExplicitURLStateContract(t *testing.T) {
 		`const destination = new URLSearchParams(window.location.search);`,
 		`const requestedMigrationOperation = migrationRequested ? destination.get("operation") : "";`,
 		`const requestedMigrationTab = migrationRequested ? destination.get("tab") : "";`,
-		`loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation))`,
+		`loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation), false, isCurrent)`,
 		`currentTab = requestedMigrationTab;`,
 		`if (!migrationRequested && !readWorkspaceWindowState("migration").open) return;`,
 		`"X-JustVoxel-Migration-Fragment": "1"`,

@@ -765,7 +765,7 @@ func TestWallpaperSettingsUX(t *testing.T) {
 		"const reset = async () => {\n    preference = defaultPreference();",
 		`savePreference(preference)`,
 		`await storedImage("delete")`,
-		`try { await reset(); }`,
+		`try { await reset(); jvNotify(error); } catch (failure) { showError(failure); }`,
 		`input.checked = input.value === preference.mode`,
 		`form.querySelector('button[type="submit"]').disabled = busy;`,
 		`hidden = mode !== "url"`,

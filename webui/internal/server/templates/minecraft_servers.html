@@ -20,7 +20,7 @@
 <main class="setup-shell">
 {{end}}
 {{define "minecraft_servers.html"}}
-  {{if .Error}}<p class="notice error" role="alert">{{ts .Error}}</p>{{end}}
+  {{if .Error}}<p class="notice error workspace-notification" data-notification="error" role="alert">{{ts .Error}}</p>{{end}}
   {{if .Message}}<p class="notice success" role="status">{{ts .Message}}</p>{{end}}
   <section class="minecraft-server-inventory" data-server-csrf="{{.CSRF}}">
   <nav class="minecraft-workspace-tabs minecraft-server-arrange-toolbar" aria-label="{{t "ui.1544743d0f68"}}">
@@ -29,7 +29,7 @@
     <button type="button" data-server-arrange hidden>{{t "ui.3ba468e5905f"}}</button>
     <button type="button" data-server-arrange-done hidden>{{t "ui.11a6767d5674"}}</button>
   </nav>
-  <p class="notice error" role="status" data-server-feedback hidden></p>
+  <p class="notice error workspace-notification" data-notification="error" role="status" data-server-feedback hidden></p>
   <div class="minecraft-server-entries">
     {{range .Servers}}
     <article class="panel minecraft-server-card minecraft-server-health-{{.CardHealth}}" data-minecraft-server-card data-network-member="{{.NetworkMember}}" data-server-id="{{.ContextID}}" data-server-name="{{.Name}}">
@@ -52,7 +52,7 @@
           </div>
         </details>
       </div>
-      {{if .ConfigurationError}}<p class="notice error">{{ts .ConfigurationError}}</p>{{end}}
+      {{if .ConfigurationError}}<p class="notice error workspace-notification" data-notification="error">{{ts .ConfigurationError}}</p>{{end}}
       <div class="minecraft-server-metrics">
         <div><span>{{if .NetworkMember}}{{t "ui.0107f8e4ef57"}}{{else}}{{t "ui.d12eefdf97ff"}}{{end}}</span><strong>{{if .ConnectionAvailable}}{{if .ConnectionJavaPort}}{{.ConnectionJavaPort}}{{else}}{{t "ui.ca1844969742"}}{{end}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
         <div><span>{{if .NetworkMember}}{{t "ui.9a017bf3c24b"}}{{else}}{{t "ui.f34bf1022246"}}{{end}}</span><strong>{{if .ConnectionAvailable}}{{if .ConnectionBedrockEnabled}}{{.ConnectionBedrockPort}}{{else}}{{t "ui.75081b593d15"}}{{end}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
@@ -79,7 +79,7 @@
 {{define "minecraft-server-summary"}}
 <p class="muted">{{.Software}} · {{.Version}}</p>
 <p class="minecraft-server-state"><strong>{{ts .State}}</strong></p>
-{{if .ConfigurationError}}<p class="notice error">{{ts .ConfigurationError}}</p>{{end}}
+{{if .ConfigurationError}}<p class="notice error workspace-notification" data-notification="error">{{ts .ConfigurationError}}</p>{{end}}
 {{if .ConfigurationAvailable}}
 <div class="minecraft-overview-grid">
   <div class="minecraft-overview-card"><span>{{t "ui.d12eefdf97ff"}}</span><strong>{{if .JavaPort}}{{.JavaPort}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>

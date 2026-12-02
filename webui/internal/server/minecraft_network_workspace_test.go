@@ -248,7 +248,8 @@ const setTimeout = (fn, delay) => {timers.set(++timerID, {fn, delay}); return ti
 const clearTimeout = id => timers.delete(id);
 const runtimeBadge = {dataset: {networkServerState: "jv-family1"}, textContent: "Stopped", className: "badge minecraft-network-state danger"};
 let runtimeState = "running";
-state.classList = {toggle(name, on) {on ? classes.add(name) : classes.delete(name);}, remove(...names) {names.forEach(name => classes.delete(name));}};
+state.dataset = {};
+state.classList = {add(...names) {names.forEach(name => classes.add(name));}, toggle(name, on) {on ? classes.add(name) : classes.delete(name);}, remove(...names) {names.forEach(name => classes.delete(name));}};
 let role = "administrator", savedOpen = false, form, success = false, failOperation = false;
 const toggle = {setAttribute(name, value) {this[name] = value;}}, badge = {}, heading = {};
 let authoritative = {enabled: false, java_port: "25565", bedrock_port: "19132", members: ["jv-family1"], welcome_message: "Welcome", whitelist_enforced: "true"};
@@ -326,7 +327,8 @@ vm.runInNewContext(source, {
     if (options.method === "POST") {
       assert.equal(success, false, "old success removed before POST");
       assert.equal(state.textContent, "Updating Minecraft Network…");
-      assert.equal(classes.has("notice") && classes.has("warning"), true);
+      assert.equal(classes.has("workspace-notification"), true);
+      assert.equal(state.dataset.notification, "busy");
       assert.equal(content.inert, true);
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.body.get("csrf"), "csrf-token");
@@ -431,7 +433,7 @@ const launch = () => {
   assert.equal(rendered.at(-1), "success");
   assert.equal(field("welcome_message").value, "Saved welcome");
   assert.equal(field("whitelist_enforced").value, "false");
-  assert.equal(classes.has("warning"), false); assert.equal(content.inert, false);
+  assert.equal(state.dataset.notification, undefined); assert.equal(content.inert, false);
   submit("configure"); await settle(); assert.equal(posts(), noPosts + 1);
   // Separate whitelist operations replace drafts with authoritative configuration.
   for (const action of ["recover", "add", "remove"]) {
