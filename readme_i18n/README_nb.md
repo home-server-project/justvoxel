@@ -54,8 +54,6 @@ Du slipper å vedlikeholde en samling skript eller installere et eget administra
 
 Har du en gammel bærbar maskin eller PC? **Med JustVoxel HWS kan du gjøre den om til en dedikert Minecraft-server og ta i bruk maskinvare som ellers ville blitt liggende i en skuff.** På bærbare maskiner som støttes, kan du hindre at maskinen går i hvilemodus når du lukker lokket, slik at serveren fortsetter å kjøre. Du kan også slå av skjermen på den lokale konsollen med en gang eller etter en kort forsinkelse.
 
-> 🚧 **Forhåndsutgave:** JustVoxel klargjøres for sin første offentlige utgivelse. Den gjeldende installasjons-ISO-en er tilgjengelig for testing og tidlig bruk mens de siste kontrollene før utgivelsen pågår.
-
 ## ✨ Enklere drift av Minecraft-servere
 
 JustVoxel samler Minecraft-administrasjon og det underliggende operativsystemet i ett produkt.

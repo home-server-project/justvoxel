@@ -133,7 +133,7 @@ func (s *server) continueSwitchMatrix(id string) error {
 	}
 	// Prime all pending runtime families once before admitting a case. The
 	// same manifest is used after same-implementation recovery.
-	if !manifest.CancelRequested && manifest.HaltReason == "" {
+	if !manifest.CancelRequested && manifest.HaltReason == "" && manifest.CatalogIssue == "" {
 		verified := map[switchRuntimeImageBinding]bool{}
 	pending:
 		for i, c := range manifest.Cases {
@@ -189,13 +189,7 @@ func (o *operationStore) persistSwitchMatrixCaseFailure(id, caseID string) func(
 					result.AutoClosureAttempts = prior.AutoClosureAttempts
 					result.Cleanup = "unresolved"
 					r.Results[i] = result
-					if switchMatrixImageFailure(result.Reason) {
-						r.HaltReason = result.Reason
-					} else if r.SmokeCase == caseID {
-						r.HaltReason = "smoke_case_failed"
-					} else if switchMatrixCommonFixtureFailure(result) {
-						r.HaltReason = "common_fixture_infrastructure_failed"
-					}
+					r.HaltReason = switchMatrixCaseHaltReason(result)
 					return nil
 				}
 			}
@@ -339,32 +333,24 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 	var order []int
 	switch {
 	case manifest.CancelRequested || haltReason != "" || manifest.State == "completed" || manifest.State == "cancelled" || manifest.State == "halted":
+	case manifest.CatalogIssue != "":
+		haltReason = manifest.CatalogIssue
 	case manifest.Targeted:
 		for i, result := range manifest.Results {
-			if result.Stage == "manifest" {
-				haltReason = "targeted_selection_unavailable"
-				order = nil
-				break
-			}
 			if result.Outcome == matrixPending {
 				order = append(order, i)
 			}
 		}
 	default:
-		// Derive the gate from the immutable manifest, even after its result
-		// is no longer pending.
+		// Select the same optional smoke case from the immutable manifest
+		// on both the initial run and a same-implementation restart.
 		admission := manifest
 		admission.Results = newSwitchMatrixResults(manifest.Cases)
-		smoke, haltReason = selectSwitchMatrixSmoke(admission)
+		smoke, _ = selectSwitchMatrixSmoke(admission)
 		if manifest.SmokeCase != "" && (smoke < 0 || manifest.Cases[smoke].ID != manifest.SmokeCase) {
 			return errInstanceRecovery
 		}
 		if smoke >= 0 {
-			if r := manifest.Results[smoke]; r.Outcome != matrixPending && (r.Outcome != matrixPassed || !r.verifiedPass(manifest.Cases[smoke])) {
-				haltReason = "smoke_case_failed"
-			}
-		}
-		if smoke >= 0 && haltReason == "" {
 			if err := o.updateSwitchMatrixRun(id, func(r *switchMatrixRun) error {
 				r.SmokeCase = r.Cases[smoke].ID
 				return nil
@@ -374,15 +360,15 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 			if manifest.Results[smoke].Outcome == matrixPending {
 				order = append(order, smoke)
 			}
-			for i, result := range manifest.Results {
-				if manifest.Cases[i].Profile != "" && result.Outcome == matrixPending {
-					order = append(order, i)
-				}
+		}
+		for i, result := range manifest.Results {
+			if manifest.Cases[i].Profile != "" && result.Outcome == matrixPending {
+				order = append(order, i)
 			}
-			for i, result := range manifest.Results {
-				if i != smoke && manifest.Cases[i].Profile == "" && result.Outcome == matrixPending {
-					order = append(order, i)
-				}
+		}
+		for i, result := range manifest.Results {
+			if i != smoke && manifest.Cases[i].Profile == "" && result.Outcome == matrixPending {
+				order = append(order, i)
 			}
 		}
 	}
@@ -419,16 +405,11 @@ func (o *operationStore) runSwitchMatrixCases(id string, execute switchMatrixCas
 				result.Stage, result.Reason = "cleanup", "fixture_closure_unverified"
 			}
 		}
-		switch {
-		case switchMatrixImageFailure(result.Reason):
-			haltReason = result.Reason
-		case i == smoke && result.Outcome != matrixPassed:
-			haltReason = "smoke_case_failed"
-		case switchMatrixCommonFixtureFailure(result):
-			haltReason = "common_fixture_infrastructure_failed"
-		}
+		haltReason = switchMatrixCaseHaltReason(result)
+		// Retry only typed closure failures. The execution stage can describe
+		// an ownership refusal even when retirement can verify ownership.
 		autoRecover := len(recoverClosure) == 1 && retryableSwitchMatrixClosure(unresolved) &&
-			result.AutoClosureAttempts == 0 && !switchMatrixCommonFixtureFailure(result)
+			result.AutoClosureAttempts == 0
 		if autoRecover {
 			result.AutoClosureAttempts++
 		}
@@ -547,27 +528,24 @@ func switchMatrixSmokeReleaseMatches(release switchMatrixRelease, version string
 	return release.Outcome == switchMatrixReleaseAvailable && release.Runtime != nil && release.Runtime.Game == version
 }
 
-func switchMatrixCommonFixtureFailure(result switchMatrixCaseResult) bool {
+// Case-local failures leave admission open once fixture closure is verified.
+func switchMatrixCaseHaltReason(result switchMatrixCaseResult) string {
 	if result.Outcome != matrixFailed {
-		return false
+		return ""
 	}
-	switch result.Stage {
-	case "ownership", "source_ownership", "target_ownership", "original_ownership",
-		"switch_ownership", "switch_fixture_binding", "switch_journal_finalization":
-		return true
+	if switchMatrixImageFailure(result.Reason) {
+		return result.Reason
 	}
-	if result.Reason == "switch_journal_persistence_failed" {
-		return true
+	switch result.Reason {
+	case "fixture_capacity_unverified", "fixture_storage_placement_unverified", "fixture_registry_unverified":
+		return "common_fixture_infrastructure_failed"
+	case "parent_reservation_unverified", "switch_journal_persistence_failed", "fixture_manifest_persistence_failed":
+		return result.Reason
 	}
-	if result.Stage == "resource_admission" && result.Reason == "fixture_capacity_unverified" {
-		return true
+	if result.Stage == "switch_journal_finalization" {
+		return "common_fixture_infrastructure_failed"
 	}
-	switch switchMatrixFixtureStage(result.Stage) {
-	case matrixFixtureConfiguration, matrixFixtureCredential, matrixFixtureStorage,
-		matrixFixtureOwnership, matrixFixturePublication, matrixFixtureBinding:
-		return true
-	}
-	return false
+	return ""
 }
 
 func (o *operationStore) holdSwitchMatrixRun(id string) {

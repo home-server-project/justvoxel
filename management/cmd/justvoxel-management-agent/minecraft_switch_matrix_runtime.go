@@ -108,7 +108,7 @@ func (s *server) prepareSwitchMatrixSource(ctx context.Context, c switchMatrixCa
 	if c.Action == "clone" {
 		required *= 2
 	}
-	stage = matrixFixtureOwnership
+	stage = matrixFixtureRegistry
 	records, err := b.records()
 	if err != nil {
 		return minecraftInstanceRuntimeConfig{}, snapshot, err
@@ -654,7 +654,7 @@ func verifySwitchMatrixMarker(ctx context.Context, rcon func(context.Context, st
 
 func switchMatrixCheckWorldBudget(ctx context.Context, path string) error {
 	if err := checkSwitchMatrixFreeSpace(path); err != nil {
-		return err
+		return wrapSwitchMatrixFixtureError(matrixFixtureStorage, err)
 	}
 	var size int64
 	return filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
@@ -831,7 +831,7 @@ func (s *server) executeSwitchMatrixCase(parent string, c switchMatrixCase, pers
 		}
 	}
 	if err = switchMatrixCheckWorldBudget(ctx, original.Storage.DataPath); err != nil {
-		fail("resource_admission", "world_budget_unverified")
+		result.Stage, result.Reason = switchMatrixWorldBudgetDiagnostic(err)
 		return
 	}
 	var originalContent string
@@ -1064,6 +1064,8 @@ func switchMatrixFixtureDiagnostic(err error) (stage, reason string) {
 			return string(failure.stage), "fixture_rcon_generation_failed"
 		case matrixFixtureStorage:
 			return string(failure.stage), "fixture_storage_placement_unverified"
+		case matrixFixtureRegistry:
+			return string(failure.stage), "fixture_registry_unverified"
 		case matrixFixtureSoftware:
 			return string(failure.stage), "fixture_software_version_unverified"
 		case matrixFixturePorts:
@@ -1098,13 +1100,21 @@ func switchMatrixStartupDiagnostic(role string, err error) (stage, reason string
 		return role + "_runtime", code
 	}
 	switch {
-	case errors.As(err, &failure) && failure.stage == "resource_admission":
-		return "resource_admission", "world_budget_unverified"
+	case errors.As(err, &failure) && (failure.stage == "resource_admission" || failure.stage == matrixFixtureStorage):
+		return switchMatrixWorldBudgetDiagnostic(err)
 	case errors.Is(err, errSwitchMatrixStartup):
 		return role + "_start", "runtime_start_unverified"
 	default:
 		return role + "_readiness", "runtime_readiness_unverified"
 	}
+}
+
+func switchMatrixWorldBudgetDiagnostic(err error) (stage, reason string) {
+	var failure *switchMatrixFixtureError
+	if errors.As(err, &failure) && failure.stage == matrixFixtureStorage {
+		return switchMatrixFixtureDiagnostic(err)
+	}
+	return "resource_admission", "world_budget_unverified"
 }
 
 func switchMatrixClosureDiagnostic(child operationJournal, err error) string {

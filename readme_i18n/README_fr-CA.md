@@ -54,8 +54,6 @@ Vous n’avez aucune collection de scripts à maintenir ni aucun panneau de gest
 
 Vous avez un vieux portable ou un ordinateur de bureau qui ne sert plus? **Avec JustVoxel HWS, vous pouvez en faire un serveur dédié à Minecraft au lieu de laisser du matériel encore utile dans un tiroir.** Sur les portables compatibles, vous pouvez empêcher la mise en veille à la fermeture du couvercle pour que le serveur continue de fonctionner. Les commandes d’affichage de la console locale permettent aussi d’éteindre l’écran immédiatement ou après un court délai.
 
-> 🚧 **Préversion** — JustVoxel se prépare à sa première version publique. L’image ISO d’installation actuelle est offerte pour les essais et pour les personnes qui souhaitent commencer à l’utiliser pendant que la validation finale se poursuit.
-
 ## ✨ Héberger des serveurs Minecraft plus facilement
 
 JustVoxel réunit la gestion de Minecraft et celle du système d’exploitation qui le fait fonctionner.

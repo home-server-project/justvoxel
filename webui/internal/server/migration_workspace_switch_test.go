@@ -162,6 +162,37 @@ func TestMigrationSwitchUsesCompleteSetupCatalogueAndArtwork(t *testing.T) {
 	}
 }
 
+func TestMigrationSwitchSupportFooter(t *testing.T) {
+	source, err := assets.ReadFile("templates/migration_workspace_switch.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := template.New("switch").Funcs(localeTemplateFuncs("en", "/login")).Parse(string(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const footer = `<footer class="plugins-pagination">
+<span class="plugins-pagination-support">Having trouble with a specific server software switch? <a href="https://github.com/home-server-project/justvoxel/issues/new?template=minecraft.yml" target="_blank" rel="noopener noreferrer">Report an issue</a></span>
+</footer>`
+	for _, serverID := range []string{"", "jv-family1"} {
+		var rendered bytes.Buffer
+		data := struct {
+			ServerID, CSRF string
+			Groups         []setupSoftwareGroup
+		}{ServerID: serverID}
+		if err := parsed.ExecuteTemplate(&rendered, "migration_workspace_switch.html", data); err != nil {
+			t.Fatal(err)
+		}
+		markup := strings.TrimSpace(rendered.String())
+		if strings.Count(markup, footer) != 1 ||
+			!strings.HasSuffix(markup, `<section class="migration-switch-stack" data-switch-review hidden></section>
+</div>
+`+footer+"\n</div>") {
+			t.Fatalf("Switch footer must follow the review and status area once with server %q", serverID)
+		}
+	}
+}
+
 func TestMigrationSwitchSelectionAndReviewSource(t *testing.T) {
 	script, err := englishPresentationAsset("static/server-migration-switch.js")
 	if err != nil {

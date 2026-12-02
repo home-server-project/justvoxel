@@ -54,8 +54,6 @@ No necesitas mantener una colección de scripts ni instalar un panel de administ
 
 ¿Tienes una laptop o una PC vieja? **Con JustVoxel HWS puedes convertirla en un equipo dedicado a Minecraft y aprovecharla en vez de dejarla guardada en un cajón.** En las laptops compatibles puedes evitar que el equipo entre en suspensión al cerrar la tapa para que el servidor siga funcionando. También puedes apagar la pantalla de la consola local de inmediato o después de un breve intervalo.
 
-> 🚧 **Versión preliminar:** JustVoxel se prepara para su primer lanzamiento público. La imagen ISO de instalación actual está disponible para pruebas y uso anticipado mientras continúa la validación final.
-
 ## ✨ Alojar servidores de Minecraft es más fácil
 
 JustVoxel integra la administración de Minecraft y la del sistema operativo que lo ejecuta.

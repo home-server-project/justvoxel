@@ -54,8 +54,6 @@ Nie musisz utrzymywać zestawu skryptów ani instalować osobnego panelu do zarz
 
 Masz stary laptop lub komputer stacjonarny? **Dzięki JustVoxel HWS sprzęt, który leży w szufladzie, może stać się dedykowanym serwerem Minecraft.** Na obsługiwanych laptopach można wyłączyć usypianie po zamknięciu pokrywy, aby serwer nadal działał. Można też wygasić ekran lokalnej konsoli od razu lub po krótkiej zwłoce.
 
-> 🚧 **Wersja przedpremierowa:** Trwają przygotowania do pierwszego publicznego wydania JustVoxel. Obecny obraz instalacyjny ISO jest dostępny do testów i wczesnego użytkowania. Końcowa weryfikacja wydania nadal trwa.
-
 ## ✨ Prostszy hosting serwerów Minecraft
 
 JustVoxel łączy zarządzanie serwerami Minecraft i systemem operacyjnym, na którym działają.

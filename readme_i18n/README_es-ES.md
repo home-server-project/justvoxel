@@ -54,8 +54,6 @@ No tendrás que mantener una colección de scripts ni instalar un panel de gesti
 
 ¿Tienes un portátil o un PC antiguo? **Con JustVoxel HWS puedes aprovecharlo como servidor dedicado de Minecraft en vez de dejarlo en un cajón.** En los portátiles compatibles puedes desactivar la suspensión al cerrar la tapa para que el servidor siga funcionando. También puedes apagar la pantalla de la consola local al instante o tras un breve intervalo.
 
-> 🚧 **Versión preliminar:** JustVoxel se está preparando para su primer lanzamiento público. Puedes usar la ISO de instalación actual para probarlo y empezar a utilizarlo mientras se completa la validación final.
-
 ## ✨ Alojar servidores de Minecraft es más fácil
 
 JustVoxel integra la gestión de Minecraft y la del sistema operativo en el que se ejecuta.

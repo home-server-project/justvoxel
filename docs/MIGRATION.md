@@ -639,13 +639,13 @@ The manifest records the candidate catalog, exact runtime and image selections,
 and policy refusals before creating any fixtures. The appliance needs network
 access to software publishers and container registries.
 
-The runner first executes one Java-only Vanilla → Purpur Clone from the
-manifest using an exact release in the modern world layout family. The
-remaining executable cases start only after that case passes and its fixtures
-are retired. A missing verified smoke case, a failed smoke case, or a shared
-fixture infrastructure failure stops admission. Pending cases remain unfinished.
-The Migration log records the halt reason, the selected smoke case when
-available, and any case or publisher verification diagnostics. Runtime failures
+When the manifest includes an eligible Java-only Vanilla → Purpur Clone on an
+exact release in the modern world layout family, the runner executes it first
+as a smoke case. The runner continues with the remaining eligible cases after
+verified closure, even if the smoke migration fails. When no smoke case is
+eligible, the runner proceeds with the other eligible cases. The Migration log
+records the selected smoke case when available, case and publisher verification
+diagnostics, and any run-wide halt reason. Runtime failures
 record fixed reasons for the failed check, such as a changed container session,
 missing startup evidence, an image mismatch, or an unexpected published port.
 Discovery records confirmed release absence separately from request failures
@@ -660,9 +660,11 @@ The runner records an execution failure before recovery and fixture retirement.
 It can retry a classified transient shutdown or retirement-job check once under
 the active maintenance reservation. The report preserves the original failure
 and diagnostics alongside recovery and cleanup results. An isolated case
-failure leaves unrelated pending cases eligible after verified closure.
-Unverified ownership, journal or storage evidence prevents continuation.
-Unresolved closure retains the reservation for **Recover Switch Test**.
+failure leaves unrelated pending cases eligible after verified closure. This
+includes ownership refusals whose fixtures can be safely retired, as well as
+publication, startup and verification failures. Compromised ownership evidence,
+unverified journals and unsafe storage prevent continuation. Unresolved closure
+retains the reservation for **Recover Switch Test**.
 
 Cases run sequentially with a fresh source and at most one clone. Fixtures use
 private local data and backup directories, loopback-only published ports, and no
@@ -714,11 +716,12 @@ report records interruption counts and recovery results. Each run allows
 three automatic restart recovery attempts.
 
 A recorded Stop Test request survives restart and closes the run after
-verified cleanup. An unavailable or failed required smoke case, a shared
-fixture infrastructure failure, or an unavailable targeted selection halts
-admission. An uncommitted or changed manifest, unverified or changed
-implementation, exhausted restart recovery budget, inconsistent case evidence, or unresolved cleanup
-retains the reservation and records the available recovery diagnostics.
+verified cleanup. A shared infrastructure or admission failure, such as an
+unverified common release catalog, insufficient fixture capacity, or unsafe
+storage, stops admission and leaves pending cases unfinished. An uncommitted or
+changed manifest, unverified or changed implementation, exhausted restart
+recovery budget, inconsistent case evidence, or unresolved cleanup retains the
+reservation and records the available recovery diagnostics.
 **Recover Switch Test** remains available for exceptional cleanup, including
 older reports with compatible recovery evidence. It closes the run and
 preserves its recorded results. Reports from older implementations are
@@ -773,9 +776,8 @@ mode. For example, `neoforge.pufferfish.clone.pre_26_1.java.running` requires
 a common publisher-verified release in the legacy layout family.
 
 HTTP 202 returns the operation ID. The Migration log records `targeted: true`,
-the selected rows and their outcomes. If any requested case is unavailable,
-the run halts before fixture creation with `targeted_selection_unavailable`
-and records why each unavailable row was refused. Use the existing **Stop Test**
-and **Recover Switch Test** actions for cancellation or recovery. A targeted
-run verifies only its selected cases. **Run Switch Test** still runs the full
-matrix with its Vanilla → Purpur smoke gate.
+the selected rows and their outcomes. The runner records why each unavailable
+selection was refused and executes the eligible selections in the requested
+order. Use **Stop Test** and **Recover Switch Test** for cancellation or
+recovery. **Run Switch Test** runs the full matrix and starts with its Vanilla →
+Purpur smoke case when eligible.

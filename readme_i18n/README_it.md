@@ -54,8 +54,6 @@ Nessuna raccolta di script da mantenere. Nessun pannello separato da installare 
 
 Hai un vecchio portatile o PC? **Con JustVoxel HWS puoi riutilizzarlo come appliance dedicata a Minecraft, invece di lasciarlo in un cassetto.** Sui portatili compatibili puoi disattivare la sospensione alla chiusura del coperchio, così il server continua a funzionare anche da chiuso. Puoi anche spegnere lo schermo della console locale subito o dopo un breve intervallo.
 
-> 🚧 **Versione preliminare:** JustVoxel si sta preparando alla prima versione pubblica. La ISO di installazione attuale è disponibile per le prove e per chi vuole iniziare a usarla mentre proseguono le verifiche finali per il rilascio.
-
 ## ✨ Ospitare Minecraft diventa più semplice
 
 JustVoxel integra la gestione di Minecraft con il sistema operativo su cui funziona.

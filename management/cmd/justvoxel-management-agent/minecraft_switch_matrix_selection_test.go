@@ -121,8 +121,13 @@ func TestSwitchMatrixTargetedCancellationAndUnavailableSelection(t *testing.T) {
 			entered := 0
 			if err := o.runSwitchMatrixCases(j.OperationID, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
 				entered++
-				if err := o.stopSwitchMatrixRun(j.OperationID); err != nil {
-					t.Fatal(err)
+				if c.ID != targetedLeafRunning {
+					t.Fatal("unexpected targeted admission", c.ID)
+				}
+				if !unavailable {
+					if err := o.stopSwitchMatrixRun(j.OperationID); err != nil {
+						t.Fatal(err)
+					}
 				}
 				return matrixRunnerPassed(c), nil
 			}); err != nil {
@@ -134,8 +139,10 @@ func TestSwitchMatrixTargetedCancellationAndUnavailableSelection(t *testing.T) {
 				t.Fatal("targeted run lost its identity or closure", err, activeErr)
 			}
 			if unavailable {
-				if entered != 0 || got.HaltReason != "targeted_selection_unavailable" || got.Results[0].Outcome != matrixPending {
-					t.Fatal("unavailable selection admitted work", entered, got.HaltReason, got.Results)
+				if entered != 1 || got.State != "completed" || got.HaltReason != "" ||
+					got.Results[0].Outcome != matrixPassed || got.Results[1].Outcome != matrixUnsupported ||
+					got.Results[1].Reason != "exact_release_unsupported" {
+					t.Fatal("unavailable selection blocked an eligible case or lost its result", entered, got.HaltReason, got.Results)
 				}
 			} else if entered != 1 || got.State != "cancelled" || got.Results[0].Cleanup != "verified" ||
 				got.Results[0].Outcome != matrixPassed || got.Results[1].Outcome != matrixCancelled {

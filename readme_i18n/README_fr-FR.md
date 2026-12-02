@@ -54,8 +54,6 @@ Aucun ensemble de scripts à maintenir, aucun panneau de gestion Minecraft sépa
 
 Vous avez un ancien ordinateur portable ou PC ? **Avec JustVoxel HWS, vous pouvez le réutiliser comme serveur dédié à Minecraft.** Sur les ordinateurs portables compatibles, JustVoxel peut empêcher la mise en veille à la fermeture du capot pour que le serveur continue de fonctionner. Vous pouvez également éteindre l’écran de la console locale immédiatement ou après un court délai.
 
-> 🚧 **Préversion** — JustVoxel se prépare à sa première publication. L’ISO d’installation actuelle est disponible pour les essais et les premières utilisations pendant la validation finale de la version publique.
-
 ## ✨ Hébergez Minecraft plus simplement
 
 JustVoxel réunit la gestion de Minecraft et celle du système d’exploitation.

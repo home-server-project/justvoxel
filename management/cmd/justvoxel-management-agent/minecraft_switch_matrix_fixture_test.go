@@ -550,13 +550,21 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic, 
 		err := o.runSwitchMatrixCases(j.OperationID, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
 			admitted++
 			if admitted == 2 {
+				if _, err := o.switchMatrixOwnedRuntime(ctx, j.OperationID, f.configs[0].ID); !errors.Is(err, errInstanceID) {
+					t.Fatalf("expected ownership refusal for the ordinary instance: %v", err)
+				}
+				result := switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_ownership",
+					Reason: "bound_fixture_ownership_unverified", Cleanup: "unresolved"}
+				if err := o.persistSwitchMatrixCaseFailure(j.OperationID, c.ID)(result); err != nil {
+					t.Fatal(err)
+				}
 				failNextStop = true
 				child, err := s.closeSwitchMatrixCase(ctx, j.OperationID, 0)
 				if _, ok := err.(*switchMatrixRetryableClosure); !ok {
 					t.Fatalf("expected a retryable closure failure: %v", err)
 				}
-				return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_world", Reason: "setblock_rejected",
-					World: "source_markers_failed", Cleanup: "unresolved", ClosureReason: switchMatrixClosureDiagnostic(child, err)}, err
+				result.ClosureReason = switchMatrixClosureDiagnostic(child, err)
+				return result, err
 			}
 			if admitted == 3 {
 				for _, id := range ids {
@@ -569,7 +577,7 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic, 
 			return matrixRunnerPassed(c), nil
 		}, func() (operationJournal, error) {
 			persisted, err := o.readSwitchMatrixRun(j.OperationID)
-			if err != nil || persisted.Results[1].ClosureReason != "fixture_shutdown_unverified" {
+			if err != nil || persisted.HaltReason != "" || persisted.Results[1].ClosureReason != "fixture_shutdown_unverified" {
 				t.Fatalf("closure evidence must be durable before retry: %v", err)
 			}
 			return s.recoverSwitchMatrixClosure(j.OperationID, true)
@@ -577,7 +585,7 @@ func testSwitchMatrixProductionFixtureCreation(t *testing.T, reboot, automatic, 
 		run, readErr := o.readSwitchMatrixRun(j.OperationID)
 		result := run.Results[1]
 		if err != nil || readErr != nil || admitted != 3 || run.State != "completed" || result.Outcome != matrixFailed ||
-			result.Stage != "source_world" || result.Reason != "setblock_rejected" ||
+			result.Stage != "source_ownership" || result.Reason != "bound_fixture_ownership_unverified" ||
 			result.ClosureReason != "fixture_shutdown_unverified" || result.ClosureRecovery != "verified" || result.Cleanup != "verified" {
 			t.Fatalf("automatic recovery lost diagnostics or did not continue: %+v %v %v", run, err, readErr)
 		}
@@ -842,6 +850,7 @@ func TestSwitchMatrixFixtureFailureDiagnostics(t *testing.T) {
 		{matrixFixtureConfiguration, "fixture_runtime_configuration_invalid"},
 		{matrixFixtureCredential, "fixture_rcon_generation_failed"},
 		{matrixFixtureStorage, "fixture_storage_placement_unverified"},
+		{matrixFixtureRegistry, "fixture_registry_unverified"},
 		{matrixFixtureSoftware, "fixture_software_version_unverified"},
 		{matrixFixturePorts, "fixture_port_reservation_failed"},
 		{matrixFixtureOwnership, "fixture_ownership_reservation_failed"},
@@ -905,13 +914,14 @@ func TestSwitchMatrixFixtureFailureDiagnostics(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	s.writeSwitchMatrixStatus(w, http.StatusOK, j.OperationID)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"state":"halted"`) ||
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"state":"completed"`) ||
 		strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), "rcon_password") {
-		t.Fatal("public progress omitted halt state or exposed private runtime state")
+		t.Fatal("public progress omitted completion state or exposed private runtime state")
 	}
 	run, err := o.readSwitchMatrixRun(j.OperationID)
 	if err != nil || run.Results[0].CaseID != r.Cases[0].ID || run.Results[0].Stage != "software_version" ||
-		run.Results[0].Cleanup != "verified" || run.Results[1].Outcome != matrixPending {
-		t.Fatal("production failure lost its stage, closure or unfinished case", err)
+		run.Results[0].Cleanup != "verified" || run.Results[1].Outcome != matrixFailed ||
+		run.Results[1].Stage != "software_version" || run.Results[1].Cleanup != "verified" {
+		t.Fatal("fixture preparation failure lost its stage or closure, or blocked the next case", err)
 	}
 }

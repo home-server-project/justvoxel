@@ -54,8 +54,6 @@ Je hoeft geen verzameling scripts te onderhouden of een apart Minecraft-beheerpa
 
 Heb je nog een oude laptop of pc liggen? **Met JustVoxel HWS maak je er een speciale Minecraft-appliance van en geef je bruikbare hardware een tweede leven.** Op ondersteunde laptops kan JustVoxel de slaapstand bij het sluiten van de klep negeren, zodat de server blijft draaien als je de laptop dichtklapt. Via de lokale console kun je het scherm direct of na een korte vertraging uitschakelen.
 
-> 🚧 **Pre-release:** JustVoxel wordt voorbereid op de eerste openbare release. De huidige installatie-ISO is beschikbaar om te testen en alvast te gebruiken terwijl de laatste releasecontroles nog lopen.
-
 ## ✨ Eenvoudiger Minecraft hosten
 
 JustVoxel combineert Minecraft-beheer met het onderliggende besturingssysteem.

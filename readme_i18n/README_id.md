@@ -54,8 +54,6 @@ Anda tidak perlu memelihara kumpulan skrip atau memasang panel pengelolaan Minec
 
 Punya laptop atau PC lama? **JustVoxel HWS bisa mengubahnya menjadi perangkat khusus untuk server Minecraft agar perangkat yang masih berguna tidak teronggok begitu saja.** Pada laptop yang didukung, JustVoxel bisa mencegah laptop masuk ke mode tidur saat penutupnya ditutup, sehingga server tetap berjalan. Kontrol layar konsol lokal juga memungkinkan Anda mematikan layar seketika atau setelah jeda singkat.
 
-> 🚧 **Prarilis:** JustVoxel sedang disiapkan untuk rilis publik pertamanya. ISO instalasi saat ini tersedia untuk pengujian dan penggunaan awal selagi validasi akhir rilis berlangsung.
-
 ## ✨ Hosting Minecraft jadi lebih mudah
 
 JustVoxel memadukan pengelolaan Minecraft dengan sistem operasi yang menjalankannya.

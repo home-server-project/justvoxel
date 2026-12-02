@@ -54,8 +54,6 @@ Bakımını yapmanız gereken bir betik koleksiyonu veya ayrıca kurmanız gerek
 
 Eski bir dizüstü bilgisayarınız veya PC'niz mi var? **JustVoxel HWS ile bu donanımı bir çekmecede bekletmek yerine Minecraft'a özel bir sunucuya dönüştürebilirsiniz.** Desteklenen dizüstü bilgisayarlarda, kapak kapatıldığında uykuya geçişi engelleyerek sunucunun çalışmaya devam etmesini sağlayabilirsiniz. Ayrıca yerel konsol ekranını hemen veya kısa bir gecikmenin ardından kapatabilirsiniz.
 
-> 🚧 **Ön sürüm:** JustVoxel ilk genel sürümüne hazırlanıyor. Son sürüm doğrulaması devam ederken mevcut kurulum ISO'sunu test edebilir ve erkenden kullanmaya başlayabilirsiniz.
-
 ## ✨ Minecraft sunucusu barındırmak artık daha kolay
 
 JustVoxel, Minecraft yönetimini sunucunun çalıştığı işletim sistemiyle bir araya getirir.

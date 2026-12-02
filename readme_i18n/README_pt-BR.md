@@ -54,8 +54,6 @@ Você não precisa manter uma coleção de scripts nem instalar um painel de ger
 
 Tem um notebook ou PC antigo? **Com o JustVoxel HWS, você pode transformar esse equipamento em um servidor dedicado de Minecraft em vez de deixá-lo parado na gaveta.** Em notebooks compatíveis, você pode desativar a suspensão ao fechar a tampa para manter o servidor em funcionamento. Os controles de tela do console local também permitem apagar a tela imediatamente ou após um breve intervalo.
 
-> 🚧 **Pré-lançamento:** O JustVoxel está em preparação para seu primeiro lançamento público. A ISO de instalação atual está disponível para testes e uso antecipado enquanto a validação final da versão continua.
-
 ## ✨ Hospedar Minecraft ficou mais simples
 
 O JustVoxel reúne o gerenciamento do Minecraft e o do sistema operacional que o executa.

@@ -18,6 +18,7 @@ const (
 	matrixFixtureConfiguration switchMatrixFixtureStage = "runtime_configuration"
 	matrixFixtureCredential    switchMatrixFixtureStage = "credential_validation"
 	matrixFixtureStorage       switchMatrixFixtureStage = "storage_placement"
+	matrixFixtureRegistry      switchMatrixFixtureStage = "fixture_registry"
 	matrixFixtureSoftware      switchMatrixFixtureStage = "software_version"
 	matrixFixturePorts         switchMatrixFixtureStage = "port_reservation"
 	matrixFixtureOwnership     switchMatrixFixtureStage = "fixture_ownership"

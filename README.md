@@ -54,8 +54,6 @@ No collection of scripts to maintain. No separate Minecraft management panel to 
 
 Have an old laptop or PC? **JustVoxel HWS can turn it into a dedicated Minecraft appliance instead of leaving useful hardware in a drawer.** On supported laptops, JustVoxel includes controls to ignore lid-close sleep so the server keeps running with the lid closed, plus local console display controls that can turn the screen off immediately or after a short delay.
 
-> 🚧 **Pre-release:** JustVoxel is being prepared for its first public release. The current installation ISO is available for testing and early use while final release validation continues.
-
 ## ✨ Minecraft hosting, made simpler
 
 JustVoxel combines Minecraft management with the operating system underneath it.

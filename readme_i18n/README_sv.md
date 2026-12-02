@@ -54,8 +54,6 @@ Du behöver varken underhålla egna skript eller installera en separat kontrollp
 
 Har du en gammal bärbar dator eller PC liggande? **Med JustVoxel HWS kan den få nytt liv som dedikerad Minecraft-server.** På bärbara datorer som stöds kan du stänga av viloläget när locket stängs, så att servern fortsätter att köra med locket nere. Via den lokala konsolen kan du också stänga av skärmen direkt eller efter en kort stund.
 
-> 🚧 **Förhandsversion:** JustVoxel förbereds för sin första offentliga lansering. Den aktuella installationsavbildningen (ISO) finns tillgänglig för testning och tidig användning medan de sista kontrollerna inför lanseringen pågår.
-
 ## ✨ Enklare att drifta Minecraft-servrar
 
 JustVoxel samlar Minecraft-hanteringen och det underliggande operativsystemet i ett system.

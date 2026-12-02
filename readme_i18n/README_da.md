@@ -54,8 +54,6 @@ Ingen scriptsamling at vedligeholde. Intet separat Minecraft-kontrolpanel at ins
 
 Har du en gammel bærbar eller stationær pc? **Med JustVoxel HWS kan du bruge den som dedikeret Minecraft-server og få nytte af hardware, der ellers ligger i skuffen.** På understøttede bærbare kan du indstille maskinen til at blive ved med at køre, når du lukker låget. Du kan også slukke skærmen fra den lokale konsol, enten straks eller efter en kort forsinkelse.
 
-> 🚧 **Forhåndsudgave:** JustVoxel er ved at blive gjort klar til sin første offentlige udgivelse. Den nuværende installations-ISO er tilgængelig til test og tidlig brug, mens de sidste kontroller inden udgivelsen er i gang.
-
 ## ✨ Nemmere drift af Minecraft-servere
 
 JustVoxel samler administration af Minecraft og det underliggende operativsystem i ét system.

@@ -322,7 +322,7 @@ func TestSwitchMatrixExecution(t *testing.T) {
 		}
 	})
 	t.Run("recovered_failure_continues", func(t *testing.T) {
-		s, j, _ := newMatrixRunnerTest(t, 4)
+		s, j, _ := newMatrixRunnerTest(t, 6)
 		count := 0
 		err := s.operations.runSwitchMatrixCases(j.OperationID, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
 			count++
@@ -331,13 +331,21 @@ func TestSwitchMatrixExecution(t *testing.T) {
 					World: "source_markers_failed", Cleanup: "verified"}, nil
 			}
 			if count == 3 {
-				return switchMatrixCaseResult{Outcome: matrixFailed, Stage: string(matrixFixtureSoftware),
-					Reason: "fixture_software_version_unverified", Recovery: "verified", Cleanup: "verified"}, nil
+				return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "runtime_publication",
+					Reason: "fixture_runtime_publication_failed", Cleanup: "verified"}, nil
+			}
+			if count == 4 {
+				return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_start",
+					Reason: "runtime_start_unverified", Cleanup: "verified"}, nil
+			}
+			if count == 5 {
+				return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_ownership",
+					Reason: "bound_fixture_ownership_unverified", Cleanup: "verified"}, nil
 			}
 			return matrixRunnerPassed(c), nil
 		})
 		p, readErr := s.operations.switchMatrixProgress(j.OperationID)
-		if err != nil || readErr != nil || count != 4 || p.Failed != 2 || p.Passed != 2 {
+		if err != nil || readErr != nil || count != 6 || p.Failed != 4 || p.Passed != 2 {
 			t.Fatalf("recovered failure stranded the next case: %+v %v %v", p, err, readErr)
 		}
 	})
@@ -568,9 +576,9 @@ func TestSwitchMatrixRuntimeVerificationDiagnostics(t *testing.T) {
 	if err := json.Unmarshal(progress.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Operation == nil || response.Operation.State != "halted" ||
+	if response.Operation == nil || response.Operation.State != "completed" ||
 		response.Operation.Progress == nil || response.Operation.Progress.Failed != 1 {
-		t.Fatal("public progress did not reflect the halted verification failure")
+		t.Fatal("public progress did not retain the verification failure")
 	}
 }
 
@@ -641,6 +649,7 @@ func TestSwitchMatrixStartupResumesVerifiedManifest(t *testing.T) {
 		attempts                         int
 	}{
 		{"same", strings.Repeat("a", 64), "", false, 0},
+		{"failed_smoke", strings.Repeat("a", 64), "", false, 0},
 		{"changed", strings.Repeat("b", 64), "implementation_unverified_or_changed", false, 0},
 		{"stop", strings.Repeat("a", 64), "", true, 0},
 		{"budget", strings.Repeat("a", 64), "automatic_restart_recovery_limit", false, switchMatrixRestartLimit},
@@ -653,6 +662,10 @@ func TestSwitchMatrixStartupResumesVerifiedManifest(t *testing.T) {
 			r.RestartRecoveries = variant.attempts
 			r.SmokeCase = r.Cases[0].ID
 			r.Results[0] = matrixRunnerPassed(r.Cases[0])
+			if variant.name == "failed_smoke" {
+				r.Results[0] = switchMatrixCaseResult{Outcome: matrixFailed, Stage: "switch_apply",
+					Reason: "production_switch_failed", Cleanup: "verified"}
+			}
 			r.Results[1] = switchMatrixCaseResult{Outcome: matrixExecuting, StartedAt: time.Now()}
 			r.CancelRequested = variant.cancelled
 			if err := o.saveSwitchMatrixRun(r); err != nil {
@@ -678,7 +691,8 @@ func TestSwitchMatrixStartupResumesVerifiedManifest(t *testing.T) {
 				})
 			})
 			got, readErr := reopened.readSwitchMatrixRun(j.OperationID)
-			if readErr != nil || !reflect.DeepEqual(got.Cases, r.Cases) || got.Results[0].Outcome != matrixPassed {
+			if readErr != nil || !reflect.DeepEqual(got.Cases, r.Cases) || got.Results[0].Outcome != r.Results[0].Outcome ||
+				got.Results[0].Reason != r.Results[0].Reason {
 				t.Fatalf("restart lost manifest or completed result: %v", readErr)
 			}
 			switch {
@@ -714,22 +728,22 @@ func TestSwitchMatrixWrappedClosureRetry(t *testing.T) {
 	err := o.runSwitchMatrixCases(j.OperationID, func(c switchMatrixCase) (switchMatrixCaseResult, error) {
 		admitted++
 		if admitted == 2 {
-			return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_world", Reason: "original_failure",
+			return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "source_ownership", Reason: "bound_fixture_ownership_unverified",
 				Cleanup: "unresolved", ClosureReason: transient.reason}, wrapped
 		}
 		return matrixRunnerPassed(c), nil
 	}, func() (operationJournal, error) {
 		retries++
 		got, err := o.readSwitchMatrixRun(j.OperationID)
-		if err != nil || got.Results[1].Reason != "original_failure" || got.Results[1].AutoClosureAttempts != 1 {
+		if err != nil || got.Results[1].Reason != "bound_fixture_ownership_unverified" || got.Results[1].AutoClosureAttempts != 1 {
 			t.Fatal("retry began before persisting the failure and attempt")
 		}
 		return operationJournal{}, nil
 	})
 	got, readErr := o.readSwitchMatrixRun(j.OperationID)
 	if err != nil || readErr != nil || admitted != 3 || retries != 1 || got.Results[1].Outcome != matrixFailed ||
-		got.Results[1].Reason != "original_failure" || got.Results[1].Cleanup != "verified" {
-		t.Fatalf("wrapped closure recovery lost the failure or blocked later cases: %v %v %+v", err, readErr, got.Results)
+		got.Results[1].Reason != "bound_fixture_ownership_unverified" || got.Results[1].Cleanup != "verified" {
+		t.Fatalf("verified retirement lost the ownership refusal or blocked later cases: %v %v %+v", err, readErr, got.Results)
 	}
 }
 
@@ -808,10 +822,10 @@ func TestSwitchMatrixSmokeGate(t *testing.T) {
 		name, state, reason string
 	}{
 		{"passes", "completed", ""},
-		{"fails", "halted", "smoke_case_failed"},
-		{"unverified_pass", "halted", "smoke_case_failed"},
-		{"publisher_unavailable", "halted", "smoke_exact_release_unverified"},
-		{"cleanup_unresolved", "needs_attention", "smoke_case_failed"},
+		{"fails", "completed", ""},
+		{"unverified_pass", "completed", ""},
+		{"publisher_unavailable", "completed", ""},
+		{"cleanup_unresolved", "needs_attention", ""},
 		{"cancelled", "cancelled", ""},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -843,18 +857,31 @@ func TestSwitchMatrixSmokeGate(t *testing.T) {
 				if seen[c.ID] {
 					t.Fatal("case admitted twice", c.ID)
 				}
-				if len(seen) == 0 && c.ID != smokeCase.ID {
+				if len(seen) == 0 && scenario.name != "publisher_unavailable" && c.ID != smokeCase.ID {
 					t.Fatal("first case was not the selected smoke case", c.ID)
 				}
 				seen[c.ID] = true
 				switch scenario.name {
 				case "fails":
-					return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "target_world",
-						Reason: "world_markers_unverified", Cleanup: "verified"}, nil
+					if c.ID == smokeCase.ID {
+						result := switchMatrixCaseResult{Outcome: matrixFailed, Stage: "switch_apply",
+							Reason: "production_switch_failed"}
+						if err := o.persistSwitchMatrixCaseFailure(j.OperationID, c.ID)(result); err != nil {
+							t.Fatal(err)
+						}
+						durable, err := o.readSwitchMatrixRun(j.OperationID)
+						if err != nil || durable.HaltReason != "" || durable.Results[smoke].Cleanup != "unresolved" {
+							t.Fatal("recording the smoke failure halted admission or lost the pending closure", err)
+						}
+						result.Cleanup = "verified"
+						return result, nil
+					}
 				case "unverified_pass":
-					result := matrixRunnerPassed(c)
-					result.Original = ""
-					return result, nil
+					if c.ID == smokeCase.ID {
+						result := matrixRunnerPassed(c)
+						result.Original = ""
+						return result, nil
+					}
 				case "cleanup_unresolved":
 					return switchMatrixCaseResult{Outcome: matrixFailed, Stage: "cleanup",
 						Reason: "fixture_closure_unverified", Cleanup: "unresolved"}, errInstanceRecovery
@@ -885,15 +912,15 @@ func TestSwitchMatrixSmokeGate(t *testing.T) {
 			if err != nil || (active != nil) != wantRecovery {
 				t.Fatal("incorrect maintenance reservation", err)
 			}
-			wantAdmissions := 1
-			switch scenario.name {
-			case "passes":
-				wantAdmissions = len(manifest.Cases) - manifest.progress().Completed
-			case "publisher_unavailable":
-				wantAdmissions = 0
+			wantAdmissions := len(manifest.Cases) - manifest.progress().Completed
+			if scenario.name == "cleanup_unresolved" || scenario.name == "cancelled" {
+				wantAdmissions = 1
 			}
-			if len(seen) != wantAdmissions || (wantAdmissions != 0 && run.SmokeCase != smokeCase.ID) ||
-				(wantAdmissions == 0 && (run.SmokeCase != "" || run.Progress.Passed != 0)) {
+			wantSmoke := smokeCase.ID
+			if scenario.name == "publisher_unavailable" {
+				wantSmoke = ""
+			}
+			if len(seen) != wantAdmissions || run.SmokeCase != wantSmoke {
 				t.Fatal("unexpected smoke admission or result", len(seen), run.Progress)
 			}
 			if scenario.name == "publisher_unavailable" && !slices.ContainsFunc(run.Cases, func(c switchMatrixCase) bool {
@@ -902,11 +929,11 @@ func TestSwitchMatrixSmokeGate(t *testing.T) {
 			}) {
 				t.Fatal("publisher verification cause was lost from the manifest")
 			}
-			if scenario.name == "fails" && (run.Results[smoke].Reason != "world_markers_unverified" ||
-				run.Results[smoke].Cleanup != "verified") {
+			if scenario.name == "fails" && (run.Results[smoke].Outcome != matrixFailed ||
+				run.Results[smoke].Reason != "production_switch_failed" || run.Results[smoke].Cleanup != "verified") {
 				t.Fatal("smoke failure evidence was lost")
 			}
-			if scenario.name == "unverified_pass" && (run.Progress.Passed != 0 ||
+			if scenario.name == "unverified_pass" && (run.Results[smoke].Outcome != matrixFailed ||
 				run.Results[smoke].Reason != "case_verification_incomplete") {
 				t.Fatal("incomplete evidence was accepted as a smoke pass")
 			}
@@ -937,7 +964,7 @@ func TestSwitchMatrixInfrastructureFailureStopsRun(t *testing.T) {
 		if len(admitted) == 1 {
 			return matrixRunnerPassed(c), nil
 		}
-		stage, reason := switchMatrixFixtureDiagnostic(wrapSwitchMatrixFixtureError(matrixFixturePublication, errInstanceRecovery))
+		stage, reason := switchMatrixFixtureDiagnostic(wrapSwitchMatrixFixtureError(matrixFixtureStorage, errInstanceRecovery))
 		return switchMatrixCaseResult{Outcome: matrixFailed, Stage: stage, Reason: reason, Cleanup: "verified"}, nil
 	})
 	run, readErr := o.readSwitchMatrixRun(j.OperationID)
@@ -945,7 +972,7 @@ func TestSwitchMatrixInfrastructureFailureStopsRun(t *testing.T) {
 	if err != nil || readErr != nil || statusErr != nil || len(admitted) != 2 || !reflect.DeepEqual(run.Cases, manifest.Cases) ||
 		run.State != "halted" || run.HaltReason != "common_fixture_infrastructure_failed" ||
 		run.Progress.Passed != 1 || run.Progress.Failed != 1 || run.Progress.Unfinished != 2 ||
-		run.Results[1].Stage != "runtime_publication" || run.Results[1].Reason != "fixture_runtime_publication_failed" ||
+		run.Results[1].Stage != "storage_placement" || run.Results[1].Reason != "fixture_storage_placement_unverified" ||
 		run.Results[2].Outcome != matrixPending || run.Results[3].Outcome != matrixPending ||
 		summary == nil || summary.State != "halted" || summary.ReservationActive || summary.RecoveryRequired {
 		t.Fatalf("common failure did not close with the complete partial result: %+v %v %v %v", run.Progress, err, readErr, statusErr)
@@ -1031,7 +1058,9 @@ func TestSwitchMatrixDoesNotContinueAfterUnverifiedRecovery(t *testing.T) {
 		wantRetries int
 	}{
 		{"closure", "source_world", errInstanceRecovery, 0},
-		{"ownership", "source_ownership", &switchMatrixRetryableClosure{reason: "fixture_shutdown_unverified", cause: errInstanceBusy}, 0},
+		{"ownership", "source_ownership", errors.Join(
+			&switchMatrixRetryableClosure{reason: "fixture_shutdown_unverified", cause: errInstanceBusy},
+			switchFailure("fixture_closure_ownership_unverified", errInstanceRecovery)), 0},
 		{"retry_cannot_verify_closure", "source_world", &switchMatrixRetryableClosure{reason: "fixture_shutdown_unverified", cause: errInstanceBusy}, 1},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

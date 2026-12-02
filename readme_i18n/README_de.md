@@ -54,8 +54,6 @@ Du musst weder eine Sammlung von Skripten pflegen noch ein separates Verwaltungs
 
 Hast du noch einen alten Laptop oder PC? **Mit JustVoxel HWS wird daraus eine dedizierte Minecraft-Appliance, bevor die Hardware in der Schublade verstaubt.** Auf unterstützten Laptops kannst du den Ruhezustand beim Zuklappen unterbinden, damit der Server bei geschlossenem Deckel weiterläuft. Den Bildschirm der lokalen Konsole kannst du sofort oder nach einer kurzen Verzögerung ausschalten.
 
-> 🚧 **Vorabversion:** Die erste öffentliche Veröffentlichung von JustVoxel ist in Vorbereitung. Das aktuelle Installations-ISO steht zum Testen und für den frühen Einsatz bereit, während die abschließende Prüfung für die Freigabe läuft.
-
 ## ✨ Minecraft-Hosting leicht gemacht
 
 JustVoxel verbindet die Minecraft-Verwaltung mit dem zugrunde liegenden Betriebssystem.
