@@ -14,8 +14,171 @@ import (
 )
 
 const fileBrowserImage = "ghcr.io/gtsteffaniak/filebrowser:stable-slim"
+const fileBrowserContainer = "justvoxel-filebrowser"
 const fileBrowserConfig = "/usr/share/justvoxel/filebrowser/config.yaml"
 const fileBrowserRuntimeConfig = "/run/justvoxel-filebrowser/config.yaml"
+
+type fileBrowserVersions struct {
+	Version       string `json:"version,omitempty"`
+	CachedVersion string `json:"cached_version,omitempty"`
+}
+
+type fileBrowserUpdateResult struct {
+	Result string `json:"result"`
+	fileBrowserVersions
+}
+
+func runningFileBrowserImage(ctx context.Context) (string, error) {
+	output, err := fileBrowserCommand(ctx, "podman", "container", "inspect", "--format", "{{.State.Running}} {{.Image}}", fileBrowserContainer)
+	fields := strings.Fields(string(output))
+	if err == nil && len(fields) == 2 && fields[0] == "true" {
+		if image := strings.TrimPrefix(fields[1], "sha256:"); image != "" {
+			return image, nil
+		}
+	}
+	return "", errors.New("File Browser running image unavailable")
+}
+
+func fileBrowserImageVersion(ctx context.Context, image string) string {
+	output, err := fileBrowserCommand(ctx, "podman", "image", "inspect", "--format",
+		`{{with .Labels}}{{index . "org.opencontainers.image.version"}}{{end}}`, image)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func runningFileBrowserVersion(ctx context.Context, image string) string {
+	if version := fileBrowserImageVersion(ctx, image); version != "" {
+		return version
+	}
+	// Quantum's version command does not open the database.
+	output, err := fileBrowserCommand(ctx, "podman", "exec", fileBrowserContainer, "filebrowser", "version")
+	if err == nil {
+		for _, line := range strings.Split(string(output), "\n") {
+			name, value, _ := strings.Cut(line, ":")
+			if strings.TrimSpace(name) == "Version" {
+				return strings.TrimSpace(value)
+			}
+		}
+	}
+	return ""
+}
+
+func observeFileBrowserVersions(ctx context.Context, state string) fileBrowserVersions {
+	switch state {
+	case "active":
+		if image, err := runningFileBrowserImage(ctx); err == nil {
+			return fileBrowserVersions{Version: runningFileBrowserVersion(ctx, image)}
+		}
+	case "inactive", "failed":
+		return fileBrowserVersions{CachedVersion: fileBrowserImageVersion(ctx, fileBrowserImage)}
+	}
+	return fileBrowserVersions{}
+}
+
+// The caller holds fileBrowserMu across the pull, activation and readiness check.
+func (s *server) updateFileBrowser(ctx context.Context) (fileBrowserUpdateResult, error) {
+	var result fileBrowserUpdateResult
+	mode, err := s.store.readFileBrowserAvailability()
+	if err != nil {
+		return result, errors.New("File Browser settings unavailable")
+	}
+	observeCtx, cancelObserve := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelObserve()
+	state, err := fileBrowserServiceState(observeCtx)
+	if err != nil {
+		return result, errors.New("File Browser status unavailable")
+	}
+	job, err := fileBrowserCommand(observeCtx, "systemctl", "show", "--property=Job", "--value", fileBrowserUnit)
+	if !systemdJobIdle(job, err) {
+		return result, errors.New("File Browser is changing state. Retry the update.")
+	}
+	var runningImage string
+	switch state {
+	case "active":
+		runningImage, err = runningFileBrowserImage(observeCtx)
+		if err != nil {
+			return result, err
+		}
+	case "inactive", "failed":
+	default:
+		return result, errors.New("File Browser is changing state. Retry the update.")
+	}
+
+	pullCtx, cancelPull := context.WithTimeout(ctx, 5*time.Minute)
+	_, err = fileBrowserCommand(pullCtx, "podman", "pull", fileBrowserImage)
+	cancelPull()
+	if err != nil {
+		return result, errors.New("File Browser image download failed. Retry the update.")
+	}
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelInspect()
+	output, err := fileBrowserCommand(inspectCtx, "podman", "image", "inspect", "--format", "{{.ID}}", fileBrowserImage)
+	image := strings.TrimPrefix(strings.TrimSpace(string(output)), "sha256:")
+	if err != nil || image == "" {
+		return result, errors.New("Downloaded File Browser image unavailable. Retry the update.")
+	}
+	if runningImage == "" && mode == "on-demand" {
+		result.Result = "downloaded"
+		result.CachedVersion = fileBrowserImageVersion(inspectCtx, image)
+		return result, nil
+	}
+	if runningImage == image && fileBrowserHealth(inspectCtx) {
+		current, err := runningFileBrowserImage(inspectCtx)
+		if err != nil || current != image {
+			return result, errors.New("File Browser running image changed or could not be verified. Retry the update.")
+		}
+		versionCtx, cancelVersion := context.WithTimeout(ctx, 4*time.Second)
+		defer cancelVersion()
+		result.Result = "current"
+		result.Version = runningFileBrowserVersion(versionCtx, current)
+		return result, nil
+	}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+
+	// Once dispatched, keep serializing lifecycle actions even if the WebUI
+	// disconnects. The systemd job and HTTP readiness have bounded waits.
+	activationCtx, cancelActivation := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
+	defer cancelActivation()
+	if _, err := fileBrowserCommand(activationCtx, "systemctl", "restart", fileBrowserUnit); err != nil {
+		return result, errors.New("File Browser could not restart. Retry the update.")
+	}
+	if err := waitForFileBrowserImage(activationCtx, image); err != nil {
+		return result, err
+	}
+	versionCtx, cancelVersion := context.WithTimeout(activationCtx, 4*time.Second)
+	defer cancelVersion()
+	result.Result = "activated"
+	result.Version = runningFileBrowserVersion(versionCtx, image)
+	return result, nil
+}
+
+func waitForFileBrowserImage(ctx context.Context, image string) error {
+	for ctx.Err() == nil {
+		state, err := fileBrowserServiceState(ctx)
+		if err != nil || state == "failed" || state == "inactive" {
+			break
+		}
+		if state == "active" && fileBrowserHealth(ctx) {
+			if active, err := runningFileBrowserImage(ctx); err == nil {
+				if active != image {
+					return errors.New("File Browser started with a different image. Retry the update.")
+				}
+				if ctx.Err() == nil {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return errors.New("File Browser did not become ready. Retry the update.")
+}
 
 type fileBrowserSource struct {
 	Host         string
@@ -124,7 +287,7 @@ func fileBrowserSources(ctx context.Context) ([]fileBrowserSource, error) {
 }
 
 func fileBrowserContainerArgs(sources []fileBrowserSource) []string {
-	args := []string{"run", "--rm", "--replace", "--name", "justvoxel-filebrowser", "--pull=newer",
+	args := []string{"run", "--rm", "--replace", "--name", fileBrowserContainer, "--pull=newer",
 		"--publish", "127.0.0.1:61209:8080", "--security-opt", "label=disable", "--security-opt", "no-new-privileges",
 		"--cap-drop=ALL",
 		// Backup archives are root-owned 0600 under root-owned 0700 directories

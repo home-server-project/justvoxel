@@ -16,6 +16,7 @@ type fileBrowserStatus struct {
 	Availability string `json:"availability"`
 	Ready        bool   `json:"ready"`
 	State        string `json:"state"`
+	fileBrowserVersions
 }
 
 var fileBrowserCommand = instanceRuntimeCommand
@@ -83,6 +84,11 @@ func registerFileBrowserRoutes(mux *http.ServeMux, s *server) {
 	mux.HandleFunc("POST /v1/admin/filebrowser/{action}", s.fileBrowserChange)
 }
 
+func fileBrowserServiceState(ctx context.Context) (string, error) {
+	output, err := fileBrowserCommand(ctx, "systemctl", "show", "--property=ActiveState", "--value", fileBrowserUnit)
+	return strings.TrimSpace(string(output)), err
+}
+
 func (s *server) fileBrowserGet(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requirePrimaryAdministrator(w, r); !ok {
 		return
@@ -96,12 +102,18 @@ func (s *server) fileBrowserGet(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	state, err := fileBrowserCommand(ctx, "systemctl", "show", "--property=ActiveState", "--value", fileBrowserUnit)
+	state, err := fileBrowserServiceState(ctx)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "File Browser status unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, fileBrowserStatus{Availability: mode, Ready: fileBrowserHealth(ctx), State: strings.TrimSpace(string(state))})
+	status := fileBrowserStatus{Availability: mode, Ready: fileBrowserHealth(ctx), State: state}
+	if r.URL.Query().Get("details") == "version" {
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		status.fileBrowserVersions = observeFileBrowserVersions(ctx, state)
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *server) fileBrowserChange(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +122,15 @@ func (s *server) fileBrowserChange(w http.ResponseWriter, r *http.Request) {
 	}
 	s.fileBrowserMu.Lock()
 	defer s.fileBrowserMu.Unlock()
+	if r.PathValue("action") == "update" {
+		result, err := s.updateFileBrowser(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	var err error

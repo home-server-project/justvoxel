@@ -375,6 +375,8 @@ Only the primary `voxel` account with the `administrator` role can open **Contro
 
 **Settings → File Browser → Availability** selects one mode. **On demand** is the fresh-install default: opening Files starts FileBrowser, waits for `/files/health`, and offers Retry if startup fails; closing the window stops it. **Always available** enables boot startup and starts it immediately; closing Files leaves it running. Switching to On demand leaves an open Files window running until it closes. Refresh rescans current mounts by restarting the managed FileBrowser service, then reconnects when it is ready. This works in both modes.
 
+**Settings → File Browser → Container updates** shows the running version and the `stable-slim` channel. When the service is stopped, a locally downloaded version appears separately if available. **Update now** downloads the latest stable image. If the running service needs to restart, active file transfers may be interrupted. Files reconnects after the update is ready. An on-demand service that was stopped uses the downloaded image when it next starts.
+
 
 ## Terminal
 

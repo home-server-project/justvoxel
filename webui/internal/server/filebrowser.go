@@ -14,8 +14,9 @@ import (
 const fileBrowserBackend = "http://127.0.0.1:61209"
 
 type fileBrowserAPI interface {
-	AdminFileBrowser(context.Context, string) (api.FileBrowserStatus, error)
+	AdminFileBrowser(context.Context, string, bool) (api.FileBrowserStatus, error)
 	AdminFileBrowserAction(context.Context, string, string, string) error
+	AdminFileBrowserUpdate(context.Context, string) (api.FileBrowserUpdateResult, error)
 }
 
 func (a *App) registerFileBrowserRoutes(mux *http.ServeMux) {
@@ -45,7 +46,7 @@ func (a *App) fileBrowserStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, translate(requestLocale(r), "ui.c1357484b7a9"), http.StatusServiceUnavailable)
 		return
 	}
-	status, err := client.AdminFileBrowser(r.Context(), session)
+	status, err := client.AdminFileBrowser(r.Context(), session, r.URL.Query().Get("details") == "version")
 	if !a.handleSystemMonitorAPIError(w, r, err) {
 		return
 	}
@@ -69,18 +70,23 @@ func (a *App) fileBrowserAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
+	var response any = map[string]bool{"ok": true}
+	var err error
 	switch action {
 	case "start", "stop", "refresh", "availability":
+		err = client.AdminFileBrowserAction(r.Context(), session, action, r.FormValue("availability"))
+	case "update":
+		response, err = client.AdminFileBrowserUpdate(r.Context(), session)
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	if err := client.AdminFileBrowserAction(r.Context(), session, action, r.FormValue("availability")); !a.handleSystemMonitorAPIError(w, r, err) {
+	if !a.handleSystemMonitorAPIError(w, r, err) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 func fileBrowserFrameHeaders(h http.Header) {

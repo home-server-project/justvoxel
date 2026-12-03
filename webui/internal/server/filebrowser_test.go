@@ -29,8 +29,16 @@ func (f *filesTestAPI) Session(_ context.Context, token string) (api.SessionInfo
 	}
 	return api.SessionInfo{Username: username, Role: f.role, MustChange: f.mustChange}, nil
 }
-func (f *filesTestAPI) AdminFileBrowser(context.Context, string) (api.FileBrowserStatus, error) {
-	return api.FileBrowserStatus{Availability: "on-demand", Ready: true, State: "active"}, nil
+func (f *filesTestAPI) AdminFileBrowser(_ context.Context, _ string, includeVersion bool) (api.FileBrowserStatus, error) {
+	status := api.FileBrowserStatus{Availability: "on-demand", Ready: true, State: "active"}
+	if includeVersion {
+		status.Version = "2.0.1-stable"
+	}
+	return status, nil
+}
+func (f *filesTestAPI) AdminFileBrowserUpdate(context.Context, string) (api.FileBrowserUpdateResult, error) {
+	f.actions = append(f.actions, "update")
+	return api.FileBrowserUpdateResult{Result: "activated", FileBrowserVersions: api.FileBrowserVersions{Version: "2.0.2-stable"}}, nil
 }
 func (f *filesTestAPI) AdminFileBrowserAction(_ context.Context, _ string, action string, _ string) error {
 	f.actions = append(f.actions, action)
@@ -156,7 +164,7 @@ func TestFilesAdministratorAndSessionBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range []string{"/files/", "/files/api/login", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability"} {
+		for _, path := range []string{"/files/", "/files/api/login", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
 			method := "GET"
 			if strings.HasPrefix(path, "/api/files/") {
 				method = "POST"
@@ -193,7 +201,7 @@ func TestFilesSecondaryAdministratorDenied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/files/", "/files/api/resources", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability"} {
+	for _, path := range []string{"/files/", "/files/api/resources", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
 		method := "GET"
 		if strings.HasPrefix(path, "/api/files/") {
 			method = "POST"
@@ -207,7 +215,7 @@ func TestFilesSecondaryAdministratorDenied(t *testing.T) {
 	}
 }
 
-func TestFilesRefreshActionBoundary(t *testing.T) {
+func TestFilesRefreshAndUpdateActionBoundary(t *testing.T) {
 	client := &filesTestAPI{role: "administrator"}
 	app, err := New(client, Config{})
 	if err != nil {
@@ -219,6 +227,9 @@ func TestFilesRefreshActionBoundary(t *testing.T) {
 	}{
 		{"refresh", "csrf=token", 200},
 		{"refresh", "", 403},
+		{"update", "csrf=token", 200},
+		{"update", "", 403},
+		{"update", "csrf=wrong", 403},
 		{"restart", "csrf=token", 404},
 		{"other.service", "csrf=token", 404},
 	} {
@@ -229,11 +240,28 @@ func TestFilesRefreshActionBoundary(t *testing.T) {
 			t.Fatalf("%s = %d, want %d", tc.action, rr.Code, tc.want)
 		}
 		if tc.want == 200 {
-			if len(client.actions) != before+1 || client.actions[before] != "refresh" {
+			if len(client.actions) != before+1 || client.actions[before] != tc.action {
 				t.Fatal(client.actions)
+			}
+			if tc.action == "update" && (!strings.Contains(rr.Body.String(), `"result":"activated"`) || !strings.Contains(rr.Body.String(), `"version":"2.0.2-stable"`)) {
+				t.Fatalf("update result wasn't forwarded: %s", rr.Body.String())
 			}
 		} else if len(client.actions) != before {
 			t.Fatal("rejected action forwarded")
+		}
+	}
+}
+
+func TestFilesVersionDetailsAreOptIn(t *testing.T) {
+	app, err := New(&filesTestAPI{role: "administrator"}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "?details=version"} {
+		rr := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rr, authenticatedSystemActionRequest("GET", "/api/files"+query, ""))
+		if rr.Code != 200 || strings.Contains(rr.Body.String(), `"version":"2.0.1-stable"`) != (query != "") {
+			t.Fatalf("unexpected response for %q: %d %s", query, rr.Code, rr.Body.String())
 		}
 	}
 }

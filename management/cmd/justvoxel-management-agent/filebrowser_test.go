@@ -134,7 +134,7 @@ func TestFileBrowserAdministratorOnly(t *testing.T) {
 		s, _ := systemMonitorProfileTestServer(t, role)
 		mux := http.NewServeMux()
 		registerFileBrowserRoutes(mux, s)
-		for _, action := range []string{"", "/start", "/stop", "/refresh", "/availability"} {
+		for _, action := range []string{"", "/start", "/stop", "/refresh", "/availability", "/update"} {
 			method := http.MethodPost
 			if action == "" {
 				method = http.MethodGet
@@ -162,7 +162,7 @@ func TestFileBrowserContainerContract(t *testing.T) {
 	sources := representativeFileBrowserSources()
 	args := fileBrowserContainerArgs(sources)
 	joined := strings.Join(args, " ")
-	for _, want := range []string{fileBrowserImage, "127.0.0.1:61209:8080", "label=disable", "no-new-privileges", "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--user 1000:1000"} {
+	for _, want := range []string{fileBrowserImage, "--name justvoxel-filebrowser --pull=newer", "127.0.0.1:61209:8080", "label=disable", "no-new-privileges", "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--user 1000:1000"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in %s", want, joined)
 		}
@@ -541,5 +541,243 @@ func TestFileBrowserRefreshIsBoundedAndIndependentOfAvailability(t *testing.T) {
 	}
 	if calls != before {
 		t.Fatal("unsupported action ran command")
+	}
+}
+
+func TestFileBrowserVersionDetailsObserveRunningImage(t *testing.T) {
+	s, _ := systemMonitorProfileTestServer(t, roleAdministrator)
+	session := s.sessions["token"]
+	session.Username = systemAdminUsername
+	s.sessions["token"] = session
+	oldCommand, oldHealth := fileBrowserCommand, fileBrowserHealth
+	t.Cleanup(func() { fileBrowserCommand, fileBrowserHealth = oldCommand, oldHealth })
+
+	for _, tc := range []struct {
+		name, state, label, cli, wantVersion, wantCached string
+	}{
+		{name: "label on actual running image", state: "active", label: "2.0.1-stable", wantVersion: "2.0.1-stable"},
+		{name: "version command fallback", state: "active", cli: "FileBrowser Quantum\n\tVersion \t : v2.0.1-stable\n\tCommit : abc123", wantVersion: "v2.0.1-stable"},
+		{name: "missing version", state: "active", cli: "Unknown output"},
+		{name: "stopped cached image", state: "inactive", label: "2.0.2-stable", wantCached: "2.0.2-stable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			details := false
+			fileBrowserHealth = func(context.Context) bool { return tc.state == "active" }
+			fileBrowserCommand = func(_ context.Context, cmd string, args ...string) ([]byte, error) {
+				if cmd == "systemctl" {
+					return []byte(tc.state), nil
+				}
+				if !details || cmd != "podman" {
+					t.Fatalf("unexpected command %s %v", cmd, args)
+				}
+				switch args[0] {
+				case "container":
+					if tc.state != "active" || !reflect.DeepEqual(args, []string{"container", "inspect", "--format", "{{.State.Running}} {{.Image}}", fileBrowserContainer}) {
+						t.Fatalf("unexpected container inspect: %v", args)
+					}
+					return []byte("true running-id"), nil
+				case "image":
+					want := "running-id"
+					if tc.state != "active" {
+						want = fileBrowserImage
+					}
+					if !strings.Contains(args[3], "org.opencontainers.image.version") || args[4] != want {
+						t.Fatalf("unexpected label inspection: %v", args)
+					}
+					return []byte(tc.label), nil
+				case "exec":
+					if tc.state != "active" || tc.label != "" || !reflect.DeepEqual(args, []string{"exec", fileBrowserContainer, "filebrowser", "version"}) {
+						t.Fatalf("unexpected version command: %v", args)
+					}
+					return []byte(tc.cli), nil
+				default:
+					t.Fatalf("unexpected podman command: %v", args)
+					return nil, nil
+				}
+			}
+			readStatus := func(query string) fileBrowserStatus {
+				t.Helper()
+				rr := httptest.NewRecorder()
+				s.fileBrowserGet(rr, systemMonitorProfileRequest("GET", "/v1/admin/filebrowser"+query, nil))
+				var status fileBrowserStatus
+				if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &status) != nil {
+					t.Fatalf("status request failed: %d %s", rr.Code, rr.Body.String())
+				}
+				return status
+			}
+			if status := readStatus(""); status.Version != "" || status.CachedVersion != "" {
+				t.Fatalf("readiness returned version information: %#v", status)
+			}
+			details = true
+			if status := readStatus("?details=version"); status.Version != tc.wantVersion || status.CachedVersion != tc.wantCached {
+				t.Fatalf("unexpected versions: %#v", status)
+			}
+		})
+	}
+}
+
+func TestFileBrowserUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, state, running, cached, remote, result string
+		wantRestart, wantError                             bool
+		pullFails, restartFails, startupFails, wrongImage  bool
+		unhealthy                                          bool
+	}{
+		{name: "same healthy image", mode: "always", running: "old", cached: "old", remote: "old", result: "current"},
+		{name: "same unhealthy image", mode: "on-demand", running: "old", cached: "old", remote: "old", unhealthy: true, wantRestart: true, result: "activated"},
+		{name: "pull before restart", mode: "always", running: "old", cached: "old", remote: "new", wantRestart: true, result: "activated"},
+		{name: "previously downloaded image", mode: "on-demand", running: "old", cached: "new", remote: "new", wantRestart: true, result: "activated"},
+		{name: "registry failure", mode: "on-demand", running: "old", cached: "new", remote: "new", pullFails: true, wantError: true},
+		{name: "failed restart", mode: "always", running: "old", cached: "old", remote: "new", restartFails: true, wantRestart: true, wantError: true},
+		{name: "failed readiness", mode: "on-demand", running: "old", cached: "old", remote: "new", startupFails: true, wantRestart: true, wantError: true},
+		{name: "wrong active image", mode: "always", running: "old", cached: "old", remote: "new", wrongImage: true, wantRestart: true, wantError: true},
+		{name: "on-demand stopped", mode: "on-demand", state: "inactive", cached: "old", remote: "new", result: "downloaded"},
+		{name: "always available stopped", mode: "always", state: "inactive", cached: "old", remote: "new", wantRestart: true, result: "activated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, store := systemMonitorProfileTestServer(t, roleAdministrator)
+			session := s.sessions["token"]
+			session.Username = systemAdminUsername
+			s.sessions["token"] = session
+			if _, err := store.db.Exec("UPDATE filebrowser_settings SET availability = ? WHERE id = 1", tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			oldCommand, oldHealth := fileBrowserCommand, fileBrowserHealth
+			t.Cleanup(func() { fileBrowserCommand, fileBrowserHealth = oldCommand, oldHealth })
+			state, running, cached := tc.state, tc.running, tc.cached
+			if state == "" {
+				state = "active"
+			}
+			observed, pulled, inspected, restarted, readyChecked := false, false, false, false, false
+			fileBrowserHealth = func(context.Context) bool {
+				ready := state == "active" && (!tc.unhealthy || restarted)
+				readyChecked = readyChecked || ready
+				return ready
+			}
+			fileBrowserCommand = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Fatal("unbounded update command")
+				}
+				command := cmd + " " + strings.Join(args, " ")
+				switch command {
+				case "systemctl show --property=ActiveState --value " + fileBrowserUnit:
+					return []byte(state), nil
+				case "systemctl show --property=Job --value " + fileBrowserUnit:
+					return []byte("0"), nil
+				case "podman container inspect --format {{.State.Running}} {{.Image}} " + fileBrowserContainer:
+					observed = true
+					return []byte("true sha256:" + running), nil
+				case "podman pull " + fileBrowserImage:
+					if tc.running != "" && !observed {
+						t.Fatal("pulled before observing the running image")
+					}
+					pulled = true
+					if tc.pullFails {
+						return nil, errors.New("registry unavailable")
+					}
+					cached = tc.remote
+					return nil, nil
+				case "podman image inspect --format {{.ID}} " + fileBrowserImage:
+					if !pulled {
+						t.Fatal("checked the floating tag before pull")
+					}
+					inspected = true
+					return []byte(cached), nil
+				case "systemctl restart " + fileBrowserUnit:
+					if !pulled || !inspected || restarted || tc.pullFails {
+						t.Fatal("unexpected restart")
+					}
+					restarted = true
+					if tc.restartFails {
+						return nil, errors.New("restart failed")
+					}
+					state, running = "active", cached
+					if tc.startupFails {
+						state = "failed"
+					}
+					if tc.wrongImage {
+						running = "other"
+					}
+					return nil, nil
+				default:
+					if cmd != "podman" || len(args) != 5 || args[0] != "image" || args[1] != "inspect" ||
+						!strings.Contains(args[3], "org.opencontainers.image.version") || args[4] != cached {
+						t.Fatalf("unexpected update command: %s", command)
+					}
+					if tc.result != "downloaded" && !readyChecked {
+						t.Fatal("reported running version before readiness")
+					}
+					return []byte("version-" + args[4]), nil
+				}
+			}
+			mux := http.NewServeMux()
+			registerFileBrowserRoutes(mux, s)
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, systemMonitorProfileRequest("POST", "/v1/admin/filebrowser/update", nil))
+			if !pulled || restarted != tc.wantRestart {
+				t.Fatalf("pull = %v, restart = %v", pulled, restarted)
+			}
+			if mode, err := store.readFileBrowserAvailability(); err != nil || mode != tc.mode {
+				t.Fatalf("availability changed: %q %v", mode, err)
+			}
+			if tc.wantError {
+				if rr.Code != http.StatusServiceUnavailable {
+					t.Fatalf("failure returned %d %s", rr.Code, rr.Body.String())
+				}
+				return
+			}
+			var result fileBrowserUpdateResult
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &result) != nil || result.Result != tc.result {
+				t.Fatalf("unexpected result %d %s", rr.Code, rr.Body.String())
+			}
+			wantVersion := "version-" + tc.remote
+			if tc.result == "downloaded" {
+				if result.CachedVersion != wantVersion || result.Version != "" || state != "inactive" {
+					t.Fatalf("stopped service result: %#v, state %q", result, state)
+				}
+			} else if result.Version != wantVersion || result.CachedVersion != "" || !readyChecked {
+				t.Fatalf("running result: %#v, ready %v", result, readyChecked)
+			}
+		})
+	}
+}
+
+func TestFileBrowserUpdateRefusesPendingServiceJob(t *testing.T) {
+	s, _ := systemMonitorProfileTestServer(t, roleAdministrator)
+	oldCommand := fileBrowserCommand
+	t.Cleanup(func() { fileBrowserCommand = oldCommand })
+	fileBrowserCommand = func(_ context.Context, cmd string, args ...string) ([]byte, error) {
+		switch cmd + " " + strings.Join(args, " ") {
+		case "systemctl show --property=ActiveState --value " + fileBrowserUnit:
+			return []byte("inactive"), nil
+		case "systemctl show --property=Job --value " + fileBrowserUnit:
+			return []byte("42"), nil
+		default:
+			t.Fatalf("update issued %s %v during a pending job", cmd, args)
+			return nil, nil
+		}
+	}
+	if _, err := s.updateFileBrowser(context.Background()); err == nil {
+		t.Fatal("update accepted a pending service job")
+	}
+}
+
+func TestFileBrowserUpdateReadinessDeadline(t *testing.T) {
+	oldCommand, oldHealth := fileBrowserCommand, fileBrowserHealth
+	t.Cleanup(func() { fileBrowserCommand, fileBrowserHealth = oldCommand, oldHealth })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fileBrowserCommand = func(_ context.Context, cmd string, args ...string) ([]byte, error) {
+		if cmd != "systemctl" || !reflect.DeepEqual(args, []string{"show", "--property=ActiveState", "--value", fileBrowserUnit}) {
+			t.Fatalf("unexpected readiness command: %s %v", cmd, args)
+		}
+		return []byte("active"), nil
+	}
+	fileBrowserHealth = func(context.Context) bool {
+		cancel()
+		return false
+	}
+	if err := waitForFileBrowserImage(ctx, "new"); err == nil {
+		t.Fatal("readiness timeout was reported as success")
 	}
 }

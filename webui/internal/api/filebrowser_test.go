@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdminFileBrowserActionsAreExplicit(t *testing.T) {
@@ -31,5 +32,25 @@ func TestAdminFileBrowserActionsAreExplicit(t *testing.T) {
 	}
 	if calls != 4 {
 		t.Fatalf("unbounded actions sent %d requests", calls)
+	}
+}
+
+func TestAdminFileBrowserUpdateUsesFixedRouteAndOwnTimeout(t *testing.T) {
+	client := &Client{http: &http.Client{Timeout: 10 * time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/v1/admin/filebrowser/update" || r.Body != nil || r.Header.Get("Authorization") != "Bearer session-token" {
+			t.Fatalf("unexpected update request: %s %s", r.Method, r.URL)
+		}
+		deadline, ok := r.Context().Deadline()
+		if remaining := time.Until(deadline); !ok || remaining < 9*time.Minute || remaining > 10*time.Minute {
+			t.Fatalf("unexpected update timeout: %v", remaining)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":"activated","version":"2.0.2-stable"}`))}, nil
+	})}}
+	result, err := client.AdminFileBrowserUpdate(context.Background(), "session-token")
+	if err != nil || result.Result != "activated" || result.Version != "2.0.2-stable" {
+		t.Fatalf("update result = %#v, %v", result, err)
+	}
+	if client.http.Timeout != 10*time.Second {
+		t.Fatal("update changed the timeout for other API calls")
 	}
 }

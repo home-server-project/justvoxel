@@ -9189,11 +9189,20 @@ if (filesDialog) {
   const settingsToggle = filesDialog.querySelector("[data-files-settings-toggle]");
   const settingsStatus = settings.querySelector("[data-files-settings-status]");
   const modes = [...settings.querySelectorAll("[data-files-mode]")];
+  const update = settings.querySelector("[data-files-update]");
+  const updateStatus = settings.querySelector("[data-files-update-status]");
+  const refreshButton = filesDialog.querySelector("[data-files-refresh]");
+  const version = settings.querySelector("[data-files-version]");
+  const cachedRow = settings.querySelector("[data-files-cached-row]");
+  const cachedVersion = settings.querySelector("[data-files-cached-version]");
   let mode = "on-demand";
   let generation = 0;
+  let opening = false;
+  let settingsBusy = false;
+  let updateGeneration = null;
   let pending = Promise.resolve();
-  const request = async (action, availability) => {
-    const response = await fetch(action ? `/api/files/${action}` : "/api/files", {
+  const request = async (action, availability, includeVersion = false) => {
+    const response = await fetch(action ? `/api/files/${action}` : includeVersion ? "/api/files?details=version" : "/api/files", {
       method: action ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
       ...(action ? { body: new URLSearchParams({ csrf: filesDialog.querySelector("[data-files-csrf]").value, availability: availability || "" }) } : {}),
     });
@@ -9210,6 +9219,17 @@ if (filesDialog) {
     mode = value;
     modes.forEach(input => { input.checked = input.value === mode; });
   };
+  const showVersions = status => {
+    version.textContent = status.version || jvT("ui.ca1844969742");
+    cachedVersion.textContent = status.cached_version || "";
+    cachedRow.hidden = !status.cached_version;
+  };
+  const syncControls = () => {
+    modes.forEach(control => { control.disabled = settingsBusy; });
+    update.disabled = settingsBusy || opening;
+    refreshButton.disabled = retry.disabled = updateGeneration !== null;
+    settingsToggle.disabled = settingsBusy;
+  };
   const displayError = message => {
     frame.hidden = true;
     frame.removeAttribute("src");
@@ -9217,9 +9237,17 @@ if (filesDialog) {
     retry.hidden = false;
   };
   let retryRefresh = false;
+  const connectFrame = () => {
+    jvNotify(state);
+    retry.hidden = true;
+    frame.src = "/files/";
+    frame.hidden = false;
+  };
   const openFiles = async (refresh = false) => {
     retryRefresh = refresh;
     const ticket = ++generation;
+    opening = true;
+    syncControls();
     frame.hidden = true;
     frame.removeAttribute("src");
     retry.hidden = true;
@@ -9244,17 +9272,25 @@ if (filesDialog) {
         if (!status.ready && status.state === "failed") throw new Error(jvT("ui.6df217d4f82f"));
       }
       if (ticket !== generation || !filesDialog.open) return;
-      jvNotify(state);
-      frame.src = "/files/";
-      frame.hidden = false;
+      connectFrame();
     } catch (error) {
       if (ticket === generation && filesDialog.open) displayError(error.message);
+    } finally {
+      if (ticket === generation) {
+        opening = false;
+        syncControls();
+      }
     }
   };
   const workspace = setupWorkspaceWindow(filesDialog, {
-    onOpen: () => { void openFiles(); },
+    onOpen: () => {
+      if (updateGeneration !== generation) void openFiles();
+    },
     onClose: () => {
       ++generation;
+      opening = false;
+      syncControls();
+      if (settings.open) settings.close();
       frame.hidden = true;
       frame.removeAttribute("src");
       // Agent rereads the authoritative mode. It stops only in on-demand mode,
@@ -9271,28 +9307,44 @@ if (filesDialog) {
     workspace.open();
   });
   filesDialog.querySelector("[data-files-close]").addEventListener("click", () => workspace.close());
-  filesDialog.querySelector("[data-files-refresh]").addEventListener("click", () => {
-    void openFiles(true);
+  refreshButton.addEventListener("click", () => {
+    if (updateGeneration === null) void openFiles(true);
   });
-  retry.addEventListener("click", () => void openFiles(retryRefresh));
+  retry.addEventListener("click", () => {
+    if (updateGeneration === null) void openFiles(retryRefresh);
+  });
   settings.querySelector("[data-files-settings-dismiss]").addEventListener("click", () => settings.close());
   let retryAvailability = false;
   settingsToggle.addEventListener("click", async () => {
-    jvNotify(settingsStatus, "busy", jvT("ui.1fcebcdd5073"));
-    modes.forEach(control => { control.disabled = true; });
+    if (settingsBusy || !filesDialog.open || settings.open) return;
     settings.showModal();
+    const ticket = generation;
+    settingsBusy = true;
+    syncControls();
+    showVersions({});
+    jvNotify(updateStatus);
+    jvNotify(settingsStatus, "busy", jvT("ui.1fcebcdd5073"));
     try {
       await pending;
-      selectMode((await request()).availability);
+      const status = await request(null, null, true);
+      if (ticket !== generation || !filesDialog.open) return;
+      selectMode(status.availability);
+      showVersions(status);
       jvNotify(settingsStatus);
-    } catch (error) { jvNotify(settingsStatus, "error", error.message); }
-    finally { modes.forEach(control => { control.disabled = false; }); }
+    } catch (error) {
+      if (ticket === generation && filesDialog.open) jvNotify(settingsStatus, "error", error.message);
+    } finally {
+      settingsBusy = false;
+      syncControls();
+    }
   });
   modes.forEach(input => input.addEventListener("change", async () => {
+    if (settingsBusy) return;
     const previous = mode;
     retryAvailability = false;
     selectMode(input.value);
-    modes.forEach(control => { control.disabled = true; });
+    settingsBusy = true;
+    syncControls();
     jvNotify(settingsStatus, "busy", jvT("ui.23e39291d613"));
     try {
       await mutate("availability", input.value);
@@ -9304,13 +9356,65 @@ if (filesDialog) {
       catch { selectMode(previous); }
       retryAvailability = true;
       jvNotify(settingsStatus, "error", jvT("ui.6e507aba2cd0"));
-    } finally { modes.forEach(control => { control.disabled = false; }); }
+    } finally {
+      settingsBusy = false;
+      syncControls();
+    }
   }));
   // A selected radio remains active; clicking it again safely reapplies a
   // preference after an earlier service-control failure.
   modes.forEach(input => input.addEventListener("click", () => {
     if (!input.disabled && input.checked && input.value === mode && retryAvailability) input.dispatchEvent(new Event("change"));
   }));
+  update.addEventListener("click", async () => {
+    if (settingsBusy || opening || !settings.open || !filesDialog.open) return;
+    const ticket = generation;
+    const stillOpen = () => ticket === generation && filesDialog.open;
+    settingsBusy = true;
+    updateGeneration = ticket;
+    syncControls();
+    jvNotify(updateStatus, "busy", jvT("filebrowser.update.processing"));
+    try {
+      const status = await mutate("update");
+      if (!stillOpen()) return;
+      showVersions(status);
+      switch (status.result) {
+        case "activated":
+          retryRefresh = false;
+          connectFrame();
+          jvNotify(updateStatus, "", jvT("filebrowser.update.activated"));
+          break;
+        case "current":
+          if (frame.hidden) connectFrame();
+          jvNotify(updateStatus, "", jvT("filebrowser.update.current"));
+          break;
+        case "downloaded":
+          jvNotify(updateStatus, "", jvT("filebrowser.update.downloaded"));
+          break;
+        default:
+          throw new Error("Unexpected File Browser update result");
+      }
+    } catch {
+      if (!stillOpen()) return;
+      const message = jvT("filebrowser.update.failed");
+      jvNotify(updateStatus, "error", message);
+      try {
+        const status = await request(null, null, true);
+        if (!stillOpen()) return;
+        showVersions(status);
+        if (!status.ready) {
+          retryRefresh = false;
+          displayError(message);
+        }
+      } catch {
+        if (stillOpen()) showVersions({});
+      }
+    } finally {
+      settingsBusy = false;
+      updateGeneration = null;
+      syncControls();
+    }
+  });
   const restoreFiles = () => {
     if (readWorkspaceWindowState("files").open && document.body.classList.contains("primary-administrator")) workspace.open();
   };

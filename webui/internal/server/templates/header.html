@@ -743,6 +743,14 @@
         <label><input type="radio" name="filebrowser-availability" value="always" data-files-mode><span><strong>{{t "ui.0fda37724cde"}}</strong><small class="muted">{{t "ui.ee72fa971caf"}}</small></span></label>
       </div>
       <p data-files-settings-status role="status"></p>
+      <h3>{{t "filebrowser.update.title"}}</h3>
+      <p><strong>{{t "filebrowser.update.installed"}}</strong> <span data-files-version>{{t "ui.ca1844969742"}}</span><br>
+        <span data-files-cached-row hidden><strong>{{t "filebrowser.update.cached"}}</strong> <span data-files-cached-version></span><br></span>
+        <strong>{{t "filebrowser.update.channel"}}</strong> stable-slim</p>
+      <p>{{t "filebrowser.update.description"}} {{t "filebrowser.update.transfers"}}</p>
+      <p><a href="https://github.com/gtsteffaniak/filebrowser/releases" target="_blank" rel="noopener noreferrer">{{t "filebrowser.update.notes"}}</a></p>
+      <div class="action-row"><button type="button" data-files-update disabled>{{t "filebrowser.update.button"}}</button></div>
+      <p data-files-update-status role="status"></p>
       <div class="action-row"><button class="secondary" type="button" data-files-settings-dismiss>{{t "ui.7d9eb7acb13e"}}</button></div>
     </div>
   </dialog>
