@@ -2,19 +2,30 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type deleteFixture struct {
-	f           *instanceActivationFixture
-	failRemove  bool
-	backupState string
-	removed     bool
+	f                 *instanceActivationFixture
+	failRemove        bool
+	backupState       string
+	removed           bool
+	failInspect       bool
+	dataIdentity      string
+	playerQueries     int
+	joinOnSecondQuery bool
+	stopRequests      int
+	stopResult        string
+	javaSignals       int
+	nativeStops       int
+	warnings          []string
 }
 
 func newDeleteFixture(t *testing.T) *deleteFixture {
@@ -66,7 +77,7 @@ func newDeleteFixtureWithPlacement(t *testing.T, separate bool, native ...bool) 
 		f.configs[0] = c
 	}
 	f.activateBoth()
-	d := &deleteFixture{f: f, backupState: "inactive"}
+	d := &deleteFixture{f: f, backupState: "inactive", dataIdentity: "1:2"}
 	oldUnits := instanceBackupUnits
 	instanceBackupUnits = t.TempDir()
 	t.Cleanup(func() { instanceBackupUnits = oldUnits })
@@ -85,12 +96,15 @@ func newDeleteFixtureWithPlacement(t *testing.T, separate bool, native ...bool) 
 				t.Fatal("wrong deletion target", args)
 			}
 			if args[3] == "inspect" {
-				return []byte(`{"identity":"1:2"}`), nil
+				if d.failInspect {
+					return nil, errors.New("unverified storage")
+				}
+				return json.Marshal(map[string]string{"identity": d.dataIdentity})
 			}
 			if args[3] != "remove" {
 				t.Fatal(args)
 			}
-			if d.failRemove {
+			if d.failRemove || args[12] != d.dataIdentity {
 				return nil, errors.New("private /host/world credential=secret")
 			}
 			if _, e := os.Stat(filepath.Join(f.backend.store.directory, id+".json")); e != nil && !d.removed {
@@ -107,6 +121,59 @@ func newDeleteFixtureWithPlacement(t *testing.T, separate bool, native ...bool) 
 			}
 			d.removed = true
 			return nil, nil
+		}
+		if command == "systemctl" && len(args) == 4 && args[0] == "--no-block" && args[1] == "stop" {
+			d.stopRequests++
+			if args[3] != "minecraft-"+id+".service" {
+				t.Fatal("wrong shutdown target", args)
+			}
+			switch d.stopResult {
+			case "command_failed":
+				return nil, errors.New("stop request failed")
+			case "unconfirmed":
+				f.states[id] = "deactivating"
+				return nil, nil
+			case "abnormal_exit":
+				f.states[id], f.containers[id] = "failed", "exited"
+				return nil, nil
+			case "storage_replaced":
+				d.dataIdentity = "1:3"
+			case "backup_started":
+				d.backupState = "active"
+			}
+		}
+		if command == "podman" && len(args) == 4 && args[0] == "exec" {
+			if args[1] != "minecraft-"+id {
+				t.Fatal("wrong console target", args)
+			}
+			switch {
+			case args[3] == "list":
+				d.playerQueries++
+				if d.joinOnSecondQuery && d.playerQueries == 2 {
+					f.players = "There are 1 of a max of 20 players online: Alex"
+				}
+				if args[2] == "send-command" {
+					return nil, nil
+				}
+			case args[3] == "stop" && args[2] == "send-command":
+				d.nativeStops++
+				return nil, nil
+			case strings.HasPrefix(args[3], "say Server shutting down"):
+				d.warnings = append(d.warnings, args[3])
+				return nil, nil
+			}
+		}
+		if command == "podman" && len(args) == 4 && args[0] == "kill" {
+			if args[2] != "SIGUSR1" || args[3] != "minecraft-"+id {
+				t.Fatal("wrong graceful shutdown signal or target", args)
+			}
+			d.javaSignals++
+		}
+		if command == "podman" && len(args) == 6 && args[0] == "logs" && f.configs[0].Software == "bedrock" {
+			if args[5] != "minecraft-"+id {
+				t.Fatal("wrong Bedrock player query target", args)
+			}
+			return []byte("[INFO] There are 0/20 players online:"), nil
 		}
 		if command == "systemctl" && len(args) > 1 && args[0] == "show" && args[1] == "--property=Job" {
 			return []byte("0\n"), nil
@@ -159,11 +226,11 @@ func TestInstanceDeleteExactScopeAndRetainedIdentity(t *testing.T) {
 		}
 		before[path] = string(v)
 	}
-	if e = b.deleteInstance(context.Background(), id, "JV Paper"); e != nil {
+	if e = b.deleteInstanceGracefully(context.Background(), id, "JV Paper", false); e != nil {
 		t.Fatal(e)
 	}
-	if !d.removed {
-		t.Fatal("data not removed")
+	if !d.removed || d.stopRequests != 0 || d.javaSignals != 0 || d.playerQueries != 0 {
+		t.Fatal("stopped instance should retire without any shutdown or player query")
 	}
 	parent := filepath.Dir(instanceStorageFor(f.snapshot, id).DataPath)
 	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
@@ -198,11 +265,12 @@ func TestInstanceDeleteExactScopeAndRetainedIdentity(t *testing.T) {
 	}
 }
 func TestInstanceDeleteRefusesBeforeDurableIntent(t *testing.T) {
-	for _, scenario := range []string{"invalid", "legacy", "wrong_name", "stale_name", "running", "starting", "stopping", "unknown", "backup_active", "backup_job", "backup_recovery", "activation_recovery", "schedule_recovery", "restore_recovery"} {
+	for _, scenario := range []string{"invalid", "legacy", "wrong_name", "stale_name", "starting", "stopping", "unknown", "failed", "backup_active", "backup_job", "service_job", "backup_recovery", "activation_recovery", "schedule_recovery", "restore_recovery", "storage_identity"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := newDeleteFixture(t)
 			f, b := d.f, d.f.backend
 			id, name := f.configs[0].ID, "JV Paper"
+			f.states[id], f.containers[id] = "active", "running"
 			switch scenario {
 			case "invalid":
 				id = "../legacy"
@@ -214,15 +282,14 @@ func TestInstanceDeleteRefusesBeforeDurableIntent(t *testing.T) {
 				if _, e := b.store.renameInstance(id, "Renamed", ""); e != nil {
 					t.Fatal(e)
 				}
-			case "running":
-				f.states[id] = "active"
-				f.containers[id] = "running"
 			case "starting":
 				f.states[id] = "activating"
 			case "stopping":
 				f.states[id] = "deactivating"
 			case "unknown":
 				f.states[id] = "unknown"
+			case "failed":
+				f.states[id], f.containers[id] = "failed", "exited"
 			case "backup_active":
 				d.backupState = "active"
 			case "backup_job":
@@ -230,6 +297,14 @@ func TestInstanceDeleteRefusesBeforeDurableIntent(t *testing.T) {
 				b.command = func(ctx context.Context, c string, a ...string) ([]byte, error) {
 					if c == "systemctl" && strings.Contains(strings.Join(a, " "), "minecraft-backup-") {
 						return []byte("LoadState=loaded\nActiveState=inactive\nJob=123\n"), nil
+					}
+					return base(ctx, c, a...)
+				}
+			case "service_job":
+				base := b.command
+				b.command = func(ctx context.Context, c string, a ...string) ([]byte, error) {
+					if c == "systemctl" && len(a) > 1 && a[1] == "--property=Job" {
+						return []byte("123\n"), nil
 					}
 					return base(ctx, c, a...)
 				}
@@ -251,12 +326,14 @@ func TestInstanceDeleteRefusesBeforeDurableIntent(t *testing.T) {
 				if e := b.writeJSON(filepath.Join(dir, "restore-journal.json"), map[string]any{}, false); e != nil {
 					t.Fatal(e)
 				}
+			case "storage_identity":
+				d.failInspect = true
 			}
-			if e := b.deleteInstance(context.Background(), id, name); e == nil {
+			if e := b.deleteInstanceGracefully(context.Background(), id, name, true); e == nil {
 				t.Fatal("unsafe deletion accepted")
 			}
-			if d.removed {
-				t.Fatal("world removal before refusal")
+			if d.removed || d.stopRequests != 0 || d.javaSignals != 0 || d.playerQueries != 0 {
+				t.Fatal("preflight refusal reached shutdown or world removal")
 			}
 			if _, e := os.Stat(b.deletePath(f.configs[0].ID)); !errors.Is(e, os.ErrNotExist) {
 				t.Fatal("intent published on failed preflight")
@@ -264,12 +341,148 @@ func TestInstanceDeleteRefusesBeforeDurableIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestInstanceDeleteGracefullyStopsEmptyServer(t *testing.T) {
+	for _, edition := range []string{"Java", "Bedrock"} {
+		t.Run(edition, func(t *testing.T) {
+			native := edition == "Bedrock"
+			d := newDeleteFixtureWithPlacement(t, false, native)
+			f, id, sibling := d.f, d.f.configs[0].ID, d.f.configs[1].ID
+			for _, running := range []string{id, sibling} {
+				f.states[running], f.containers[running] = "active", "running"
+			}
+			f.backend.pause = func(context.Context, time.Duration) error {
+				t.Fatal("an empty server should stop without a warning countdown")
+				return nil
+			}
+			if err := f.backend.deleteInstanceGracefully(context.Background(), id, "JV Paper", false); err != nil {
+				t.Fatal(err)
+			}
+			if !d.removed || d.stopRequests != 1 || d.playerQueries != 2 || len(d.warnings) != 0 ||
+				d.javaSignals+d.nativeStops != 1 || (d.nativeStops == 1) != native {
+				t.Fatalf("wrong graceful deletion sequence: removed=%v stops=%d queries=%d warnings=%v Java signals=%d native stops=%d", d.removed, d.stopRequests, d.playerQueries, d.warnings, d.javaSignals, d.nativeStops)
+			}
+			if f.states[sibling] != "active" || f.containers[sibling] != "running" {
+				t.Fatal("sibling was interrupted")
+			}
+		})
+	}
+}
+
+func TestInstanceDeleteConfirmationRechecksAndWarns(t *testing.T) {
+	d := newDeleteFixture(t)
+	f, b, id := d.f, d.f.backend, d.f.configs[0].ID
+	oldBackend, oldLock, oldExclusion := instanceRuntimes, pluginRuntimeLockPath, instanceRestoreExclusionPath
+	instanceRuntimes = b
+	pluginRuntimeLockPath = filepath.Join(t.TempDir(), "maintenance.lock")
+	instanceRestoreExclusionPath = filepath.Join(t.TempDir(), "restore-exclusion.lock")
+	t.Cleanup(func() {
+		instanceRuntimes, pluginRuntimeLockPath, instanceRestoreExclusionPath = oldBackend, oldLock, oldExclusion
+	})
+	s := surfaceTestServer(t, roleAdministrator)
+	attachTestOperationStore(t, s, openTestOperationStore(t))
+	send := func(body string) *httptest.ResponseRecorder {
+		r := surfaceRequest("POST", "/", body)
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		s.instanceDelete(w, r)
+		return w
+	}
+	f.states[id], f.containers[id] = "active", "running"
+	f.players = "There are 1 of a max of 20 players online: Alex"
+	w := send(`{"confirm_name":"JV Paper"}`)
+	var response minecraftActionResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.OK ||
+		!response.ConfirmationRequired || response.Reason != "players_online" || response.Action != "delete" ||
+		response.ID != id || response.Online != 1 || len(response.Players) != 1 || response.Players[0] != "Alex" {
+		t.Fatal("wrong player confirmation response", w.Code, w.Body.String())
+	}
+	assertDeleteUnpublished(t, d)
+	if d.stopRequests != 0 || d.javaSignals != 0 || len(d.warnings) != 0 || f.states[id] != "active" || f.containers[id] != "running" {
+		t.Fatal("confirmation interrupted the running server")
+	}
+	f.players = "There are 2 of a max of 20 players online: Alex, Steve"
+	var elapsed time.Duration
+	b.pause = func(_ context.Context, delay time.Duration) error {
+		if d.stopRequests != 0 || d.javaSignals != 0 {
+			t.Fatal("stopped before warning countdown completed")
+		}
+		elapsed += delay
+		return nil
+	}
+	w = send(`{"confirm_name":"JV Paper","confirm_players":true}`)
+	response = minecraftActionResponse{}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || !response.OK ||
+		response.ID != id || response.ConfirmationRequired || !d.removed || d.playerQueries != 2 || d.javaSignals != 1 ||
+		d.stopRequests != 1 || elapsed != time.Minute || len(d.warnings) != 9 ||
+		d.warnings[0] != "say Server shutting down in 60 seconds" || d.warnings[8] != "say Server shutting down in 1 second" {
+		t.Fatal("confirmed request did not recheck players and finish with the warning countdown", w.Code, w.Body.String(), d.warnings)
+	}
+}
+
+func TestInstanceDeleteRequiresConfirmationWhenPlayerJoins(t *testing.T) {
+	d := newDeleteFixture(t)
+	f, id := d.f, d.f.configs[0].ID
+	f.states[id], f.containers[id] = "active", "running"
+	d.joinOnSecondQuery = true
+	var confirmation *instancePlayersConfirmation
+	err := f.backend.deleteInstanceGracefully(context.Background(), id, "JV Paper", false)
+	if !errors.As(err, &confirmation) || confirmation.Players.Online != 1 ||
+		d.playerQueries != 2 || d.stopRequests != 0 || d.javaSignals != 0 || len(d.warnings) != 0 {
+		t.Fatal("new player was not protected by explicit confirmation", err)
+	}
+	assertDeleteUnpublished(t, d)
+}
+
+func TestInstanceDeleteNeverRetiresAfterUnsafeShutdown(t *testing.T) {
+	for _, scenario := range []string{"unknown_players", "command_failed", "unconfirmed", "abnormal_exit", "storage_replaced", "backup_started"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := newDeleteFixture(t)
+			f, b, id := d.f, d.f.backend, d.f.configs[0].ID
+			f.states[id], f.containers[id] = "active", "running"
+			d.stopResult = scenario
+			if scenario == "unknown_players" {
+				f.players = "Unknown console response"
+			}
+			b.pause = func(context.Context, time.Duration) error { return context.DeadlineExceeded }
+			if err := b.deleteInstanceGracefully(context.Background(), id, "JV Paper", true); err == nil {
+				t.Fatal("unsafe deletion accepted")
+			}
+			assertDeleteUnpublished(t, d)
+			if (d.stopRequests == 0) != (scenario == "unknown_players") || d.javaSignals != d.stopRequests {
+				t.Fatal("wrong shutdown behavior", d.stopRequests, d.javaSignals)
+			}
+			for _, call := range f.calls {
+				if strings.Contains(call, "reset-failed") {
+					t.Fatal("abnormal exit was normalized into permission to delete")
+				}
+			}
+		})
+	}
+}
+
+func assertDeleteUnpublished(t *testing.T, d *deleteFixture) {
+	t.Helper()
+	b, id := d.f.backend, d.f.configs[0].ID
+	record, err := b.readRecord(id)
+	if err != nil || b.verifyLive(record) != nil || d.removed {
+		t.Fatal("deletion changed committed state before it was safe", err)
+	}
+	if _, err = os.Stat(record.Storage.DataPath); err != nil {
+		t.Fatal("world directory changed", err)
+	}
+	if _, err = os.Stat(b.deletePath(id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("delete intent published before it was safe", err)
+	}
+}
+
 func TestInstanceDeleteInterruptedRetrySameID(t *testing.T) {
 	d := newDeleteFixture(t)
 	b := d.f.backend
 	id := d.f.configs[0].ID
 	d.failRemove = true
-	if e := b.deleteInstance(context.Background(), id, "JV Paper"); e == nil {
+	d.f.states[id], d.f.containers[id] = "active", "running"
+	if e := b.deleteInstanceGracefully(context.Background(), id, "JV Paper", false); e == nil {
 		t.Fatal("interruption reported success")
 	}
 	j, e := b.deleteJournal(id)
@@ -279,15 +492,18 @@ func TestInstanceDeleteInterruptedRetrySameID(t *testing.T) {
 	if _, e := os.Stat(filepath.Join(b.store.directory, id+".json")); e != nil {
 		t.Fatal("identity retired early")
 	}
-	if e := b.deleteInstance(context.Background(), d.f.configs[1].ID, "JV Vanilla"); e == nil {
+	if e := b.deleteInstanceGracefully(context.Background(), d.f.configs[1].ID, "JV Vanilla", false); e == nil {
 		t.Fatal("retry affected another ID")
 	}
-	if e := b.deleteInstance(context.Background(), id, "Changed name"); e == nil {
+	if e := b.deleteInstanceGracefully(context.Background(), id, "Changed name", false); e == nil {
 		t.Fatal("retry bypassed confirmation")
 	}
 	d.failRemove = false
-	if e := b.deleteInstance(context.Background(), id, "JV Paper"); e != nil {
+	if e := b.deleteInstanceGracefully(context.Background(), id, "JV Paper", false); e != nil {
 		t.Fatal(e)
+	}
+	if !d.removed || d.stopRequests != 1 || d.playerQueries != 2 {
+		t.Fatal("retry repeated shutdown or failed to retire")
 	}
 }
 func TestInstanceDeleteAuthorizationAndStrictJSON(t *testing.T) {
@@ -307,6 +523,9 @@ func TestInstanceDeleteAuthorizationAndStrictJSON(t *testing.T) {
 	defer instanceBackupWorkerMu.Unlock()
 	for _, body := range []string{
 		`{"confirm_name":"JV Paper","path":"/private"}`,
+		`{"confirm_name":"JV Paper","confirm_players":"true"}`,
+		`{"confirm_name":"JV Paper","confirm_players":null}`,
+		`{"confirm_name":"JV Paper","confirm_players":1}`,
 		`{"confirm_name":"JV Paper"} {}`,
 		`{}`, `{"confirm_name":null}`, `{"confirm_name":4}`, `{"confirm_name":true}`, `{"confirm_name":[]}`,
 		`{"confirm_name":"JV Paper"} true`, `{"confirm_name":"JV Paper"} trailing`,
@@ -325,7 +544,7 @@ func TestInstanceDeleteAuthorizationAndStrictJSON(t *testing.T) {
 			}
 		})
 	}
-	for _, body := range []string{`{"confirm_name":"JV Paper"}`, "{\"confirm_name\":\"JV Paper\"} \n\t"} {
+	for _, body := range []string{`{"confirm_name":"JV Paper"}`, "{\"confirm_name\":\"JV Paper\"} \n\t", `{"confirm_name":"JV Paper","confirm_players":false}`, `{"confirm_name":"JV Paper","confirm_players":true}`} {
 		s := surfaceTestServer(t, roleAdministrator)
 		r := surfaceRequest("POST", "/", body)
 		r.SetPathValue("id", "jv-a1b2c3")
@@ -344,13 +563,15 @@ func TestInstanceDeleteLockConflictDoesNotMutate(t *testing.T) {
 	s := surfaceTestServer(t, roleAdministrator)
 	store := openTestOperationStore(t)
 	attachTestOperationStore(t, s, store)
+	id := d.f.configs[0].ID
+	d.f.states[id], d.f.containers[id] = "active", "running"
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	r := surfaceRequest("POST", "/", `{"confirm_name":"JV Paper"}`)
 	r.SetPathValue("id", d.f.configs[0].ID)
 	w := httptest.NewRecorder()
 	s.instanceDelete(w, r)
-	if w.Code != 409 || d.removed {
+	if w.Code != 409 || d.removed || d.stopRequests != 0 || d.playerQueries != 0 {
 		t.Fatal("lock contention mutated selected server", w.Code)
 	}
 	for _, secret := range []string{"/host/", "credential=", "rcon_password"} {

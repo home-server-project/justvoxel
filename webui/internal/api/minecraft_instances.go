@@ -193,20 +193,33 @@ func (c *Client) RenameMinecraftInstance(ctx context.Context, session, id, name 
 		DisplayName string `json:"display_name"`
 	}{name}, nil)
 }
-func (c *Client) DeleteMinecraftInstance(ctx context.Context, session, id, name string) error {
+
+type MinecraftInstanceDeleteResponse struct {
+	MinecraftActionResponse
+	ID string `json:"id"`
+}
+
+func (c *Client) DeleteMinecraftInstance(ctx context.Context, session, id, name string, confirmPlayers bool) (MinecraftInstanceDeleteResponse, error) {
 	client := *c.http
-	client.Timeout = 310 * time.Second
+	client.Timeout = 430 * time.Second
 	caller := &Client{http: &client}
-	var out struct {
-		OK bool `json:"ok"`
-	}
+	var out MinecraftInstanceDeleteResponse
 	err := caller.do(ctx, http.MethodPost, "/v1/minecraft/instances/"+url.PathEscape(id)+"/delete", session, struct {
-		ConfirmName string `json:"confirm_name"`
-	}{name}, &out)
-	if err == nil && !out.OK {
-		return fmt.Errorf("Server deletion did not complete")
+		ConfirmName    string `json:"confirm_name"`
+		ConfirmPlayers bool   `json:"confirm_players,omitempty"`
+	}{name, confirmPlayers}, &out)
+	if err != nil {
+		return MinecraftInstanceDeleteResponse{}, err
 	}
-	return err
+	if out.ID == id {
+		if out.ConfirmationRequired && !out.OK && out.Action == "delete" && out.Reason == "players_online" && out.Online > 0 {
+			return out, nil
+		}
+		if out.OK && !out.ConfirmationRequired {
+			return out, nil
+		}
+	}
+	return MinecraftInstanceDeleteResponse{}, fmt.Errorf("Server deletion did not complete")
 }
 
 type InstancePlayers struct {

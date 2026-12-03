@@ -668,8 +668,8 @@ func (f *fakeMinecraftWorkspaceAPI) SetMinecraftInstanceConfiguration(_ context.
 func (f *fakeMinecraftWorkspaceAPI) RenameMinecraftInstance(context.Context, string, string, string) error {
 	return nil
 }
-func (f *fakeMinecraftWorkspaceAPI) DeleteMinecraftInstance(context.Context, string, string, string) error {
-	return nil
+func (f *fakeMinecraftWorkspaceAPI) DeleteMinecraftInstance(_ context.Context, _, id, _ string, _ bool) (api.MinecraftInstanceDeleteResponse, error) {
+	return api.MinecraftInstanceDeleteResponse{ID: id, MinecraftActionResponse: api.MinecraftActionResponse{OK: true}}, nil
 }
 func (f *fakeMinecraftWorkspaceAPI) MinecraftInstanceWhitelist(ctx context.Context, session, id string, request any) (api.TextOutputResponse, error) {
 	f.instanceReads = append(f.instanceReads, id)

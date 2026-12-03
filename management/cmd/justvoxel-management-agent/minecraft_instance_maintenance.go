@@ -143,6 +143,10 @@ func (b *instanceRuntimeBackend) shutdownAnnouncement(ctx context.Context, id st
 }
 
 func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) error {
+	return b.stopGracefullyWithRecovery(ctx, id, true)
+}
+
+func (b *instanceRuntimeBackend) stopGracefullyWithRecovery(ctx context.Context, id string, recoverFailure bool) error {
 	if !instanceIDPattern.MatchString(id) {
 		return errInstanceID
 	}
@@ -184,15 +188,19 @@ func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) 
 		if state.State == "stopped" {
 			return nil
 		}
-		if state.resettableFailure {
+		if recoverFailure && state.resettableFailure {
 			return b.normalizeStoppedFailure(ctx, state)
 		}
 		return signalFailure
 	}
-	return b.waitForGracefulShutdown(ctx, id)
+	return b.waitForGracefulShutdownWithRecovery(ctx, id, recoverFailure)
 }
 
 func (b *instanceRuntimeBackend) waitForGracefulShutdown(ctx context.Context, id string) error {
+	return b.waitForGracefulShutdownWithRecovery(ctx, id, true)
+}
+
+func (b *instanceRuntimeBackend) waitForGracefulShutdownWithRecovery(ctx context.Context, id string, recoverFailure bool) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -208,6 +216,9 @@ func (b *instanceRuntimeBackend) waitForGracefulShutdown(ctx context.Context, id
 			return nil
 		}
 		if state.State == "failed" {
+			if !recoverFailure {
+				return instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
+			}
 			return b.normalizeStoppedFailure(ctx, state)
 		}
 		if err = b.waitMaintenance(ctx, time.Second); err != nil {
@@ -257,6 +268,13 @@ func (b *instanceRuntimeBackend) normalizeStoppedFailure(ctx context.Context, ob
 }
 
 func (b *instanceRuntimeBackend) stopWithWarnings(ctx context.Context, id string) error {
+	if err := b.announceShutdown(ctx, id); err != nil {
+		return err
+	}
+	return b.stopGracefully(ctx, id)
+}
+
+func (b *instanceRuntimeBackend) announceShutdown(ctx context.Context, id string) error {
 	previous := 60
 	for _, seconds := range []int{60, 30, 15, 10, 5, 4, 3, 2, 1, 0} {
 		if previous != seconds {
@@ -275,7 +293,7 @@ func (b *instanceRuntimeBackend) stopWithWarnings(ctx context.Context, id string
 		}
 		previous = seconds
 	}
-	return b.stopGracefully(ctx, id)
+	return nil
 }
 
 func registerInstanceMaintenanceRoutes(mux *http.ServeMux, s *server) {

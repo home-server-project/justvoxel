@@ -769,7 +769,8 @@ No cross-instance Restore or independent backup deletion is introduced.
 Administrator rename calls the existing name route. Name metadata changes do not
 change identity, data location, units or archive ownership. Deletion is
 `POST /v1/minecraft/instances/{id}/delete` with strict JSON
-`{"confirm_name":"Current friendly name"}`. Both the WebUI and Agent require
+`{"confirm_name":"Current friendly name"}` and an optional boolean
+`confirm_players` that defaults to false. Both the WebUI and Agent require
 Administrator authority; WebUI requests also require CSRF. Original cannot be
 deleted by this contract. The name is checked under the registry lock.
 
@@ -779,7 +780,13 @@ setup/restore/data-migration/migration claims, restore exclusion, then runtime
 maintenance lock; the registry lock is acquired last without waiting. The Agent
 refuses unsettled runtime state, queued lifecycle work, active Backup/Restore,
 activation or backup recovery, and unverified storage/configuration evidence.
-It never stops Minecraft automatically.
+For Delete Server, the Agent verifies the world directory and idle backup and
+lifecycle jobs before gracefully stopping a running instance. If players are
+online, it returns `confirmation_required` with reason `players_online` before
+stopping the server or publishing deletion intent. The confirmed request checks
+player presence again and uses the existing warning countdown when players
+are online. Retirement requires a verified stopped state, idle jobs, and the
+same world directory after shutdown.
 
 Original configuration Apply (`POST /v1/admin/configuration/apply`) uses the
 same Agent mutation claim as Delete, including the backup worker gate. The

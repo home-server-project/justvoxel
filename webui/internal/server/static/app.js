@@ -3587,7 +3587,7 @@ if (systemMonitorOpen && systemMonitorDialog) {
 
 
 const minecraftOpen = document.querySelector("[data-minecraft-open]");
-globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCurrent, dismissOnDeleted = false, onError = () => {}, onDeleted = result => window.location.assign(result.redirect)}) => {
+globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCurrent, playerConfirmation, dismissOnDeleted = false, onError = () => {}, onDeleted = result => window.location.assign(result.redirect)}) => {
     const selection = globalThis.justVoxelSelectionGeneration.minecraft;
     const dialog = document.createElement("dialog");
     dialog.className = "minecraft-delete-dialog";
@@ -3597,6 +3597,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
         <div class="minecraft-delete-heading"><div><p class="eyebrow">${jvH("ui.3744cc428389")}</p><h2 id="minecraft-delete-title">${jvH("ui.7e9464a23e43")}</h2></div><button type="button" class="secondary" data-delete-close aria-label="${jvH("ui.7d9eb7acb13e")}">×</button></div>
         <p data-delete-description></p>
         <div class="minecraft-delete-review"><dl><div><dt>${jvH("ui.aef7de28d529")}</dt><dd data-delete-name></dd></div><div><dt>${jvH("ui.481e2c0e53b9")}</dt><dd>Deleted</dd></div><div><dt>${jvH("ui.3334fee2c77f")}</dt><dd>Preserved/history</dd></div></dl></div>
+        <div data-delete-player-review hidden><p data-delete-player-message role="status"></p><div class="player-list" data-delete-players></div></div>
         <div class="destructive-confirmation" data-destructive-confirmation data-destructive-idle="Slide to confirm destructive action">
           <p class="minecraft-delete-selected">${jvH("ui.b3bee314c6c2")}<strong data-delete-selected></strong></p>
           <div class="destructive-confirm-slider" data-destructive-slider-shell>
@@ -3604,7 +3605,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
             <span class="destructive-confirm-slider-thumb" aria-hidden="true">›</span>
             <input type="range" min="0" max="100" value="0" data-destructive-slider aria-label="${jvH("ui.7f9334299170")}">
           </div>
-          <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout">${jvH("ui.eebdd24a77d9")}</span><input type="checkbox" class="destructive-confirm-toggle" data-destructive-toggle aria-label="${jvH("ui.e5d40b67ccca")}"></label>
+          <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout" data-delete-toggle-label>${jvH("ui.eebdd24a77d9")}</span><input type="checkbox" class="destructive-confirm-toggle" data-destructive-toggle aria-label="${jvH("ui.e5d40b67ccca")}"></label>
         </div>
         <p class="notice error" data-delete-error role="status" hidden></p>
         <div class="action-row"><button type="button" class="secondary" data-delete-cancel>${jvH("ui.19766ed6ccb2")}</button><button type="submit" class="danger" data-destructive-submit disabled>${jvH("ui.a6e53d6b90d2")}</button></div>
@@ -3617,7 +3618,27 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
     const slider = dialog.querySelector("[data-destructive-slider]");
     const toggle = dialog.querySelector("[data-destructive-toggle]");
     const feedback = dialog.querySelector("[data-delete-error]");
+    const playerReview = dialog.querySelector("[data-delete-player-review]");
+    const toggleLabel = dialog.querySelector("[data-delete-toggle-label]");
     let submitting = false;
+    let playerConfirmationRequired = false;
+    const current = () => selection === globalThis.justVoxelSelectionGeneration.minecraft && isCurrent();
+    const showPlayerConfirmation = result => {
+      playerConfirmationRequired = true;
+      dialog.querySelector("[data-delete-player-message]").textContent = jvT("plugins.recovery.players", {count: result.online});
+      const players = dialog.querySelector("[data-delete-players]");
+      players.replaceChildren();
+      (Array.isArray(result.players) ? result.players : []).forEach(name => {
+        const chip = document.createElement("span");
+        chip.className = "player-chip";
+        chip.textContent = name;
+        players.appendChild(chip);
+      });
+      playerReview.hidden = false;
+      toggleLabel.textContent = jvT("ui.380785e65c6d");
+      toggle.setAttribute("aria-label", toggleLabel.textContent);
+      toggle.checked = false;
+    };
     const cancel = () => { if (!submitting) dialog.close(); };
     const detach = (event) => { if (event.detail?.workspace === "minecraft") dialog.close(); };
     dialog.querySelector("[data-delete-close]").addEventListener("click", cancel);
@@ -3631,7 +3652,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (submitting || Number(slider.value) < 100 || !toggle.checked) return;
-      if (selection !== globalThis.justVoxelSelectionGeneration.minecraft || !isCurrent()) { dialog.close(); return; }
+      if (!current()) { dialog.close(); return; }
       submitting = true;
       apply.disabled = true;
       slider.disabled = true;
@@ -3639,16 +3660,30 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
       feedback.hidden = false;
       jvNotify(feedback, "busy", jvT("ui.43b5894c3e4e"));
       try {
-        const result = await request("/api/minecraft/workspace/delete", {
-          method: "POST", body: new URLSearchParams({csrf, confirm_name: name}),
-        });
-        if (result) {
-          await onDeleted(result);
-          jvNotify(feedback);
-          if (dismissOnDeleted) dialog.close();
+        const body = new URLSearchParams({csrf, confirm_name: name});
+        if (playerConfirmationRequired) body.set("confirm_players", "true");
+        const result = await request("/api/minecraft/workspace/delete", {method: "POST", body});
+        if (!current()) { if (dialog.open) dialog.close(); return; }
+        jvNotify(feedback);
+        feedback.hidden = true;
+        if (!result) return;
+        if (result.confirmation_required) {
+          if (result.reason !== "players_online" || !(result.online > 0)) throw new Error(jvT("ui.d7769f5853f3"));
+          showPlayerConfirmation(result);
+          return;
         }
+        if (result.ok !== true) throw new Error(jvT("ui.d7769f5853f3"));
+        await onDeleted(result);
+        if (dismissOnDeleted) dialog.close();
       } catch (error) {
-        if (error.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
+        if (error.staleSelection || !current()) { if (dialog.open) dialog.close(); return; }
+        if (playerConfirmationRequired) {
+          playerConfirmationRequired = false;
+          playerReview.hidden = true;
+          toggle.checked = false;
+          toggleLabel.textContent = jvT("ui.eebdd24a77d9");
+          toggle.setAttribute("aria-label", jvT("ui.e5d40b67ccca"));
+        }
         jvNotify(feedback, "error", error.message);
         feedback.hidden = false;
         onError(error);
@@ -3659,6 +3694,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
         dialog.querySelector("[data-destructive-confirmation]")._justVoxelDestructiveSync?.();
       }
     });
+    if (playerConfirmation) showPlayerConfirmation(playerConfirmation);
     document.body.appendChild(dialog);
     dialog.showModal();
   };
@@ -3937,9 +3973,10 @@ if (minecraftOpen && minecraftDialog) {
     return payload;
   };
 
-  const openDeleteDialog = (name, description, sequence) => globalThis.justVoxelOpenDeleteServer({
-    name, description, csrf, request: requestWorkspaceJSON,
-    isCurrent: () => sequence === loadSequence,
+  const openDeleteDialog = (name, description, sequence, id, selection) => globalThis.justVoxelOpenDeleteServer({
+    name, description, csrf,
+    request: (path, options) => requestWorkspaceJSON(path + "?" + new URLSearchParams({server: id}), options),
+    isCurrent: () => sequence === loadSequence && selection === globalThis.justVoxelSelectionGeneration.minecraft,
     onError: error => { if (state) jvNotify(state, "error", error.message); },
   });
 
@@ -4149,7 +4186,7 @@ if (minecraftOpen && minecraftDialog) {
       remove.type = "button";
       remove.className = "danger";
       remove.textContent = jvT("ui.056e6a5f6594");
-      remove.addEventListener("click", () => openDeleteDialog(name, description, sequence));
+      remove.addEventListener("click", () => openDeleteDialog(name, description, sequence, selectedID, selection));
       actions.appendChild(remove);
       danger.append(title, messageNode(description), actions);
       root.appendChild(danger);
@@ -9097,16 +9134,49 @@ if (dashboard) {
   }
 }
 
-// Standalone selected overview remains a usable Delete retry surface even if
-// an interrupted deletion has already removed runtime configuration.
+// The standalone overview also retains its typed-name Delete retry.
 document.querySelectorAll("[data-selected-presentation]").forEach((form)=>{
- const button=form.querySelector("button"),input=form.querySelector('[name="confirm_name"]');
- if(input)input.addEventListener("input",()=>{button.disabled=input.value!==form.dataset.deleteName;});
- form.addEventListener("submit",async(event)=>{event.preventDefault();if(input && input.value!==form.dataset.deleteName)return;button.disabled=true;
- const status=document.querySelector("[data-selected-action-status]");
- try{const response=await fetch(form.action,{method:"POST",credentials:"same-origin",body:new URLSearchParams(new FormData(form))});const result=await response.json();if(!response.ok || !result.ok)throw new Error(result.error || jvT("ui.a3416dd07623"));if(input)window.location.assign(result.redirect);else window.location.reload();}
- catch(error){if(status)status.textContent=error.message;button.disabled=input ? input.value!==form.dataset.deleteName : false;}
- });
+  const button = form.querySelector("button");
+  const input = form.querySelector('[name="confirm_name"]');
+  const status = document.querySelector("[data-selected-action-status]");
+  const action = form.action;
+  const request = async body => {
+    const response = await fetch(action, {method: "POST", credentials: "same-origin", body});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || jvT("ui.a3416dd07623"));
+    return result;
+  };
+  let submitting = false;
+  const sync = () => { button.disabled = submitting || Boolean(input && input.value !== form.dataset.deleteName); };
+  input?.addEventListener("input", sync);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    submitting = true;
+    sync();
+    if (input) jvNotify(status, "busy", jvT("ui.43b5894c3e4e"));
+    try {
+      const body = new URLSearchParams(new FormData(form));
+      const result = await request(body);
+      if (input && result.confirmation_required && result.reason === "players_online" && result.online > 0) {
+        jvNotify(status);
+        globalThis.justVoxelOpenDeleteServer({
+          name: form.dataset.deleteName, description: jvT("ui.e9d6a58ae67a"), csrf: body.get("csrf"),
+          request: (_, options) => request(options.body), isCurrent: () => form.isConnected, playerConfirmation: result,
+        });
+        return;
+      }
+      if (result.confirmation_required || !result.ok) throw new Error(result.error || jvT("ui.a3416dd07623"));
+      if (input) { jvNotify(status); window.location.assign(result.redirect); }
+      else window.location.reload();
+    } catch (error) {
+      if (input) jvNotify(status, "error", error.message);
+      else if (status) status.textContent = error.message;
+    } finally {
+      submitting = false;
+      sync();
+    }
+  });
 });
 
 // Files owns only its lifecycle; shared window close/drag/resize stays unchanged.

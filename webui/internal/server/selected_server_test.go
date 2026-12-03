@@ -17,22 +17,26 @@ import (
 
 type phase7API struct {
 	*serverInventoryTestAPI
-	writes            []string
-	players           []string
-	backupCalls       []string
-	whitelistCalls    []string
-	versionCalls      []string
-	renames           []string
-	deleted           []string
-	backupInventoryID string
-	putError          error
-	deletions         []api.RegisteredMinecraftInstance
-	backupRequests    map[string]json.RawMessage
-	playerSnapshot    *api.InstancePlayers
-	settingsEvents    []string
-	stopConfirmation  int
-	lifecycleError    error
-	confirmations     []bool
+	writes              []string
+	players             []string
+	backupCalls         []string
+	whitelistCalls      []string
+	versionCalls        []string
+	renames             []string
+	deleted             []string
+	deleteCalls         []string
+	deleteConfirmations []bool
+	deleteOnline        bool
+	deleteError         error
+	backupInventoryID   string
+	putError            error
+	deletions           []api.RegisteredMinecraftInstance
+	backupRequests      map[string]json.RawMessage
+	playerSnapshot      *api.InstancePlayers
+	settingsEvents      []string
+	stopConfirmation    int
+	lifecycleError      error
+	confirmations       []bool
 }
 
 func (f *phase7API) MinecraftInstanceDeletions(context.Context, string) ([]api.RegisteredMinecraftInstance, error) {
@@ -84,7 +88,17 @@ func (f *phase7API) RenameMinecraftInstance(_ context.Context, _, id, name strin
 	}
 	return nil
 }
-func (f *phase7API) DeleteMinecraftInstance(_ context.Context, _, id, name string) error {
+func (f *phase7API) DeleteMinecraftInstance(_ context.Context, _, id, name string, confirm bool) (api.MinecraftInstanceDeleteResponse, error) {
+	f.deleteCalls = append(f.deleteCalls, id+":"+name)
+	f.deleteConfirmations = append(f.deleteConfirmations, confirm)
+	if f.deleteError != nil {
+		return api.MinecraftInstanceDeleteResponse{}, f.deleteError
+	}
+	if f.deleteOnline && !confirm {
+		return api.MinecraftInstanceDeleteResponse{ID: id, MinecraftActionResponse: api.MinecraftActionResponse{
+			Action: "delete", ConfirmationRequired: true, Reason: "players_online", Online: 1, Players: []string{"Alex"},
+		}}, nil
+	}
 	f.deleted = append(f.deleted, id)
 	for i, v := range f.instances {
 		if v.ID == id {
@@ -93,7 +107,7 @@ func (f *phase7API) DeleteMinecraftInstance(_ context.Context, _, id, name strin
 		}
 	}
 	delete(f.runtimes, id)
-	return nil
+	return api.MinecraftInstanceDeleteResponse{ID: id, MinecraftActionResponse: api.MinecraftActionResponse{OK: true}}, nil
 }
 func (f *phase7API) MinecraftInstanceBackups(_ context.Context, _, id, action string, request any) (json.RawMessage, error) {
 	f.backupCalls = append(f.backupCalls, id+":"+action)
@@ -359,6 +373,48 @@ func TestDeleteLastServerLeavesZeroServerInventory(t *testing.T) {
 	w = phase7Request(app, "GET", "/api/minecraft/workspace/selection", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"servers":[]`) || strings.Contains(w.Body.String(), "original") {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestSelectedDeleteConfirmationAndExplicitRetry(t *testing.T) {
+	app, f := phase7App(t)
+	f.deleteOnline = true
+	const path = "/api/minecraft/workspace/delete?server=jv-family1"
+	const body = "csrf=csrf-token&confirm_name=Family"
+	w := phase7Request(app, "POST", path, body)
+	var confirmation api.MinecraftInstanceDeleteResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &confirmation) != nil || confirmation.OK ||
+		!confirmation.ConfirmationRequired || confirmation.ID != "jv-family1" || confirmation.Reason != "players_online" ||
+		confirmation.Online != 1 || strings.Contains(w.Body.String(), "redirect") || len(f.deleted) != 0 {
+		t.Fatal("confirmation was lost or treated as deletion", w.Code, w.Body.String())
+	}
+	for _, attempt := range []struct {
+		path, body string
+		status     int
+	}{
+		{path, "confirm_name=Family&confirm_players=true", 403},
+		{path, body + "&confirm_players=yes", 400},
+		{"/api/minecraft/workspace/delete?server=jv-expired", body + "&confirm_players=true", 404},
+	} {
+		if w = phase7Request(app, "POST", attempt.path, attempt.body); w.Code != attempt.status {
+			t.Fatal("unsafe retry reached deletion", w.Code, w.Body.String())
+		}
+	}
+	if len(f.deleteCalls) != 1 {
+		t.Fatal("invalid requests reached the API", f.deleteCalls)
+	}
+	f.deleteError = &api.ResponseError{StatusCode: 409, Message: "Graceful shutdown could not be confirmed."}
+	w = phase7Request(app, "POST", path, body+"&confirm_players=true")
+	if w.Code != 409 || strings.Contains(w.Body.String(), "redirect") || len(f.deleted) != 0 {
+		t.Fatal("shutdown refusal was treated as success", w.Code, w.Body.String())
+	}
+	f.deleteError = nil
+	w = phase7Request(app, "POST", path, body+"&confirm_players=true")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"redirect":"/minecraft/servers?deleted=yes"`) ||
+		!reflect.DeepEqual(f.deleteCalls, []string{"jv-family1:Family", "jv-family1:Family", "jv-family1:Family"}) ||
+		!reflect.DeepEqual(f.deleteConfirmations, []bool{false, true, true}) ||
+		!reflect.DeepEqual(f.deleted, []string{"jv-family1"}) {
+		t.Fatal("confirmed retry lost its target or completion", w.Code, w.Body.String(), f.deleteCalls, f.deleteConfirmations)
 	}
 }
 

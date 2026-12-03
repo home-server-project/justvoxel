@@ -24,7 +24,7 @@
       <form data-selected-presentation action="/api/minecraft/workspace/rename?server={{.ContextID}}" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><label>{{t "ui.21babfed6c38"}}<input name="display_name" value="{{.Name}}" maxlength="64" required></label><button type="submit">{{t "ui.3064d79a295c"}}</button></form>
     </section>
     <section class="panel details minecraft-workspace-section"><h2>{{t "ui.fd8b8dae4421"}}</h2><h3>{{t "ui.e2d0a54968ea"}} {{.Name}}</h3>
-      <p>{{t "ui.85422a9c643b"}}</p>
+      <p>{{t "ui.e9d6a58ae67a"}}</p>
       <p>{{t "ui.c99eef172da3"}}</p>
       <form data-selected-presentation data-delete-name="{{.Name}}" action="/api/minecraft/workspace/delete?server={{.ContextID}}" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><label>{{t "ui.d6d051ae0e15"}}<input name="confirm_name" required autocomplete="off"></label><button class="danger" type="submit" disabled>{{t "ui.056e6a5f6594"}}</button></form>
       <p class="notice" data-selected-action-status role="status"></p>

@@ -426,6 +426,102 @@ test('card delete delegates to shared two-stage helper and fixes immutable ident
   assert.ok(shared.includes('Number(slider.value) < 100 || !toggle.checked'));
 });
 
+function installSharedCardDeleteDialog(f) {
+  const app = readFileSync(`${root}static/app.js`, 'utf8');
+  const start = app.indexOf('globalThis.justVoxelOpenDeleteServer =');
+  const end = app.indexOf('const minecraftDialog =', start);
+  const document = f.context.document;
+  const create = document.createElement;
+  document.createElement = tag => {
+    const element = create(tag);
+    if (tag !== 'dialog') return element;
+    Object.defineProperty(element, 'innerHTML', {set(html) {
+      const form = element.appendChild(create('form'));
+      for (const [, attribute] of html.matchAll(/\s(data-[\w-]+)(?=[ =>])/g)) {
+        const selector = `[${attribute}]`;
+        if (!form.querySelector(selector)) {
+          const node = create(selector);
+          node.replaceChildren = () => { node.children = []; };
+          form.appendChild(node);
+        }
+      }
+    }});
+    return element;
+  };
+  f.context.window.addEventListener = () => {};
+  f.context.window.removeEventListener = () => {};
+  vm.runInContext(app.slice(start, end), f.context);
+  f.fire(f.remove, 'click');
+  const dialog = f.dialogs[0], form = dialog.querySelector('form');
+  return {
+    dialog,
+    slider: dialog.querySelector('[data-destructive-slider]'),
+    toggle: dialog.querySelector('[data-destructive-toggle]'),
+    feedback: dialog.querySelector('[data-delete-error]'),
+    submit: () => form.listeners.submit[0].handler({preventDefault() {}}),
+  };
+}
+
+const cardDeleteConfirmation = {ok: false, id: ids[1], action: 'delete',
+  confirmation_required: true, reason: 'players_online', online: 1, players: ['Alex']};
+
+test('Servers Delete shares the player review and refreshes only after confirmed success', async () => {
+  let reply;
+  const f = cardHarness({responses: [() => new Promise(resolve => { reply = resolve; }), {ok: true}]});
+  const review = installSharedCardDeleteDialog(f);
+  review.slider.value = '100';
+  await review.submit();
+  assert.equal(f.calls.length, 0);
+  review.toggle.checked = true;
+  const first = review.submit();
+  assert.equal(review.feedback.dataset.notification, 'busy');
+  assert.equal(review.toggle.disabled, true);
+  await review.submit();
+  assert.equal(f.calls.length, 1);
+  reply(cardDeleteConfirmation);
+  await first;
+  assert.equal(review.dialog.open, true);
+  assert.equal(review.toggle.checked, false);
+  assert.equal(f.refreshes(), 0);
+  assert.equal(review.feedback.dataset.notification, undefined);
+  await review.submit();
+  assert.equal(f.calls.length, 1);
+  review.toggle.checked = true;
+  const confirmed = review.submit();
+  assert.equal(review.feedback.dataset.notification, 'busy');
+  await confirmed;
+  assert.deepEqual(f.calls.map(call => call.url), Array(2).fill('/api/minecraft/workspace/delete?server=jv-kids001'));
+  assert.deepEqual(f.calls.map(call => call.body.get('confirm_players')), [null, 'true']);
+  assert.ok(f.calls.every(call => call.body.get('confirm_name') === 'Kids Creative' && call.body.get('csrf') === 'csrf-token'));
+  assert.equal(review.feedback.dataset.notification, undefined);
+  assert.equal(review.dialog.open, false);
+  assert.equal(f.refreshes(), 1);
+});
+
+test('Servers Delete keeps a shutdown failure visible and refuses confirmation from a stale card', async () => {
+  for (const stale of [false, true]) {
+    const f = cardHarness({responses: [cardDeleteConfirmation, {error: 'Shutdown could not be verified.'}]});
+    const review = installSharedCardDeleteDialog(f);
+    review.slider.value = '100'; review.toggle.checked = true;
+    await review.submit();
+    assert.equal(review.toggle.checked, false);
+    review.toggle.checked = true;
+    if (stale) f.card.isConnected = false;
+    await review.submit();
+    assert.equal(f.refreshes(), 0);
+    if (stale) {
+      assert.equal(f.calls.length, 1);
+      assert.equal(review.dialog.open, false);
+    } else {
+      assert.equal(f.calls.length, 2);
+      assert.equal(review.dialog.open, true);
+      assert.equal(review.toggle.checked, false);
+      assert.equal(review.feedback.dataset.notification, 'error');
+      assert.equal(f.feedback.textContent, 'Shutdown could not be verified.');
+    }
+  }
+});
+
 test('card invitation opens only a popup with Close before primary Copy', async () => {
   const f = cardHarness({responses: [{name:'Kids Creative', invitation:'Join my Minecraft Kids Creative on JustVoxel\n\nLocal connection IPv4\nJava: 192.0.2.10:25568'}]});
   f.fire(f.invite, 'click'); await f.settle();

@@ -297,8 +297,8 @@ func (b *instanceRuntimeBackend) actionWithWarnings(ctx context.Context, id, act
 	return b.actionWithVerifiedRecordWarnings(ctx, record, action, warnings)
 }
 
-// Retirement callers must prove their exact durable intent before sharing the
-// normal player checks and graceful shutdown path.
+// Callers must verify committed runtime evidence before sharing the normal
+// player checks and graceful shutdown path.
 func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Context, record instanceRuntimeRecord, action string, warnings bool) error {
 	id := record.Runtime.ID
 	var err error
@@ -309,28 +309,31 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 	if err != nil {
 		return err
 	}
+	return b.actionWithObservedRecordWarnings(ctx, record, state, action, warnings, nil)
+}
+
+// Delete supplies a final pre-stop check. Requery a previously empty server
+// after that check, and require a clean shutdown before retiring world data.
+func (b *instanceRuntimeBackend) actionWithObservedRecordWarnings(ctx context.Context, record instanceRuntimeRecord, state instanceRuntimeStatus, action string, warnings bool, beforeStop func() error) error {
+	id := record.Runtime.ID
+	var err error
 	var players instancePlayers
 	if (action == "stop" || action == "restart") && state.State == "running" {
-		if record.Runtime.Software == "bedrock" {
-			players, err = b.players(ctx, id)
-			if err != nil {
+		players, err = b.interruptionPlayers(ctx, record, warnings, true)
+		if err != nil {
+			return err
+		}
+		if beforeStop != nil {
+			if err = beforeStop(); err != nil {
 				return err
 			}
-			if players.Online > 0 && !warnings {
-				return &instancePlayersConfirmation{Players: players}
-			}
-		} else {
-			var rawPlayers []byte
-			players, rawPlayers, err = b.waitForJavaPlayersForInterruption(ctx, id)
-			if err != nil {
-				return err
-			}
-			if players.Online > 0 && !warnings {
-				names := instancePlayerListPattern.FindStringSubmatch(normalizeInstanceJavaPlayerList(rawPlayers))[3]
-				return &instancePlayersConfirmation{Players: players, Names: strings.Split(names, ", ")}
+			if players.Online == 0 {
+				players, err = b.interruptionPlayers(ctx, record, warnings, false)
+				if err != nil {
+					return err
+				}
 			}
 		}
-
 	}
 	// Reservation validation is needed before startup, not to refuse a safe
 	// graceful stop that can reduce an existing resource overcommit.
@@ -361,13 +364,17 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 		switch state.State {
 		case "running":
 			if players.Online > 0 {
-				if err = b.stopWithWarnings(ctx, id); err != nil {
+				if err = b.announceShutdown(ctx, id); err != nil {
 					return err
 				}
-			} else {
-				if err = b.stopGracefully(ctx, id); err != nil {
-					return err
+				if beforeStop != nil {
+					if err = beforeStop(); err != nil {
+						return err
+					}
 				}
+			}
+			if err = b.stopGracefullyWithRecovery(ctx, id, beforeStop == nil); err != nil {
+				return err
 			}
 			stopped, err := b.observeShutdown(ctx, id)
 			if err != nil || stopped.State != "stopped" {
@@ -419,6 +426,38 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 		return instanceRuntimeFailure("Instance start request failed.")
 	}
 	return nil
+}
+
+func (b *instanceRuntimeBackend) interruptionPlayers(ctx context.Context, record instanceRuntimeRecord, warnings, waitForJava bool) (instancePlayers, error) {
+	id := record.Runtime.ID
+	var players instancePlayers
+	var raw []byte
+	var err error
+	if record.Runtime.Software == "bedrock" {
+		players, err = b.players(ctx, id)
+	} else if waitForJava {
+		players, raw, err = b.waitForJavaPlayersForInterruption(ctx, id)
+	} else {
+		raw, err = b.rcon(ctx, id, "list")
+		if err == nil {
+			players, err = parseInstancePlayers(id, raw)
+		}
+	}
+	if err != nil {
+		return players, err
+	}
+	if players.State != "online" {
+		return players, instanceRuntimeFailure("Player presence cannot be verified; the instance was not interrupted.")
+	}
+	if players.Online > 0 && !warnings {
+		confirmation := &instancePlayersConfirmation{Players: players}
+		if record.Runtime.Software != "bedrock" {
+			names := instancePlayerListPattern.FindStringSubmatch(normalizeInstanceJavaPlayerList(raw))[3]
+			confirmation.Names = strings.Split(names, ", ")
+		}
+		return players, confirmation
+	}
+	return players, nil
 }
 func instanceExitOne(err error) bool {
 	var exit interface{ ExitCode() int }

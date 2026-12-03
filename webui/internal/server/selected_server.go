@@ -22,7 +22,7 @@ type selectedMinecraftAPI interface {
 	MinecraftInstancePlayers(context.Context, string, string) (api.InstancePlayers, error)
 	MinecraftInstanceLogs(context.Context, string, string) (string, error)
 	RenameMinecraftInstance(context.Context, string, string, string) error
-	DeleteMinecraftInstance(context.Context, string, string, string) error
+	DeleteMinecraftInstance(context.Context, string, string, string, bool) (api.MinecraftInstanceDeleteResponse, error)
 }
 type selectedSettingsLifecycleAPI interface {
 	MinecraftInstanceActionConfirmed(context.Context, string, string, string, bool) (api.MinecraftActionResponse, error)
@@ -394,7 +394,23 @@ func (a *App) selectedMinecraftPresentation(w http.ResponseWriter, r *http.Reque
 	if strings.HasSuffix(r.URL.Path, "/rename") {
 		err = client.RenameMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("display_name"))
 	} else {
-		err = client.DeleteMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("confirm_name"))
+		confirm := r.FormValue("confirm_players")
+		if confirm != "" && confirm != "false" && confirm != "true" {
+			writeMinecraftWorkspaceError(w, 400, ui(w, "ui.ede858c00b87"))
+			return
+		}
+		var result api.MinecraftInstanceDeleteResponse
+		result, err = client.DeleteMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("confirm_name"), confirm == "true")
+		if err == nil {
+			if result.ConfirmationRequired {
+				writeMinecraftWorkspaceJSON(w, 200, result)
+				return
+			}
+			if !result.OK {
+				writeMinecraftWorkspaceError(w, 503, ui(w, "ui.d7769f5853f3"))
+				return
+			}
+		}
 	}
 	if err != nil {
 		a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.d7769f5853f3"))
