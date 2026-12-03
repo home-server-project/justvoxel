@@ -5175,6 +5175,15 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       .replace(/§x(?:§[0-9a-f]){6}|§[0-9a-fk-orx]/gi, "");
   };
 
+  const systemHealthLineClass = (line) => {
+    if (/^(?:PASS|OK):/.test(line) || line === "JustVoxel validation passed.") return "system-health-pass";
+    if (/^(?:WARN|WARNING):/.test(line) || line === "JustVoxel validation passed with warnings." ||
+        /^JustVoxel validation passed with [1-9][0-9]* warning\(s\)\.$/.test(line)) return "system-health-warning";
+    if (/^(?:FAIL|ERROR):/.test(line) || line === "JustVoxel validation failed." ||
+        /^JustVoxel validation failed with [1-9][0-9]* problem\(s\)\.$/.test(line)) return "system-health-fail";
+    return "";
+  };
+
   const renderHealth = async (sequence) => {
     if (sequence !== loadSequence || !content) return;
     const root = document.createElement("div");
@@ -5189,7 +5198,19 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     const payload = await systemFetchJSON("/api/system/workspace/health");
     if (!payload || sequence !== loadSequence) return;
     const result = payload.result || {};
-    pre.textContent = cleanSystemHealthOutput(result.output || jvT("ui.55511275fa2f"));
+    const output = cleanSystemHealthOutput(result.output || jvT("ui.55511275fa2f"));
+    pre.replaceChildren();
+    for (const line of output.match(/[^\r\n]+|\r\n|[\r\n]/g) || []) {
+      const lineClass = systemHealthLineClass(line);
+      if (lineClass) {
+        const span = document.createElement("span");
+        span.className = lineClass;
+        span.textContent = line;
+        pre.appendChild(span);
+      } else {
+        pre.appendChild(document.createTextNode(line));
+      }
+    }
     root.replaceChildren(systemNotice(
       result.ok ? jvT("ui.fff1eb0f6838") : jvT("ui.d438addf7329"),
       result.ok ? "success" : "error"

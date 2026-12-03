@@ -15,10 +15,11 @@ class Element {
     this.tag = tag;
     this.children = [];
     this.className = '';
-    this.textContent = '';
   }
   // Health details must remain text, even when the output contains markup.
   set innerHTML(_) { throw new Error('Health output must not be interpreted as HTML'); }
+  get textContent() { return this.children.map(node => node.textContent).join(''); }
+  set textContent(text) { this.replaceChildren({ textContent: text, all: () => [] }); }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.append(node); return node; }
   replaceChildren(...nodes) { this.children = nodes; }
@@ -30,7 +31,10 @@ function harness(result) {
   const reads = [];
   const context = vm.createContext({
     content, loadSequence: 1,
-    document: { createElement: tag => new Element(tag) },
+    document: {
+      createElement: tag => new Element(tag),
+      createTextNode: text => ({ textContent: text, all: () => [] }),
+    },
     fetch: async (url, options) => {
       reads.push({ url, options });
       return { status: 200, ok: true, json: async () => ({ result: await result }) };
@@ -68,15 +72,49 @@ for (const [name, output, expected] of cases) {
     const pre = h.content.all().find(node => node.tag === 'pre');
     assert.equal(pre.className, 'log-box');
     assert.equal(pre.textContent, expected);
-    assert.equal(pre.children.length, 0);
+    assert.deepEqual(pre.all(), [pre]);
     assert.equal(result.output, output, 'raw validation output is unchanged');
     assert.equal(h.reads[0].url, '/api/system/workspace/health');
   });
 }
 
+test('System Health styles whole diagnostic and summary lines and preserves plain text', async () => {
+  const lines = [
+    ['Host / appliance'],
+    ['\x1b[32mPASS:\x1b[0m All runtime identities verified  ', 'system-health-pass', 'PASS: All runtime identities verified  '],
+    ['OK:\tOwner and mode verified', 'system-health-pass'],
+    ['§eWARN:§r Review <b>literal markup</b>', 'system-health-warning', 'WARN: Review <b>literal markup</b>'],
+    ['WARNING: A warning', 'system-health-warning'],
+    [''],
+    ['Minecraft instances'],
+    ['PASS and FAIL (jv-a1b2c3)'],
+    ['  FAIL: text quoted for reference'],
+    ['a note about OK: and ERROR: diagnostics'],
+    ['\tJustVoxel validation passed.'],
+    ['JustVoxel validation failed. Further details follow'],
+    ['JustVoxel validation passed with 2 warning(s). '],
+    ['FAIL: Committed instance record', 'system-health-fail'],
+    ['ERROR: <script>alert("test")</script>', 'system-health-fail'],
+    ['JustVoxel validation passed.', 'system-health-pass'],
+    ['JustVoxel validation passed with warnings.', 'system-health-warning'],
+    ['JustVoxel validation passed with 2 warning(s).', 'system-health-warning'],
+    ['JustVoxel validation failed with 3 problem(s).', 'system-health-fail'],
+    ['JustVoxel validation failed.', 'system-health-fail'],
+    [''],
+  ];
+  const endings = ['\r\n', '\n', '\r'];
+  const join = select => lines.map((line, i) => select(line) + (i < lines.length - 1 ? endings[i % endings.length] : '')).join('');
+  const h = harness({ ok: true, output: join(([raw]) => raw) });
+  await h.render(1);
+  const pre = h.content.all().find(node => node.tag === 'pre');
+  assert.equal(pre.textContent, join(([raw, , cleaned]) => cleaned ?? raw));
+  assert.deepEqual(pre.all().slice(1).map(node => [node.tag, node.className, node.textContent]),
+    lines.filter(([, className]) => className).map(([raw, className, cleaned]) => ['span', className, cleaned ?? raw]));
+});
+
 test('Health success and failure notices depend only on the reported status', async () => {
   for (const ok of [true, false]) {
-    for (const output of ['§cERROR§r diagnostic text', '\x1b[32mOK\x1b[0m diagnostic text']) {
+    for (const output of ['§cERROR:§r diagnostic text\nJustVoxel validation failed.', '\x1b[32mOK:\x1b[0m diagnostic text\nJustVoxel validation passed.']) {
       const h = harness(Object.freeze({ ok, output }));
       await h.render(1);
       const notice = h.content.all().find(node => node.className.startsWith('notice '));
@@ -123,11 +161,14 @@ test('stale in-flight Health output cannot replace newer workspace content', asy
   let resolve;
   const h = harness(new Promise(done => { resolve = done; }));
   const pending = h.render(1);
+  const pre = h.content.all().find(node => node.tag === 'pre');
+  const placeholder = pre.textContent;
   h.context.loadSequence++;
   const newer = new Element('section');
   h.content.replaceChildren(newer);
-  resolve({ok: true, output: 'Old health output'});
+  resolve({ok: true, output: 'PASS: Old health output'});
   await pending;
   assert.deepEqual(h.content.children, [newer]);
+  assert.equal(pre.textContent, placeholder);
   assert.equal(h.content.all().some(node => node.className.startsWith('notice ')), false);
 });

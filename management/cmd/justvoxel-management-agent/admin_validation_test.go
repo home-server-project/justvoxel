@@ -43,7 +43,7 @@ func TestLocalRootCanValidateWithoutBearerSession(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("local-root validation returned %d: %s", rr.Code, rr.Body.String())
 	}
-	for _, want := range []string{`"ok":true`, `"exit_code":0`, "OK: runtime files are healthy", "JustVoxel validation passed."} {
+	for _, want := range []string{`"ok":true`, `"exit_code":0`, "OK: runtime files are healthy", "JustVoxel validation passed with warnings."} {
 		if !strings.Contains(rr.Body.String(), want) {
 			t.Fatalf("local-root validation response missing %q: %s", want, rr.Body.String())
 		}
@@ -57,7 +57,7 @@ func TestValidationFailurePreservesOutputAndExitCode(t *testing.T) {
 	defer func() { runAdminValidationHelper = old }()
 
 	runAdminValidationHelper = func(_ context.Context) ([]byte, error) {
-		return []byte("FAIL: one or more systemd units are failed\n\nJustVoxel validation failed with 1 problem(s).\n"), validationTestExitError{code: 1}
+		return []byte("WARN: host advisory\nFAIL: one or more systemd units are failed\n\nJustVoxel validation failed with 1 problem(s).\n"), validationTestExitError{code: 1}
 	}
 
 	rr := httptest.NewRecorder()
@@ -65,9 +65,48 @@ func TestValidationFailurePreservesOutputAndExitCode(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("validation failure returned HTTP %d: %s", rr.Code, rr.Body.String())
 	}
-	for _, want := range []string{`"ok":false`, `"exit_code":1`, "FAIL: one or more systemd units are failed", "JustVoxel validation failed with 1 problem(s)."} {
-		if !strings.Contains(rr.Body.String(), want) {
-			t.Fatalf("validation failure response missing %q: %s", want, rr.Body.String())
+	var result adminValidationResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil || result.OK || result.ExitCode != 1 {
+		t.Fatalf("unexpected validation result: %s", rr.Body.String())
+	}
+	for _, want := range []string{"WARN: host advisory", "FAIL: one or more systemd units are failed", "FAIL: Host validation reported 1 problem(s)."} {
+		if !strings.Contains(result.Output, want+"\n") {
+			t.Fatalf("validation failure response missing %q: %s", want, result.Output)
+		}
+	}
+	assertFinalValidationSummary(t, result.Output, "JustVoxel validation failed.")
+}
+
+func TestValidationPreservesHostWarningCount(t *testing.T) {
+	for _, runtimeFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("runtime failure %t", runtimeFailure), func(t *testing.T) {
+			f := validationFixture(t, 1)
+			runAdminValidationHelper = func(_ context.Context) ([]byte, error) {
+				return []byte("OK: host check\nWARN: host advisory A\nWARN: host advisory B\n\nJustVoxel validation passed with 2 warning(s).\n"), nil
+			}
+			if runtimeFailure {
+				id := f.configs[0].ID
+				f.states[id], f.containers[id] = "failed", "exited"
+			}
+			result := validationRequest(t, !runtimeFailure)
+			wantHost := "OK: host check\nWARN: host advisory A\nWARN: host advisory B\n\nWARN: Host validation reported 2 warning(s).\n"
+			if !strings.Contains(result.Output, wantHost) {
+				t.Fatalf("host diagnostics or warning count lost: %s", result.Output)
+			}
+			wantSummary := "JustVoxel validation passed with warnings."
+			if runtimeFailure {
+				wantSummary = "JustVoxel validation failed."
+			}
+			assertFinalValidationSummary(t, result.Output, wantSummary)
+		})
+	}
+}
+
+func TestNormalizeHostValidationSummaryOnlyChangesExactTerminalLine(t *testing.T) {
+	for _, suffix := range []string{"OK: check completed", "JustVoxel validation passed. Extra diagnostic", "JustVoxel validation failed with unknown problem(s)."} {
+		output := "JustVoxel validation passed.\n" + suffix + "\n"
+		if got, warnings := normalizeHostValidationSummary(output); got != output || warnings {
+			t.Fatalf("host diagnostics changed: %q, warnings %t", got, warnings)
 		}
 	}
 }
@@ -127,7 +166,7 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 		if !ok || time.Until(deadline) < 9*time.Minute || time.Until(deadline) > 10*time.Minute {
 			t.Fatal("validation deadline must support several live instances and remain bounded")
 		}
-		return []byte("PASS: host fixture\n"), nil
+		return []byte("PASS: host fixture\n\nJustVoxel validation passed.\n"), nil
 	}
 	t.Cleanup(func() {
 		instanceRuntimes = old
@@ -269,6 +308,13 @@ func validationRequest(t *testing.T, wantOK bool) adminValidationResponse {
 	return result
 }
 
+func assertFinalValidationSummary(t *testing.T, output, want string) {
+	t.Helper()
+	if !strings.HasSuffix(output, "\n"+want+"\n") || strings.Count(output, "\nJustVoxel validation ") != 1 {
+		t.Fatalf("expected one final summary %q: %s", want, output)
+	}
+}
+
 func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -286,6 +332,15 @@ func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 				f.states["jv-d4e5f6"], f.containers["jv-d4e5f6"] = "inactive", "exited"
 			}
 			result := validationRequest(t, true)
+			wantIdentity := []string{"PASS: No modern Minecraft instances registered", "PASS: 1 runtime identity verified", "PASS: All 2 runtime identities verified"}[tc.count]
+			if strings.Count(result.Output, wantIdentity+"\n") != 1 || strings.Contains(result.Output, "PASS: Runtime has a modern registered identity") {
+				t.Fatalf("expected one inventory summary %q: %s", wantIdentity, result.Output)
+			}
+			wantSummary := "JustVoxel validation passed with warnings."
+			if tc.name == "zero without legacy" {
+				wantSummary = "JustVoxel validation passed."
+			}
+			assertFinalValidationSummary(t, result.Output, wantSummary)
 			for i, c := range f.configs {
 				calls := strings.Join(f.calls, "\n")
 				if i >= tc.count {
@@ -317,11 +372,11 @@ func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 }
 
 func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
-	for _, problem := range []string{"missing runtime", "hash", "permission", "pending", "commit gate", "storage", "context", "firewall", "failed service", "transitional", "live stack", "backup timer", "backup failed", "backup interrupted", "backup restart", "backup status malformed", "backup restart unresolved", "backup destination", "backup inventory malformed", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry"} {
+	for _, problem := range []string{"missing runtime", "missing registered runtime", "hash", "permission", "pending", "commit gate", "storage", "context", "firewall", "failed service", "transitional", "live stack", "backup timer", "backup failed", "backup interrupted", "backup restart", "backup status malformed", "backup restart unresolved", "backup destination", "backup inventory malformed", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry"} {
 		t.Run(problem, func(t *testing.T) {
 			f := validationFixture(t, 2)
 			id := "jv-a1b2c3"
-			dir, env, _ := f.backend.paths(id)
+			dir, env, quadlet := f.backend.paths(id)
 			must := func(err error) {
 				if err != nil {
 					t.Fatal(err)
@@ -331,6 +386,9 @@ func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
 			switch problem {
 			case "missing runtime":
 				must(os.Remove(filepath.Join(dir, "config.json")))
+			case "missing registered runtime":
+				must(os.Remove(quadlet))
+				must(os.RemoveAll(dir))
 			case "hash":
 				must(os.WriteFile(env, []byte("changed private environment"), 0600))
 			case "permission":
@@ -402,6 +460,55 @@ func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
 			result := validationRequest(t, false)
 			if strings.Contains(result.Output, "secret") {
 				t.Fatal("private diagnostic leaked")
+			}
+			switch problem {
+			case "missing runtime", "missing registered runtime", "hash", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry":
+				if strings.Contains(result.Output, "runtime identity verified") || strings.Contains(result.Output, "runtime identities verified") {
+					t.Fatalf("unverified inventory reported as verified: %s", result.Output)
+				}
+			}
+			if problem == "unregistered runtime" {
+				assertFinalValidationSummary(t, result.Output, "JustVoxel validation failed.")
+				if !strings.Contains(result.Output, "\nFAIL: Committed runtime inventory and coverage\n") {
+					t.Fatalf("unregistered runtime did not fail inventory coverage: %s", result.Output)
+				}
+				if strings.Contains(result.Output, "PASS: No modern Minecraft instances registered") || strings.Contains(result.Output, "PASS: Runtime has a modern registered identity ("+id+")") {
+					t.Fatalf("unregistered runtime produced an identity success: %s", result.Output)
+				}
+				if strings.Contains(result.Output, "("+id+")\nPASS: Committed instance record\n") || strings.Contains(result.Output, "("+id+")\nFAIL: Committed instance record\n") || strings.Contains(strings.Join(f.calls, "\n"), id) {
+					t.Fatal("unregistered runtime was treated as an authorized instance")
+				}
+				for _, private := range []string{dir, f.backend.store.directory, quadlet, errInstanceNotFound.Error(), errInstanceRecovery.Error()} {
+					if strings.Contains(result.Output, private) {
+						t.Fatal("private runtime inventory diagnostic leaked")
+					}
+				}
+				sibling := f.configs[1]
+				_, siblingOutput, found := strings.Cut(result.Output, " ("+sibling.ID+")\n")
+				if !found || strings.Contains(siblingOutput, "\nFAIL: ") || strings.HasPrefix(siblingOutput, "FAIL: ") {
+					t.Fatalf("healthy registered sibling did not pass validation: %s", result.Output)
+				}
+				for _, want := range []string{
+					"Committed instance record",
+					"Committed runtime files and recovery state",
+					"Instance runtime commitment gate",
+					"Instance storage identity",
+					"Instance data SELinux context is container_file_t",
+					fmt.Sprintf("Owned firewall rule %d/tcp", sibling.JavaPort),
+					"Instance service and container state",
+					"Running instance Minecraft stack",
+					"Instance backup settings",
+					"Instance backup timer matches settings",
+					"No backups yet",
+					"Instance backup destination inventory",
+				} {
+					if !strings.Contains(siblingOutput, "PASS: "+want+"\n") {
+						t.Fatalf("healthy registered sibling missing passing check %q: %s", want, siblingOutput)
+					}
+				}
+			}
+			if problem == "missing registered runtime" && !strings.Contains(result.Output, "("+id+")\nFAIL: Committed instance record\n") {
+				t.Fatalf("missing runtime failure omitted its instance section: %s", result.Output)
 			}
 			// Invalid registry evidence prevents trusting any inventory. Other problems
 			// must leave the safe sibling fully checked, including live verification.

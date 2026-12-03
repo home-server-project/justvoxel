@@ -558,6 +558,14 @@ body.role-administrator .system-monitor-admin-only{display:grid!important}
 .system-health-view>.notice{flex:0 0 auto;margin:0;position:sticky;top:0;z-index:2}
 .system-health-view>.panel{display:flex;flex:1;min-height:0;flex-direction:column;margin:0!important;overflow:hidden}
 .system-health-view>.panel .log-box{flex:1;min-height:120px;max-height:none}
+.system-health-view>.panel .log-box .system-health-pass{color:#83dda4}
+.system-health-view>.panel .log-box .system-health-warning{color:#f0cc72}
+.system-health-view>.panel .log-box .system-health-fail{color:#ff9b9b}
+@media(prefers-color-scheme:light){
+  .system-health-view>.panel .log-box .system-health-pass{color:#21663d}
+  .system-health-view>.panel .log-box .system-health-warning{color:#785600}
+  .system-health-view>.panel .log-box .system-health-fail{color:#a62a2a}
+}
 .system-health-view>.action-row{flex:0 0 auto;justify-content:flex-end;margin:0;padding-top:.15rem;position:sticky;bottom:0;z-index:2;background:#171d22}
 .system-security-view{display:grid;gap:.8rem;align-content:start}
 .system-security-switcher{display:inline-flex;justify-self:start;gap:.25rem;padding:.25rem;border:1px solid #303942;border-radius:10px;background:#11171b}

@@ -269,7 +269,9 @@ func (s *operationStore) verifyHistoricalResetJournal(j operationJournal) bool {
 // A Matrix child can also be resolved after successful verification was saved.
 func completedResetSwitch(j operationJournal, e minecraftSwitchEvidence) bool {
 	if j.State == operationSucceeded {
-		return e.Stage == "complete" && !e.WorldChanged && !e.SourceStopped && !e.SourceContentChanged
+		// Convert retains the source content change on successful completion.
+		return e.Stage == "complete" && !e.WorldChanged && !e.SourceStopped &&
+			(e.Action == "convert" || !e.SourceContentChanged)
 	}
 	if j.State != operationResolved && j.State != operationRolledBack {
 		return false
