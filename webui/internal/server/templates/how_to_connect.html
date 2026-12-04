@@ -51,13 +51,17 @@
   <div class="connect-invite-controls"><button type="button" data-connect-invite disabled>{{t "ui.2614b42d8452"}}</button></div>
   <noscript><p>{{t "ui.37c0da68dbf6"}}</p></noscript>
 </section>
-<dialog class="connect-invitation" data-connect-invitation aria-labelledby="connect-invitation-title">
-  <h2 id="connect-invitation-title">{{t "ui.2614b42d8452"}}</h2>
-  <p>{{.ConnectionGuide.ServerName}}</p>
-  <label for="connect-invitation-text">{{t "ui.af4ea02852eb"}}</label>
-  <textarea id="connect-invitation-text" data-connect-invitation-text readonly rows="10" spellcheck="false"></textarea>
-  <p data-connect-copy-status role="status" aria-live="polite"></p>
-  <div class="action-row"><button type="button" class="secondary" data-connect-invitation-close>{{t "ui.7d9eb7acb13e"}}</button><button type="button" data-connect-copy>{{t "ui.74554e40cdde"}}</button></div>
+<dialog class="jv-popup connect-invitation" data-connect-invitation aria-labelledby="connect-invitation-title">
+  <div class="jv-popup-card">
+    <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.3744cc428389"}}</p><h2 id="connect-invitation-title">{{t "ui.2614b42d8452"}}</h2></div>
+    <div class="jv-popup-body">
+      <p>{{.ConnectionGuide.ServerName}}</p>
+      <label for="connect-invitation-text">{{t "ui.af4ea02852eb"}}</label>
+      <textarea id="connect-invitation-text" data-connect-invitation-text readonly rows="10" spellcheck="false"></textarea>
+      <p data-connect-copy-status role="status" aria-live="polite"></p>
+    </div>
+    <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-connect-invitation-close>{{t "ui.7d9eb7acb13e"}}</button><button type="button" data-connect-copy>{{t "ui.74554e40cdde"}}</button></div>
+  </div>
 </dialog>
 <article class="connect-guide" data-connect-guide hidden>
   <header class="connect-guide-heading"><div class="connect-guide-top-row"><img class="connect-print-logo" src="/static/justvoxel-login-logo.png" alt="JustVoxel" width="2172" height="724"><p>{{.ConnectionGuide.Server}}</p></div><h1>{{t "ui.347567c7f91d"}}</h1><span class="connect-editions badge">{{t "ui.8716240ed98f"}}{{if .ConnectionGuide.Bedrock}} {{t "ui.cadd2c84f2f8"}}{{end}}</span><p>{{t "ui.fab0755656a5"}} <span data-connect-summary></span></p></header>

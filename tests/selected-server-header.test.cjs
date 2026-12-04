@@ -470,6 +470,10 @@ for (const workspace of workspaces) {
           location:{search:''},
           addEventListener: (_, callback) => { changeSelection = callback; },
         }, state:{}, [dialogName]:dialog, refreshButton:button,
+        ...(workspace === 'plugins' ? {
+          systemWorkspaceDialog:new Element('dialog'),
+          resumePluginDiagnostic() {},
+        } : {}),
         ...(workspace === 'migration' ? {
           ...migrationPresentation(dialog),
           justVoxelSelectionGeneration:p.context.justVoxelSelectionGeneration,

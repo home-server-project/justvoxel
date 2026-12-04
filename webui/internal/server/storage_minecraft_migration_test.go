@@ -163,7 +163,7 @@ func assertStorageMinecraftMigrationSource(t *testing.T) {
 		"/api/new-storage/minecraft-data/progress/",
 		"showMigrationProgress(payload.operation)",
 		"void showCurrentMigrationIfAny();",
-		"if (migrationDialog && !migrationDialog.open) migrationDialog.showModal();",
+		"if (migrationDialog && !migrationDialog.open) jvOpenPopup(migrationDialog);",
 	} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("native Storage Minecraft migration behavior missing %q", want)

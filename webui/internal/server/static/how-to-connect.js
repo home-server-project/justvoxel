@@ -136,8 +136,13 @@
     if (!update()) return;
     invitationText.value = invitationContent();
     if (!invitationText.value) return;
-    invitation.showModal();
+    jvOpenPopup(invitation);
   };
+  invitation.addEventListener('close', () => {
+    if (invitation.open) return;
+    invitationText.value = '';
+    copyStatus.textContent = '';
+  });
   inviteButton.addEventListener('click', openInvitation);
   page.querySelector('[data-connect-invitation-close]').addEventListener('click', () => invitation.close());
   page.querySelector('[data-connect-copy]').addEventListener('click', async () => {

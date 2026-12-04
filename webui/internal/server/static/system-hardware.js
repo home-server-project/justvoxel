@@ -140,11 +140,10 @@
     lidOption.hidden = !development && !(snapshot?.hws === true && snapshot.lid_available);
     lid.checked = !!snapshot?.lid_ignored;
     setInputs();
-    dialog.showModal();
+    jvOpenPopup(dialog);
   });
   timer.addEventListener("change", setInputs);
   display.addEventListener("change", () => { displayDirty = true; });
   apply.addEventListener("click", submit);
   cancel.addEventListener("click", () => { if (!busy) dialog.close(); });
-  dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
 })();

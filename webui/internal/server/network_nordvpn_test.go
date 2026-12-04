@@ -319,17 +319,26 @@ func TestNordBrowserTokenValidationAndPrivacy(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ""; this.listeners = {}; this.value = ""; this.disabled = false; this.open = false; }
+  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ""; this.listeners = {}; this.dataset = {}; this.value = ""; this.disabled = false; this.open = false; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.append(node); return node; }
   replaceChildren(...nodes) { this.children = nodes; }
   setAttribute() {}
   addEventListener(name, handler) { this.listeners[name] = handler; }
   showModal() { this.open = true; }
+  querySelectorAll() { return flatten(this).filter(node => Object.hasOwn(node.dataset, "popupDismiss")); }
+  getClientRects() { return [1]; }
+  click() { if (!this.disabled) this.listeners.click?.(); }
+  pressEscape() {
+    let prevented = false;
+    this.listeners.cancel({target: this, preventDefault() { prevented = true; }});
+    assert.equal(prevented, true, "shared handler must own Escape");
+  }
   close() { assert.equal(this.open, true, "do not close an already closed dialog"); this.open = false; this.listeners.close?.(); }
   remove() {}
 }
 const document = { createElement: tag => new Element(tag), body: new Element("body") };
+globalThis.document = document;
 const window = { open: () => { throw new Error("automatic Nord tab"); } };
 const flatten = node => [node, ...node.children.flatMap(flatten)];
 const secret = "never_reflect_this+/_-.~=opaque";
@@ -442,8 +451,8 @@ const refreshRemoteAccess = async () => { refreshed++; };
   assert.equal(popup.open, false); assert.equal(input.value, ""); assert.equal(refreshed, 1);
   assertReady();
   assert.equal(remoteBusy, false);
-  // Escape may close the dialog while a login request is still pending.
-  // Exercise both successful and failed completion after that native close.
+  // User dismissal is blocked while login is pending. Also exercise
+  // completion after a programmatic teardown of the popup.
   for (const shouldFail of [false, true]) {
     fail = shouldFail;
     showNordAccountDialog();
@@ -458,8 +467,9 @@ const refreshRemoteAccess = async () => { refreshed++; };
     let completed = false;
     const reconnecting = reconnect.listeners.click().then(() => { completed = true; });
     assertSubmitting();
-    popup.listeners.cancel?.({ preventDefault() { throw new Error("Escape must remain available"); } });
-    popup.close(); // Simulate the native dialog close after an uncancelled Escape.
+    popup.pressEscape();
+    assert.equal(popup.open, true, "Escape must keep a submitting popup open");
+    popup.close(); // Simulate programmatic teardown while the request is pending.
     assert.equal(popup.open, false);
     assert.equal(input.value, "");
     await Promise.resolve();
@@ -488,7 +498,8 @@ const refreshRemoteAccess = async () => { refreshed++; };
   popup = document.body.children.at(-1);
   input = flatten(popup).find(node => node.tag === "input");
   input.value = secret;
-  popup.close(); // Native Escape close event also clears the secret.
+  popup.pressEscape(); // Escape uses Cancel and clears the secret.
+  assert.equal(popup.open, false);
   assert.equal(input.value, "");
   // Every Activate starts with a choice, independent of displayed account state.
   showNordLoginChoice();

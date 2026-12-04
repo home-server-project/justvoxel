@@ -528,35 +528,38 @@ test('Installed lifecycle actions derive one toggle and preserve read-only owner
   }
 });
 
-async function pluginLifecycleReview(action, kind = "plugins") {
+async function pluginLifecycleReview(action, kind = "plugins", playersOnline = false) {
   const start = app.indexOf('  const reviewManagedPlugin =');
   const end = app.indexOf('  const pluginRequest =', start);
   const body = lifecycleElement('div');
+  const footer = lifecycleElement('footer');
   const submissions = [];
   let installed = 0;
-  const plan = { action, project_id: 'root', project_name: 'Root', state: action === 'enable' ? 'disabled' : 'enabled', plan_fingerprint: 'sha256:' + 'a'.repeat(64), confirmation_required: false };
+  const plan = { action, project_id: 'root', project_name: 'Root', state: action === 'enable' ? 'disabled' : 'enabled', plan_fingerprint: 'sha256:' + 'a'.repeat(64), confirmation_required: playersOnline, online: playersOnline ? 1 : 0, players: playersOnline ? ['Alex'] : [] };
   const context = vm.createContext({
     AbortController, Array, Number, Math, String, installGeneration: 0, installController: null, operationIdentity: null, pollTimer: null,
     document: { createElement: tag => lifecycleElement(tag) }, text: lifecycleElement, panelBody: body,
-    stopPolling: () => { context.installGeneration++; }, showPanel: () => body.replaceChildren(),
+    stopPolling: () => { context.installGeneration++; },
+    showPanel: () => { body.replaceChildren(); footer.replaceChildren(); },
     acceptedServer: {content_kind: kind},
     overlayHeader() {}, blockPluginInstall: async () => false,
     returnToInstalled: () => { installed++; },
     panelAction: (label, handler) => { const button = lifecycleElement('button', label); button.addEventListener('click', handler); return button; },
     pluginAction: (label, handler, style) => { const button = lifecycleElement('button', label, style); button.addEventListener('click', handler); return button; },
-    overlayActions: (...buttons) => body.append(...buttons),
+    panelDismiss: (label = 'Close', handler = () => {}) => context.panelAction(label, handler),
+    overlayActions: (...buttons) => footer.replaceChildren(...buttons),
     pluginRequest: async (route, request) => { if (route === 'manage/plan') return plan; submissions.push({ route, request }); return { operation: { operation_id: '12345678-1234-4123-8123-123456789abc', state: 'succeeded' } }; },
     showOperation: () => true, panelError: error => { throw error; },
   });
   vm.runInContext(app.slice(start, end) + '\nthis.review = reviewManagedPlugin;', context);
   await context.review({ project_id: 'root', name: 'Root', version: '1.0' }, action);
-  return { body, submissions, installed: () => installed };
+  return { body, footer, submissions, installed: () => installed };
 }
 
 test('Enable and Disable reviews have Cancel and one yellow final action with no destructive slider', async () => {
   for (const action of ['enable', 'disable']) {
     const page = await pluginLifecycleReview(action);
-    const buttons = page.body.all().filter(node => node.tag === 'button');
+    const buttons = page.footer.children.filter(node => node.tag === 'button');
     assert.deepEqual(buttons.map(node => node.textContent), ['Cancel', action === 'enable' ? 'Enable' : 'Disable']);
     assert.equal(buttons[1].className, 'plugins-state-action');
     assert.ok(!page.body.all().some(node => node.type === 'range'));
@@ -569,7 +572,7 @@ test('Enable and Disable reviews have Cancel and one yellow final action with no
 
 test('Remove review requires both a fully armed slider and the final confirmation switch', async () => {
   const page = await pluginLifecycleReview('remove', 'mods');
-  const buttons = page.body.all().filter(node => node.tag === 'button');
+  const buttons = page.footer.children.filter(node => node.tag === 'button');
   assert.deepEqual(buttons.map(node => node.textContent), ['Cancel', 'Remove']);
   const remove = buttons[1];
   assert.equal(remove.className, 'plugins-remove-action');
@@ -588,6 +591,25 @@ test('Remove review requires both a fully armed slider and the final confirmatio
   assert.equal(page.submissions.length, 1);
   assert.equal(page.submissions[0].route, 'manage');
   assert.equal(page.submissions[0].request.action, 'remove');
+});
+
+test('Remove keeps the online-player confirmation in addition to both destructive controls', async () => {
+  const page = await pluginLifecycleReview('remove', 'plugins', true);
+  const remove = page.footer.children.find(node => node.textContent === 'Remove');
+  const slider = page.body.all().find(node => node.type === 'range');
+  const confirm = page.body.all().find(node => node.className === 'destructive-confirm-toggle');
+  const players = page.body.all().find(node => node.type === 'checkbox' && node !== confirm);
+  slider.value = '100';
+  slider.events.input();
+  confirm.checked = true;
+  confirm.events.change();
+  assert.equal(remove.disabled, true);
+  players.checked = true;
+  players.events.change();
+  assert.equal(remove.disabled, false);
+  await remove.click();
+  assert.equal(page.submissions.length, 1);
+  assert.equal(page.submissions[0].request.confirm_players, 'true');
 });
 
 test('Add-ons sections render host-aware local file controls and exact managed content', () => {

@@ -177,43 +177,41 @@
 
 
 
-  <dialog class="backup-restore-dialog" data-backup-restore-dialog>
-    <form class="backup-restore-dialog-card" method="post" action="/workspace/backups/restore/plan{{if .SelectedServer}}?server={{.SelectedServer}}{{end}}">
+  <dialog class="jv-popup backup-restore-dialog" data-backup-restore-dialog aria-labelledby="backup-restore-popup-title">
+    <form class="jv-popup-card backup-restore-dialog-card" method="post" action="/workspace/backups/restore/plan{{if .SelectedServer}}?server={{.SelectedServer}}{{end}}">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="backup_id" data-backup-restore-id>
-      <div class="backup-restore-dialog-heading">
-        <div><p class="eyebrow">{{t "ui.6da1c554212c"}}</p><h2>{{t "ui.e8c2ef5089a8"}}</h2></div>
-        <button class="backup-restore-dialog-close" type="button" data-backup-restore-close aria-label="{{t "ui.b99525e8f275"}}">×</button>
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.6da1c554212c"}}</p><h2 id="backup-restore-popup-title">{{t "ui.e8c2ef5089a8"}}</h2></div>
+      <div class="jv-popup-body">
+        <p class="backup-restore-selected-name">{{t "ui.bef9d85df8ea"}} <code data-backup-restore-name></code></p>
+        {{if not .SelectedServer}}<label class="backup-restore-mode"><input type="radio" name="mode" value="world" checked><span><strong>{{t "ui.d70f1fd4f03d"}}</strong><small>{{t "ui.332b5a5e21c0"}}</small></span></label>{{end}}
+        <label class="backup-restore-mode"><input type="radio" name="mode" value="full" {{if .SelectedServer}}checked{{end}}><span><strong>{{t "ui.c797d4d8982e"}}</strong><small>{{t "ui.e787a6596637"}}</small></span></label>
+        <p class="muted compact">{{t "ui.ca51adf743e7"}}</p>
       </div>
-      <p class="backup-restore-selected-name">{{t "ui.bef9d85df8ea"}} <code data-backup-restore-name></code></p>
-      {{if not .SelectedServer}}<label class="backup-restore-mode"><input type="radio" name="mode" value="world" checked><span><strong>{{t "ui.d70f1fd4f03d"}}</strong><small>{{t "ui.332b5a5e21c0"}}</small></span></label>{{end}}
-      <label class="backup-restore-mode"><input type="radio" name="mode" value="full" {{if .SelectedServer}}checked{{end}}><span><strong>{{t "ui.c797d4d8982e"}}</strong><small>{{t "ui.e787a6596637"}}</small></span></label>
-      <p class="muted compact">{{t "ui.ca51adf743e7"}}</p>
-      <div class="action-row backup-restore-dialog-actions"><button class="secondary" type="button" data-backup-restore-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="submit">{{t "ui.a20f72d1c96d"}}</button></div>
+      <div class="action-row backup-restore-dialog-actions jv-popup-actions"><button class="secondary" type="button" data-popup-dismiss data-backup-restore-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="submit">{{t "ui.a20f72d1c96d"}}</button></div>
     </form>
   </dialog>
 
-  <dialog class="backup-delete-dialog" data-backup-delete-dialog>
-    <div class="backup-delete-dialog-card">
-      <div class="backup-delete-dialog-heading">
-        <div><p class="eyebrow">{{t "ui.6d6647e9719b"}}</p><h2>{{t "ui.07608d098a97"}}</h2></div>
-        <button class="backup-delete-dialog-close" type="button" data-backup-delete-close aria-label="{{t "ui.445cbd9aa951"}}">×</button>
-      </div>
-      <p data-backup-delete-summary></p>
-      <div class="backup-delete-review-list" data-backup-delete-review-list></div>
-      <div class="backup-delete-warnings" data-backup-delete-warnings></div>
-      <div class="destructive-confirmation" data-destructive-confirmation data-backup-delete-confirmation-control data-destructive-idle="{{t "ui.b8fd7c7d88fc"}}" data-destructive-armed="{{t "ui.377290880a84"}}">
-        <input type="hidden" data-backup-delete-confirmation data-destructive-value>
-        <div class="destructive-confirm-slider" data-destructive-slider-shell>
-          <span class="destructive-confirm-slider-text" data-destructive-slider-text>{{t "ui.b8fd7c7d88fc"}}</span>
-          <span class="destructive-confirm-slider-thumb" aria-hidden="true">{{t "ui.62b67e1f685b"}}</span>
-          <input type="range" min="0" max="100" step="1" value="0" data-destructive-slider aria-label="{{t "ui.b8fd7c7d88fc"}}">
+  <dialog class="jv-popup backup-delete-dialog" data-backup-delete-dialog aria-labelledby="backup-delete-popup-title">
+    <div class="jv-popup-card backup-delete-dialog-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.6d6647e9719b"}}</p><h2 id="backup-delete-popup-title">{{t "ui.07608d098a97"}}</h2></div>
+      <div class="jv-popup-body">
+        <p data-backup-delete-summary></p>
+        <div class="backup-delete-review-list" data-backup-delete-review-list></div>
+        <div class="backup-delete-warnings" data-backup-delete-warnings></div>
+        <div class="destructive-confirmation" data-destructive-confirmation data-backup-delete-confirmation-control data-destructive-idle="{{t "ui.b8fd7c7d88fc"}}" data-destructive-armed="{{t "ui.377290880a84"}}">
+          <input type="hidden" data-backup-delete-confirmation data-destructive-value>
+          <div class="destructive-confirm-slider" data-destructive-slider-shell>
+            <span class="destructive-confirm-slider-text" data-destructive-slider-text>{{t "ui.b8fd7c7d88fc"}}</span>
+            <span class="destructive-confirm-slider-thumb" aria-hidden="true">{{t "ui.62b67e1f685b"}}</span>
+            <input type="range" min="0" max="100" step="1" value="0" data-destructive-slider aria-label="{{t "ui.b8fd7c7d88fc"}}">
+          </div>
+          <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout">{{t "ui.8ba7a99174e0"}}</span><input class="destructive-confirm-toggle" type="checkbox" data-destructive-toggle aria-label="{{t "ui.dda9bd7c7967"}}"></label>
         </div>
-        <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout">{{t "ui.8ba7a99174e0"}}</span><input class="destructive-confirm-toggle" type="checkbox" data-destructive-toggle aria-label="{{t "ui.dda9bd7c7967"}}"></label>
+        <p class="backup-delete-dialog-error" data-backup-delete-dialog-error hidden></p>
       </div>
-      <p class="backup-delete-dialog-error" data-backup-delete-dialog-error hidden></p>
-      <div class="action-row backup-delete-dialog-actions">
-        <button class="secondary" type="button" data-backup-delete-cancel>{{t "ui.19766ed6ccb2"}}</button>
+      <div class="action-row backup-delete-dialog-actions jv-popup-actions">
+        <button class="secondary" type="button" data-popup-dismiss data-backup-delete-cancel>{{t "ui.19766ed6ccb2"}}</button>
         <button class="danger" type="button" data-backup-delete-apply data-destructive-submit disabled>{{t "ui.6d6647e9719b"}}</button>
       </div>
     </div>

@@ -86,20 +86,28 @@
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="plan_fingerprint" value="{{.Plan.PlanFingerprint}}">
     </form>
-    {{if .Plan.Requirements.SMBPasswordRequired}}<dialog class="setup-eula-dialog" data-setup-password-dialog aria-labelledby="setup-password-title">
-      <h2 id="setup-password-title">{{t "ui.ae34ce1c7e57"}}</h2>
-      <p>{{t "ui.28bc4b47b4c8"}}</p>
-      <label class="setup-secret-input">{{t "ui.ae34ce1c7e57"}}<input type="password" name="smb_password" form="setup-apply-form" required maxlength="4096" autocomplete="off" data-setup-password></label>
-      <div class="setup-eula-actions"><button type="button" class="secondary" data-setup-password-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="button" data-setup-password-continue>{{t "ui.31fbef162594"}}</button></div>
+    {{if .Plan.Requirements.SMBPasswordRequired}}<dialog class="jv-popup setup-eula-dialog" data-setup-password-dialog aria-labelledby="setup-password-title">
+      <div class="jv-popup-card">
+        <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.7013af4c42fe"}}</p><h2 id="setup-password-title">{{t "ui.ae34ce1c7e57"}}</h2></div>
+        <div class="jv-popup-body">
+          <p>{{t "ui.28bc4b47b4c8"}}</p>
+          <label class="setup-secret-input">{{t "ui.ae34ce1c7e57"}}<input type="password" name="smb_password" form="setup-apply-form" required maxlength="4096" autocomplete="off" data-setup-password></label>
+        </div>
+        <div class="setup-eula-actions jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-setup-password-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="button" data-setup-password-continue>{{t "ui.31fbef162594"}}</button></div>
+      </div>
     </dialog>{{end}}
-    <dialog class="setup-eula-dialog" data-setup-eula-dialog aria-labelledby="setup-eula-title">
-      <h2 id="setup-eula-title">{{t "ui.45fed2d11dd9"}}</h2>
-      <p>{{t "ui.ff7a97b6cc37"}} <a href="{{.EULAURL}}" target="_blank" rel="noopener noreferrer">{{t "ui.888ba0573fe5"}}</a>.</p>
-      <p>{{t "ui.468c89f44103"}}</p>
-      <div class="setup-eula-actions">
-        <button type="button" class="secondary" data-setup-eula-cancel>{{t "ui.19766ed6ccb2"}}</button>
-        <button type="button" class="secondary" data-setup-eula-decline>{{t "ui.a2d285b35287"}}</button>
-        <button type="submit" form="setup-apply-form" name="eula_accepted" value="on" data-setup-eula-accept>{{t "ui.ea9ac3e0bdc3"}}</button>
+    <dialog class="jv-popup setup-eula-dialog" data-setup-eula-dialog aria-labelledby="setup-eula-title">
+      <div class="jv-popup-card">
+        <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.7013af4c42fe"}}</p><h2 id="setup-eula-title">{{t "ui.45fed2d11dd9"}}</h2></div>
+        <div class="jv-popup-body">
+          <p>{{t "ui.ff7a97b6cc37"}} <a href="{{.EULAURL}}" target="_blank" rel="noopener noreferrer">{{t "ui.888ba0573fe5"}}</a>.</p>
+          <p>{{t "ui.468c89f44103"}}</p>
+        </div>
+        <div class="setup-eula-actions jv-popup-actions">
+          <button type="button" class="secondary" data-popup-dismiss data-setup-eula-cancel>{{t "ui.19766ed6ccb2"}}</button>
+          <button type="button" class="secondary" data-setup-eula-decline>{{t "ui.a2d285b35287"}}</button>
+          <button type="submit" form="setup-apply-form" name="eula_accepted" value="on" data-setup-eula-accept>{{t "ui.ea9ac3e0bdc3"}}</button>
+        </div>
       </div>
     </dialog>
     {{end}}

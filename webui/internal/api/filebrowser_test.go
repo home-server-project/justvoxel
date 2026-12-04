@@ -54,3 +54,20 @@ func TestAdminFileBrowserUpdateUsesFixedRouteAndOwnTimeout(t *testing.T) {
 		t.Fatal("update changed the timeout for other API calls")
 	}
 }
+
+func TestAdminFileBrowserCheckUsesFixedReadOnlyRouteAndOwnTimeout(t *testing.T) {
+	client := &Client{http: &http.Client{Timeout: 1 * time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/admin/filebrowser/update-check" ||
+			r.Body != nil || r.Header.Get("Authorization") != "Bearer session-token" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) < 10*time.Second {
+			t.Fatal("missing dedicated update-check timeout")
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"update_availability":"current"}`))}, nil
+	})}}
+	out, err := client.AdminFileBrowserCheckUpdate(context.Background(), "session-token")
+	if err != nil || out.UpdateAvailability != "current" || client.http.Timeout != time.Second {
+		t.Fatalf("update check: %#v, %v", out, err)
+	}
+}

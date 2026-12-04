@@ -181,11 +181,11 @@ func assertLanguageDialog(t *testing.T, body, locale, returnPath string) {
 	t.Helper()
 	dialog := regexp.MustCompile(`(?s)<dialog[^>]*id="language-picker"[^>]*>.*?</dialog>`).FindString(body)
 	for _, want := range []string{
-		`class="system-action-dialog language-dialog"`,
+		`class="jv-popup language-dialog"`,
 		`aria-labelledby="language-heading"`,
-		`<div class="system-action-dialog-content">`,
-		`<h2 id="language-heading" class="language-dialog-title system-action-dialog-title"><span class="eyebrow">JUSTVOXEL</span><span aria-hidden="true">·</span><span>` + html.EscapeString(catalogs[locale]["language.choose"]) + `</span></h2>`,
-		`<form method="post" action="/language">`,
+		`<div class="jv-popup-body">`,
+		`<div class="jv-popup-heading"><p class="eyebrow">JustVoxel</p><h2 id="language-heading">` + html.EscapeString(catalogs[locale]["language.choose"]) + `</h2></div>`,
+		`<form class="jv-popup-card" method="post" action="/language">`,
 		`<input type="hidden" name="return" value="` + html.EscapeString(returnPath) + `">`,
 		`<select name="language" aria-label="` + html.EscapeString(catalogs[locale]["language.choose"]) + `">`,
 	} {
@@ -244,8 +244,8 @@ func assertLanguageDialog(t *testing.T, body, locale, returnPath string) {
 			}
 		}
 	}
-	actions := regexp.MustCompile(`(?s)<div class="action-row">(.*?)</div>`).FindString(dialog)
-	cancel := `<button class="secondary" type="button" data-language-close>` + html.EscapeString(catalogs[locale]["ui.19766ed6ccb2"]) + `</button>`
+	actions := regexp.MustCompile(`(?s)<div class="action-row jv-popup-actions">(.*?)</div>`).FindString(dialog)
+	cancel := `<button class="secondary" type="button" data-popup-dismiss data-language-close>` + html.EscapeString(catalogs[locale]["ui.19766ed6ccb2"]) + `</button>`
 	apply := `<button type="submit">` + html.EscapeString(catalogs[locale]["ui.31e392d1c037"]) + `</button>`
 	if !strings.Contains(actions, cancel) || !strings.Contains(actions, apply) || strings.Index(actions, cancel) > strings.Index(actions, apply) {
 		t.Fatal("language actions must be secondary Cancel followed by primary Apply")
@@ -268,13 +268,9 @@ func TestLanguageDialogUsesCompactSharedStyles(t *testing.T) {
 	}
 	css := string(data)
 	for _, want := range []string{
-		`.language-dialog{width:max-content;max-width:calc(100% - 2rem)}`,
-		`.system-action-dialog{width:min(470px,calc(100% - 2rem));padding:0;`,
-		`.system-action-dialog-content{padding:1.4rem}`,
-		`.system-action-dialog .action-row{justify-content:flex-end}`,
-		`.system-action-dialog .system-action-dialog-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:.32rem;margin:0;font-size:.98rem;line-height:normal}`,
-		`.system-action-dialog-title .eyebrow{margin:0;font-size:.68rem;font-weight:400;white-space:nowrap}`,
-		`.language-dialog-field{margin-top:1rem}`,
+		`.jv-popup[data-language-dialog], .jv-popup.plugins-curseforge-panel { --jv-popup-width: 470px; }`,
+		`.jv-popup .jv-popup-heading {`,
+		`.jv-popup .jv-popup-actions {`,
 		`.language-dialog select{width:100%;max-width:100%;margin-top:0}`,
 	} {
 		if !strings.Contains(css, want) {
@@ -313,7 +309,10 @@ const dialog = {
     if (selector === 'form') return form;
     throw new Error("unexpected selector: " + selector);
   },
-  showModal() { opens++; }, close() { closes++; }
+  isConnected: true,
+  addEventListener() {},
+  matches(selector) { return selector === ":modal" && this.open; },
+  showModal() { opens++; this.open = true; }, close() { closes++; this.open = false; }
 };
 const context = {
   justVoxelLanguage: {messages: {}, source: {}},

@@ -63,17 +63,18 @@ test('duplicate English sources have identical translations in each locale', () 
 });
 
 
-test('workspace notice switches between loading and refusal and collapses on success or idle', () => {
+test('workspace notices style busy, success, error and warning and collapse when idle', () => {
   const classes = new Set();
   const row = {classList: {add: value => classes.add(value)}, dataset: {}, textContent: ''};
   const css = fs.readFileSync(path.join(root, 'static/app.css'), 'utf8');
   const rule = selector => css.split('\n').find(line => line.startsWith(selector)) ?? '';
-  const loading = '.workspace-notification[data-notification="busy"]';
-  const warning = '.workspace-notification[data-notification="error"]';
-  assert.match(rule(loading + '{'), /background:#22382c/);
-  assert.match(rule(loading + '::before'), /animation:migration-spin \.75s linear infinite/);
-  assert.match(rule(warning + '{'), /background:#4a3b22/);
-  assert.doesNotMatch(css, /data-notification="error"\]::before/);
+  const positive = '.workspace-notification:is([data-notification="busy"],[data-notification="success"])';
+  const caution = '.workspace-notification:is([data-notification="error"],[data-notification="warning"])';
+  assert.match(rule(positive + '{'), /background:#22382c/);
+  assert.match(rule(caution + '{'), /background:#4a3b22/);
+  const animated = css.split('\n').filter(line => line.startsWith('.workspace-notification') && line.includes('animation:'));
+  assert.equal(animated.length, 1);
+  assert.match(animated[0], /^\.workspace-notification\[data-notification="busy"\]::before\{[^}]*animation:migration-spin \.75s linear infinite/);
   assert.match(css, /\.workspace-notification:empty\{display:none!important\}/);
   jvNotify(row);
   assert.equal(row.textContent, '');
@@ -88,6 +89,12 @@ test('workspace notice switches between loading and refusal and collapses on suc
   jvNotify(row, 'busy', 'Checking storage…');
   assert.equal(row.dataset.notification, 'busy');
   assert.equal(row.textContent, 'Checking storage…');
+  jvNotify(row, 'success', 'Storage is ready.');
+  assert.equal(row.dataset.notification, 'success');
+  assert.equal(row.textContent, 'Storage is ready.');
+  jvNotify(row, 'warning', 'Storage needs review.');
+  assert.equal(row.dataset.notification, 'warning');
+  assert.equal(row.textContent, 'Storage needs review.');
   jvNotify(row);
   assert.equal(row.textContent, '');
   assert.equal(row.dataset.notification, undefined);

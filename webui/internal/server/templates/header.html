@@ -432,26 +432,31 @@
       </section>
     </form>
   </template>
-  <dialog class="minecraft-delete-dialog" data-gateway-level4-dialog aria-labelledby="gateway-level4-title">
-    <form class="minecraft-delete-card" data-gateway-level4-form>
-      <h2 id="gateway-level4-title">{{t "ui.3a752935f458"}}</h2>
-      <p class="notice warning">{{t "ui.dc1b7df5f012"}}</p>
-      <div class="destructive-confirmation" data-destructive-confirmation data-destructive-idle="{{t "ui.003d9e199467"}}">
-        <p class="minecraft-delete-selected">{{t "ui.ff43c892f8af"}}<strong data-gateway-level4-name></strong></p>
-        <div class="destructive-confirm-slider" data-destructive-slider-shell>
-          <span class="destructive-confirm-slider-text" data-destructive-slider-text>{{t "ui.003d9e199467"}}</span><span class="destructive-confirm-slider-thumb" aria-hidden="true">›</span>
-          <input type="range" min="0" max="100" value="0" data-destructive-slider aria-label="{{t "ui.003d9e199467"}}">
+  <dialog class="jv-popup minecraft-delete-dialog" data-gateway-level4-dialog aria-labelledby="gateway-level4-title">
+    <form class="jv-popup-card minecraft-delete-card" data-gateway-level4-form>
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.afa62eaba92d"}}</p><h2 id="gateway-level4-title">{{t "ui.3a752935f458"}}</h2></div>
+      <div class="jv-popup-body">
+        <p class="notice warning">{{t "ui.dc1b7df5f012"}}</p>
+        <div class="destructive-confirmation" data-destructive-confirmation data-destructive-idle="{{t "ui.003d9e199467"}}">
+          <p class="minecraft-delete-selected">{{t "ui.ff43c892f8af"}}<strong data-gateway-level4-name></strong></p>
+          <div class="destructive-confirm-slider" data-destructive-slider-shell>
+            <span class="destructive-confirm-slider-text" data-destructive-slider-text>{{t "ui.003d9e199467"}}</span><span class="destructive-confirm-slider-thumb" aria-hidden="true">›</span>
+            <input type="range" min="0" max="100" value="0" data-destructive-slider aria-label="{{t "ui.003d9e199467"}}">
+          </div>
+          <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout">{{t "ui.6abbf7964ac5"}}</span><input type="checkbox" role="switch" class="destructive-confirm-toggle" data-destructive-toggle aria-label="{{t "ui.2b1be36c13ca"}}"></label>
         </div>
-        <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout">{{t "ui.6abbf7964ac5"}}</span><input type="checkbox" role="switch" class="destructive-confirm-toggle" data-destructive-toggle aria-label="{{t "ui.2b1be36c13ca"}}"></label>
       </div>
-      <div class="action-row"><button type="button" class="secondary" data-gateway-level4-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="submit" class="danger" data-destructive-submit disabled>{{t "ui.3a752935f458"}}</button></div>
+      <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-gateway-level4-cancel>{{t "ui.19766ed6ccb2"}}</button><button type="submit" class="danger" data-destructive-submit disabled>{{t "ui.3a752935f458"}}</button></div>
     </form>
   </dialog>
-  <dialog class="system-action-dialog" data-gateway-token-dialog aria-labelledby="gateway-token-title">
-    <div class="system-action-dialog-content">
-      <h2 id="gateway-token-title">{{t "ui.0436ddf92c74"}}</h2><p>{{t "ui.3fedcb0276ed"}}</p>
-      <pre data-gateway-token></pre><p data-gateway-copy-status role="status"></p>
-      <div class="action-row"><button type="button" data-gateway-token-copy>{{t "ui.d35b4ef7c618"}}</button><button type="button" class="secondary" data-gateway-token-done>{{t "ui.11a6767d5674"}}</button></div>
+  <dialog class="jv-popup" data-gateway-token-dialog aria-labelledby="gateway-token-title">
+    <div class="jv-popup-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.afa62eaba92d"}}</p><h2 id="gateway-token-title">{{t "ui.0436ddf92c74"}}</h2></div>
+      <div class="jv-popup-body">
+      <p>{{t "ui.3fedcb0276ed"}}</p>
+        <pre data-gateway-token></pre><p data-gateway-copy-status role="status"></p>
+      </div>
+      <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-gateway-token-done>{{t "ui.11a6767d5674"}}</button><button type="button" data-gateway-token-copy>{{t "ui.d35b4ef7c618"}}</button></div>
     </div>
   </dialog>
   <link rel="stylesheet" href="/static/agent-gateway.css">
@@ -480,32 +485,34 @@
     </div>
   </dialog>
 
-  <dialog class="system-action-dialog" data-terminal-settings-dialog aria-labelledby="terminal-settings-title">
-    <div class="system-action-dialog-content">
-      <p class="eyebrow">{{t "ui.e0926fdac700"}}</p>
-      <h2 id="terminal-settings-title">{{t "ui.f1f3b733d184"}}</h2>
-      <label>{{t "ui.6d784d95c638"}}
-        <select data-terminal-font-size>
-          <option value="">{{t "ui.21b111cbfe6e"}}</option>
-          <option value="12">12</option>
-          <option value="14">14</option>
-          <option value="16">16</option>
-          <option value="18">18</option>
-          <option value="20">20</option>
-          <option value="22">22</option>
-        </select>
-      </label>
-      <label>{{t "ui.ea2b8a878841"}}
-        <select data-terminal-background>
-          <option value="">{{t "ui.21b111cbfe6e"}}</option>
-          <option value="black">{{t "ui.c6cfe6e4f129"}}</option>
-          <option value="dark-gray">{{t "ui.a70adec38980"}}</option>
-        </select>
-      </label>
-      <p class="muted compact">{{t "ui.b157e3537a38"}}</p>
-      <p class="system-action-dialog-error" data-terminal-settings-error role="status" hidden></p>
-      <div class="action-row">
-        <button class="secondary" type="button" data-terminal-settings-reset>{{t "ui.4542d49a5205"}}</button>
+  <dialog class="jv-popup" data-terminal-settings-dialog aria-labelledby="terminal-settings-title">
+    <div class="jv-popup-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.e0926fdac700"}}</p><h2 id="terminal-settings-title">{{t "ui.f1f3b733d184"}}</h2></div>
+      <div class="jv-popup-body">
+        <label>{{t "ui.6d784d95c638"}}
+          <select data-terminal-font-size>
+            <option value="">{{t "ui.21b111cbfe6e"}}</option>
+            <option value="12">12</option>
+            <option value="14">14</option>
+            <option value="16">16</option>
+            <option value="18">18</option>
+            <option value="20">20</option>
+            <option value="22">22</option>
+          </select>
+        </label>
+        <label>{{t "ui.ea2b8a878841"}}
+          <select data-terminal-background>
+            <option value="">{{t "ui.21b111cbfe6e"}}</option>
+            <option value="black">{{t "ui.c6cfe6e4f129"}}</option>
+            <option value="dark-gray">{{t "ui.a70adec38980"}}</option>
+          </select>
+        </label>
+        <p class="muted compact">{{t "ui.b157e3537a38"}}</p>
+          <button class="secondary" type="button" data-terminal-settings-reset>{{t "ui.4542d49a5205"}}</button>
+        <p class="system-action-dialog-error" data-terminal-settings-error role="status" hidden></p>
+      </div>
+      <div class="action-row jv-popup-actions">
+        <button class="secondary" type="button" data-popup-dismiss data-terminal-settings-dismiss>{{t "ui.19766ed6ccb2"}}</button>
         <button type="button" data-terminal-settings-apply>{{t "ui.31e392d1c037"}}</button>
       </div>
     </div>
@@ -733,25 +740,27 @@
     </div>
   </dialog>
 
-  <dialog class="system-action-dialog" data-files-settings-dialog aria-labelledby="files-settings-title">
-    <div class="system-action-dialog-content">
-      <p class="eyebrow">{{t "ui.abc7e9892806"}}</p>
-      <h2 id="files-settings-title">{{t "ui.255f9ae59fdb"}}</h2>
-      <p id="files-availability-title">{{t "ui.12f67f8539c4"}}</p>
-      <div class="files-settings-choices" role="radiogroup" aria-labelledby="files-availability-title">
-        <label><input type="radio" name="filebrowser-availability" value="on-demand" data-files-mode checked><span><strong>{{t "ui.7be15cd189a3"}}</strong><small class="muted">{{t "ui.bfb3d23f6f7d"}}</small></span></label>
-        <label><input type="radio" name="filebrowser-availability" value="always" data-files-mode><span><strong>{{t "ui.0fda37724cde"}}</strong><small class="muted">{{t "ui.ee72fa971caf"}}</small></span></label>
+  <dialog class="jv-popup" data-files-settings-dialog aria-labelledby="files-settings-title">
+    <div class="jv-popup-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.abc7e9892806"}}</p><h2 id="files-settings-title">{{t "ui.255f9ae59fdb"}}</h2></div>
+      <div class="jv-popup-body">
+        <h3 id="files-availability-title">{{t "ui.12f67f8539c4"}}</h3>
+        <div class="files-settings-choices" role="radiogroup" aria-labelledby="files-availability-title">
+          <label><input type="radio" name="filebrowser-availability" value="on-demand" data-files-mode checked><span><strong>{{t "ui.7be15cd189a3"}}</strong><small class="muted">{{t "ui.bfb3d23f6f7d"}}</small></span></label>
+          <label><input type="radio" name="filebrowser-availability" value="always" data-files-mode><span><strong>{{t "ui.0fda37724cde"}}</strong><small class="muted">{{t "ui.ee72fa971caf"}}</small></span></label>
+        </div>
+        <p data-files-settings-status role="status"></p>
+        <section class="files-update-section">
+          <h3>{{t "filebrowser.update.title"}}</h3>
+          <p><strong>{{t "filebrowser.update.installed"}}</strong> <span data-files-version>{{t "ui.ca1844969742"}}</span><br>
+            <span data-files-cached-row hidden><strong>{{t "filebrowser.update.cached"}}</strong> <span data-files-cached-version></span><br></span>
+            <strong>{{t "filebrowser.update.channel"}}</strong> stable-slim</p>
+          <p>{{t "filebrowser.update.description"}} {{t "filebrowser.update.transfers"}}</p>
+          <p><a href="https://github.com/gtsteffaniak/filebrowser/releases" target="_blank" rel="noopener noreferrer">{{t "filebrowser.update.notes"}}</a></p>
+        </section>
       </div>
-      <p data-files-settings-status role="status"></p>
-      <h3>{{t "filebrowser.update.title"}}</h3>
-      <p><strong>{{t "filebrowser.update.installed"}}</strong> <span data-files-version>{{t "ui.ca1844969742"}}</span><br>
-        <span data-files-cached-row hidden><strong>{{t "filebrowser.update.cached"}}</strong> <span data-files-cached-version></span><br></span>
-        <strong>{{t "filebrowser.update.channel"}}</strong> stable-slim</p>
-      <p>{{t "filebrowser.update.description"}} {{t "filebrowser.update.transfers"}}</p>
-      <p><a href="https://github.com/gtsteffaniak/filebrowser/releases" target="_blank" rel="noopener noreferrer">{{t "filebrowser.update.notes"}}</a></p>
-      <div class="action-row"><button type="button" data-files-update disabled>{{t "filebrowser.update.button"}}</button></div>
-      <p data-files-update-status role="status"></p>
-      <div class="action-row"><button class="secondary" type="button" data-files-settings-dismiss>{{t "ui.7d9eb7acb13e"}}</button></div>
+      <p data-files-update-status role="status" class="jv-popup-status workspace-notification"></p>
+      <div class="action-row jv-popup-actions"><button class="secondary" type="button" data-popup-dismiss data-files-settings-dismiss>{{t "ui.7d9eb7acb13e"}}</button><button type="button" data-files-update disabled>{{t "filebrowser.update.button"}}</button></div>
     </div>
   </dialog>
 
@@ -886,43 +895,46 @@
     </div>
   </dialog>
 
-  <dialog class="system-action-dialog" data-display-dialog aria-labelledby="display-power-title">
-    <div class="system-action-dialog-content">
-      <h2 id="display-power-title">{{t "ui.b65dc0816911"}}</h2>
-      <div class="display-setting-row">
-        <label for="display-delay"><span aria-hidden="true">⏱</span> {{t "ui.595d446ff298"}}</label>
-        <div class="display-setting-controls">
-          <input id="display-delay" type="number" min="1" max="999" step="1" value="10" data-display-delay disabled>
-          <input type="checkbox" role="switch" aria-label="{{t "ui.ebfda061f669"}}" data-display-timer>
+  <dialog class="jv-popup" data-display-dialog aria-labelledby="display-power-title">
+    <div class="jv-popup-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.a5e8bcc9f7e8"}}</p><h2 id="display-power-title">{{t "ui.b65dc0816911"}}</h2></div>
+      <div class="jv-popup-body">
+        <div class="display-setting-row">
+          <label for="display-delay"><span aria-hidden="true">⏱</span> {{t "ui.595d446ff298"}}</label>
+          <div class="display-setting-controls">
+            <input id="display-delay" type="number" min="1" max="999" step="1" value="10" data-display-delay disabled>
+            <input type="checkbox" role="switch" aria-label="{{t "ui.ebfda061f669"}}" data-display-timer>
+          </div>
         </div>
+        <div class="display-setting-row">
+          <label for="display-command"><span aria-hidden="true">▣</span> {{t "ui.b65dc0816911"}}</label>
+          <input id="display-command" type="checkbox" role="switch" title="{{t "ui.3c2db4cbdd58"}}" data-display-command>
+        </div>
+        <div class="display-setting-row" data-lid-option hidden>
+          <label for="display-lid-ignore"><span aria-hidden="true">💻</span> {{t "ui.edd6ba0aa979"}}</label>
+          <input id="display-lid-ignore" type="checkbox" role="switch" data-lid-ignore>
+        </div>
+        <p data-display-status role="status"></p>
       </div>
-      <div class="display-setting-row">
-        <label for="display-command"><span aria-hidden="true">▣</span> {{t "ui.b65dc0816911"}}</label>
-        <input id="display-command" type="checkbox" role="switch" title="{{t "ui.3c2db4cbdd58"}}" data-display-command>
-      </div>
-      <div class="display-setting-row" data-lid-option hidden>
-        <label for="display-lid-ignore"><span aria-hidden="true">💻</span> {{t "ui.edd6ba0aa979"}}</label>
-        <input id="display-lid-ignore" type="checkbox" role="switch" data-lid-ignore>
-      </div>
-      <p data-display-status role="status"></p>
-      <div class="action-row">
-        <button class="secondary" type="button" data-display-cancel>{{t "ui.19766ed6ccb2"}}</button>
+      <div class="action-row jv-popup-actions">
+        <button class="secondary" type="button" data-popup-dismiss data-display-cancel>{{t "ui.19766ed6ccb2"}}</button>
         <button type="button" data-display-apply>{{t "ui.31e392d1c037"}}</button>
       </div>
     </div>
   </dialog>
   <script src="/static/system-hardware.js" defer></script>
 
-  <dialog class="system-action-dialog" data-system-action-dialog>
-    <div class="system-action-dialog-content">
-      <p class="eyebrow">{{t "ui.a5e8bcc9f7e8"}}</p>
-      <h2 data-system-action-title>{{t "ui.6175d7ac230c"}}</h2>
-      <p data-system-action-message></p>
-      <div class="player-list" data-system-action-players hidden></div>
-      <div class="notice warning" data-system-action-update hidden>{{t "ui.3fdf97690b64"}}</div>
-      <p class="system-action-dialog-error" data-system-action-dialog-error hidden></p>
-      <div class="action-row">
-        <button class="secondary" type="button" data-system-action-cancel>{{t "ui.19766ed6ccb2"}}</button>
+  <dialog class="jv-popup" data-system-action-dialog aria-labelledby="system-action-popup-title">
+    <div class="jv-popup-card">
+      <div class="jv-popup-heading"><p class="eyebrow">{{t "ui.a5e8bcc9f7e8"}}</p><h2 id="system-action-popup-title" data-system-action-title>{{t "ui.6175d7ac230c"}}</h2></div>
+      <div class="jv-popup-body">
+        <p data-system-action-message></p>
+        <div class="player-list" data-system-action-players hidden></div>
+        <div class="notice warning" data-system-action-update hidden>{{t "ui.3fdf97690b64"}}</div>
+        <p class="system-action-dialog-error" data-system-action-dialog-error hidden></p>
+      </div>
+      <div class="action-row jv-popup-actions">
+        <button class="secondary" type="button" data-popup-dismiss data-system-action-cancel>{{t "ui.19766ed6ccb2"}}</button>
         <button class="danger" type="button" data-system-action-confirm>{{t "ui.31fbef162594"}}</button>
       </div>
     </div>

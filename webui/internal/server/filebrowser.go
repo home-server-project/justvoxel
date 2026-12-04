@@ -21,6 +21,7 @@ type fileBrowserAPI interface {
 
 func (a *App) registerFileBrowserRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/files", a.fileBrowserStatus)
+	mux.HandleFunc("GET /api/files/update-check", a.fileBrowserCheckUpdate)
 	mux.HandleFunc("POST /api/files/{action}", a.fileBrowserAction)
 }
 
@@ -47,6 +48,27 @@ func (a *App) fileBrowserStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, err := client.AdminFileBrowser(r.Context(), session, r.URL.Query().Get("details") == "version")
+	if !a.handleSystemMonitorAPIError(w, r, err) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (a *App) fileBrowserCheckUpdate(w http.ResponseWriter, r *http.Request) {
+	session, _, ok := a.fileBrowserIdentity(w, r)
+	if !ok {
+		return
+	}
+	client, ok := a.api.(interface {
+		AdminFileBrowserCheckUpdate(context.Context, string) (api.FileBrowserUpdateCheck, error)
+	})
+	if !ok {
+		http.Error(w, translate(requestLocale(r), "ui.c1357484b7a9"), http.StatusServiceUnavailable)
+		return
+	}
+	status, err := client.AdminFileBrowserCheckUpdate(r.Context(), session)
 	if !a.handleSystemMonitorAPIError(w, r, err) {
 		return
 	}

@@ -17,6 +17,7 @@ type filesTestAPI struct {
 	username   string
 	mustChange bool
 	actions    []string
+	checks     int
 }
 
 func (f *filesTestAPI) Session(_ context.Context, token string) (api.SessionInfo, error) {
@@ -35,6 +36,10 @@ func (f *filesTestAPI) AdminFileBrowser(_ context.Context, _ string, includeVers
 		status.Version = "2.0.1-stable"
 	}
 	return status, nil
+}
+func (f *filesTestAPI) AdminFileBrowserCheckUpdate(context.Context, string) (api.FileBrowserUpdateCheck, error) {
+	f.checks++
+	return api.FileBrowserUpdateCheck{UpdateAvailability: "current", State: "active", Availability: "on-demand"}, nil
 }
 func (f *filesTestAPI) AdminFileBrowserUpdate(context.Context, string) (api.FileBrowserUpdateResult, error) {
 	f.actions = append(f.actions, "update")
@@ -164,9 +169,9 @@ func TestFilesAdministratorAndSessionBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range []string{"/files/", "/files/api/login", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
+		for _, path := range []string{"/files/", "/files/api/login", "/api/files", "/api/files/update-check", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
 			method := "GET"
-			if strings.HasPrefix(path, "/api/files/") {
+			if strings.HasPrefix(path, "/api/files/") && path != "/api/files/update-check" {
 				method = "POST"
 			}
 			req := httptest.NewRequest(method, path, nil)
@@ -201,9 +206,9 @@ func TestFilesSecondaryAdministratorDenied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/files/", "/files/api/resources", "/api/files", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
+	for _, path := range []string{"/files/", "/files/api/resources", "/api/files", "/api/files/update-check", "/api/files/start", "/api/files/stop", "/api/files/refresh", "/api/files/availability", "/api/files/update"} {
 		method := "GET"
-		if strings.HasPrefix(path, "/api/files/") {
+		if strings.HasPrefix(path, "/api/files/") && path != "/api/files/update-check" {
 			method = "POST"
 		}
 		req := authenticatedSystemActionRequest(method, path, "csrf=token")
@@ -262,6 +267,23 @@ func TestFilesVersionDetailsAreOptIn(t *testing.T) {
 		app.Handler().ServeHTTP(rr, authenticatedSystemActionRequest("GET", "/api/files"+query, ""))
 		if rr.Code != 200 || strings.Contains(rr.Body.String(), `"version":"2.0.1-stable"`) != (query != "") {
 			t.Fatalf("unexpected response for %q: %d %s", query, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestFilesUpdateCheckIsReadOnlyAndExplicit(t *testing.T) {
+	client := &filesTestAPI{role: "administrator"}
+	app, err := New(client, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/files", "/api/files?details=version", "/api/files/update-check"} {
+		rr := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rr, authenticatedSystemActionRequest(http.MethodGet, path, ""))
+		checked := path == "/api/files/update-check"
+		if rr.Code != http.StatusOK || (client.checks == 1) != checked || len(client.actions) != 0 ||
+			strings.Contains(rr.Body.String(), `"update_availability":"current"`) != checked {
+			t.Fatalf("%s: response=%d %s, checks=%d, mutations=%v", path, rr.Code, rr.Body.String(), client.checks, client.actions)
 		}
 	}
 }

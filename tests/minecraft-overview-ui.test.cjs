@@ -89,8 +89,17 @@ class Element {
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute(key, value) { this.attrs[key] = value; }
   addEventListener(name, fn) { this.events[name] = fn; }
+  click() { if (!this.disabled) return this.events.click?.(); }
+  getClientRects() { return this.hidden ? [] : [{}]; }
+  getBoundingClientRect() { return {left: 100, right: 500, top: 100, bottom: 500}; }
+  emit(type, fields = {}) {
+    const event = {target: this, preventDefault() { this.defaultPrevented = true; }, ...fields};
+    this.events[type]?.(event);
+    return event;
+  }
   all() { return [this, ...this.children.flatMap(node => node.all())]; }
   matches(selector) {
+    if (selector === ':modal') return this.tag === 'dialog' && this.open;
     if (selector.startsWith('[')) {
       const [, key, value] = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
       const dataKey = key.startsWith('data-') ? key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : null;
@@ -105,6 +114,10 @@ class Element {
   }
   querySelector(selector) { return this.all().slice(1).find(node => node.matches(selector)); }
   querySelectorAll(selector) {
+    if (selector.includes('data-popup-dismiss')) {
+      return this.all().slice(1).filter(node => node.tag === 'button' &&
+        (node.type || node.attrs.type) === 'button' && Object.hasOwn(node.dataset, 'popupDismiss'));
+    }
     if (selector.startsWith('[data-destructive-confirmation]')) return this.all().filter(node => node.matches('[data-destructive-confirmation]') && !node.dataset.destructiveReady);
     return this.all().slice(1).filter(node => node.matches(selector));
   }
@@ -344,11 +357,18 @@ test('Overview Delete discards online-player confirmation after selection change
   assert.deepEqual(r.redirects, []);
 });
 
-test('Cancel and X dismiss without requests; stale selection cannot delete', async () => {
-  for (const selector of ['[data-delete-close]', '[data-delete-cancel]']) {
+test('Cancel, Escape and backdrop dismiss without requests; stale selection cannot delete', async () => {
+  for (const dismiss of [
+    dialog => dialog.querySelector('[data-delete-cancel]').click(),
+    dialog => assert.equal(dialog.emit('cancel').defaultPrevented, true),
+    dialog => {
+      const point = {clientX: 50, clientY: 50, button: 0, isPrimary: true, pointerId: 1};
+      for (const type of ['pointerdown', 'pointerup', 'click']) dialog.emit(type, point);
+    },
+  ]) {
     const r = harness(); r.context.openDelete('Family', '', 1);
     const dialog = r.body.children[0];
-    dialog.querySelector(selector).events.click();
+    dismiss(dialog);
     assert.equal(dialog.open, false); assert.equal(r.body.children.length, 0); assert.equal(r.calls.length, 0);
   }
   const r = harness(); r.context.openDelete('Family', '', 1);
@@ -547,8 +567,10 @@ for (const action of ['start', 'stop']) {
     const dialog = r.body.children[0];
     assert.equal(dialog.open, true);
     assert.equal(dialog.querySelector('h2').textContent, 'Minecraft recovery required');
-    const apply = dialog.querySelector('button'), details = dialog.querySelector('a');
-    assert.equal(apply.textContent, (stop ? 'Stop' : 'Start') + ' Minecraft and re-check');
+    const actionLabel = (stop ? 'Stop' : 'Start') + ' Minecraft and re-check';
+    const apply = dialog.querySelectorAll('button').find(button => button.textContent === actionLabel);
+    const details = dialog.querySelector('a');
+    assert.equal(apply.textContent, actionLabel);
     assert.equal(details.textContent, 'Open recovery details');
     assert.equal(details.href, '/?workspace=plugins&server=' + recoveryInstanceID);
     await apply.events.click();

@@ -91,9 +91,8 @@
   };
   const clearToken = () => { tokenNode.textContent = ''; tokenDialog.querySelector('[data-gateway-copy-status]').textContent = ''; };
   tokenDialog.addEventListener('close', clearToken);
-  tokenDialog.addEventListener('cancel', clearToken);
   window.addEventListener('pagehide', clearToken);
-  tokenDialog.querySelector('[data-gateway-token-done]').addEventListener('click', () => tokenDialog.close());
+  tokenDialog.querySelector('[data-gateway-token-done]').addEventListener('click', () => { clearToken(); tokenDialog.close(); });
   tokenDialog.querySelector('[data-gateway-token-copy]').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(tokenNode.textContent); tokenDialog.querySelector('[data-gateway-copy-status]').textContent = jvT("ui.d47682fb2296"); }
     catch (_) { tokenDialog.querySelector('[data-gateway-copy-status]').textContent = jvT("ui.cdc06c2ea312"); }
@@ -103,12 +102,11 @@
     clearToken();
     tokenNode.textContent = result.token;
     result.token = ''; // Never retain a credential in the connection registry or browser storage.
-    tokenDialog.showModal();
+    jvOpenPopup(tokenDialog);
   };
   const closeLevel4 = () => { pendingLevel4 = null; };
   levelDialog.addEventListener('close', closeLevel4);
-  levelDialog.addEventListener('cancel', closeLevel4);
-  levelDialog.querySelector('[data-gateway-level4-cancel]').addEventListener('click', () => levelDialog.close());
+  levelDialog.querySelector('[data-gateway-level4-cancel]').addEventListener('click', () => { closeLevel4(); levelDialog.close(); });
   initDestructiveConfirmations(levelDialog);
   const levelSlider = levelDialog.querySelector('[data-destructive-slider]');
   const levelToggle = levelDialog.querySelector('[data-destructive-toggle]');
@@ -117,7 +115,7 @@
     levelDialog.querySelector('[data-gateway-level4-name]').textContent = payload.connection.name;
     levelSlider.value = '0'; levelToggle.checked = false;
     levelDialog.querySelector('[data-destructive-confirmation]')._justVoxelDestructiveSync();
-    levelDialog.showModal();
+    jvOpenPopup(levelDialog);
   };
   const load = async () => {
     if (!primary()) return;
@@ -783,8 +781,13 @@
     const setting = action => form.querySelector(`[data-gateway-${action}]`);
     for (const action of ['rotate', 'revoke', 'delete']) {
       const button = setting(action);
-      button.addEventListener('click', () => {
-        if (['delete', 'revoke'].includes(action) && !window.confirm(jvT("ui.de572b7a9876", {v0: (action === 'delete' ? 'Delete' : jvT("ui.d4f88304623c")), v1: (c.name)}))) return;
+      button.addEventListener('click', async () => {
+        if (['delete', 'revoke'].includes(action)) {
+          const label = jvT(action === 'delete' ? "ui.e2d0a54968ea" : "ui.d4f88304623c");
+          if (!(await jvConfirmPopup(jvT("ui.afa62eaba92d"), label,
+            jvT("ui.de572b7a9876", {v0: label, v1: c.name}), label))) return;
+          if (!button.isConnected || !dialog.open || busy) return;
+        }
         mutate({action, id: c.id});
       });
     }

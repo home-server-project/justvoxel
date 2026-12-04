@@ -359,7 +359,7 @@ func TestMigrationSMBPasswordDialogUsesCompactActionButtons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptClass := regexp.MustCompile(`const requestMigrationSMBPassword = [^\n]+\n\s+const dialog = document\.createElement\("dialog"\);\s+dialog\.className = "system-action-dialog migration-smb-password-dialog";`)
+	promptClass := regexp.MustCompile(`const requestMigrationSMBPassword = [^\n]+\n\s+const dialog = document\.createElement\("dialog"\);\s+dialog\.className = "jv-popup migration-smb-password-dialog";`)
 	if !promptClass.Match(script) {
 		t.Fatal("transient SMB password prompt is missing its dedicated dialog class")
 	}
@@ -368,9 +368,9 @@ func TestMigrationSMBPasswordDialogUsesCompactActionButtons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const compactRule = ".migration-smb-password-dialog .action-row button{min-height:34px;padding:.45rem .65rem;font-size:.8rem}"
-	if !strings.Contains("\n"+string(styles)+"\n", "\n"+compactRule+"\n") {
-		t.Fatal("compact action button sizing must use a rule scoped to the transient SMB password dialog")
+	if !strings.Contains(string(script), "jvPopupFrame(shell,") ||
+		!regexp.MustCompile(`\.jv-popup :is\(button[^{}]+\{[^}]*min-height: 34px;`).Match(styles) {
+		t.Fatal("the transient SMB password dialog must use the shared compact popup actions")
 	}
 }
 

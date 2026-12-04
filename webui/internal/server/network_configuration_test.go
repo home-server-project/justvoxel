@@ -1414,7 +1414,7 @@ func TestPlayitAccountConfirmationAndSharedSetup(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.textContent = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.textContent = ""; this.dataset = {}; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.append(node); return node; }
   setAttribute() {}
@@ -1424,6 +1424,7 @@ class Element {
   remove() {}
 }
 const document = { createElement: tag => new Element(tag), body: new Element("body") };
+globalThis.document = document;
 const window = { open() { throw new Error("account flow automatically opened browser"); } };
 let remoteBusy = false, playitClaimOpened = true, playitSetup = { state: "idle" };
 const setupRunning = () => ["starting", "waiting"].includes(playitSetup.state);

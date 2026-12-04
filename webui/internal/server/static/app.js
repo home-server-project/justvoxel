@@ -214,13 +214,12 @@ globalThis.justVoxelServerSelection = async (slot, refresh = false) => {
   }
 };
 // Identity fallback belongs to the active reviewed workflow or administrator session.
-const saveRequiredMinecraftIdentity = (csrf) => new Promise((resolve) => {
+const saveRequiredMinecraftIdentity = (csrf, dashboardExit = null, mandatory = false) => new Promise((resolve) => {
   const dialog = document.createElement("dialog");
-  dialog.className = "system-action-dialog instance-id-dialog";
-  const content = document.createElement("div");
-  content.className = "system-action-dialog-content";
+  dialog.className = "jv-popup instance-id-dialog";
   const title = document.createElement("h2");
   title.textContent = jvT("ui.ff528c379e66");
+  dialog.setAttribute("aria-label", title.textContent);
   const form = document.createElement("form");
   form.className = "instance-id-form";
   const label = document.createElement("label");
@@ -239,16 +238,33 @@ const saveRequiredMinecraftIdentity = (csrf) => new Promise((resolve) => {
   const feedback = document.createElement("p");
   feedback.textContent = jvT("ui.f2163827c1a2");
   feedback.setAttribute("role", "status");
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "secondary";
+  cancel.textContent = jvT(dashboardExit ? "ui.49616145514e" : "ui.19766ed6ccb2");
+  if (!mandatory || dashboardExit) cancel.dataset.popupDismiss = "";
+  cancel.hidden = mandatory && !dashboardExit;
+  cancel.addEventListener("click", () => {
+    if (save.disabled) return;
+    input.value = "";
+    if (dashboardExit) {
+      dashboardExit.requestSubmit();
+      return;
+    }
+    dialog.close();
+    dialog.remove();
+    resolve(false);
+  });
+  const actions = document.createElement("div");
+  actions.append(cancel, save);
   label.append(input);
-  form.append(label, save);
-  content.append(title, form, feedback);
-  dialog.append(content);
+  jvPopupFrame(form, jvPopupHeader(jvT("ui.3744cc428389"), title), actions, label, feedback);
+  dialog.append(form);
   document.body.append(dialog);
-  dialog.addEventListener("cancel", (event) => event.preventDefault());
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!form.reportValidity()) return;
-    save.disabled = true;
+    if (save.disabled || !form.reportValidity()) return;
+    save.disabled = cancel.disabled = true;
     try {
       const response = await fetch("/api/minecraft/workspace/identity/manual", {
         method: "POST", credentials: "same-origin", cache: "no-store",
@@ -261,13 +277,13 @@ const saveRequiredMinecraftIdentity = (csrf) => new Promise((resolve) => {
       }
       dialog.close();
       dialog.remove();
-      resolve();
+      resolve(true);
     } catch (error) {
       feedback.textContent = error?.message || jvT("ui.62e15a84129f");
-      save.disabled = false;
+      save.disabled = cancel.disabled = false;
     }
   });
-  dialog.showModal();
+  jvOpenPopup(dialog);
   input.focus();
 });
 const resumeReviewedIdentitySubmission = async (send, csrf) => {
@@ -275,12 +291,13 @@ const resumeReviewedIdentitySubmission = async (send, csrf) => {
   if (response.status !== 409 || !response.headers.get("Content-Type")?.includes("application/json")) return response;
   const result = await response.clone().json();
   if (result.code !== "identity_required") return response;
-  await saveRequiredMinecraftIdentity(csrf);
+  if (!(await saveRequiredMinecraftIdentity(csrf))) return null;
   return send();
 };
 const identityDashboard = document.querySelector('[data-instance-required="true"]');
 if (identityDashboard) {
-  void saveRequiredMinecraftIdentity(document.querySelector('input[name="csrf"]')?.value || "");
+  const logout = document.querySelector('form[action="/logout"]');
+  void saveRequiredMinecraftIdentity(document.querySelector('input[name="csrf"]')?.value || "", logout, true);
 }
 
 
@@ -1084,7 +1101,7 @@ if (systemPower && systemDialog) {
       dialogError.textContent = "";
     }
     if (dialogUpdate) dialogUpdate.hidden = true;
-    if (cancelButton) cancelButton.hidden = false;
+    if (cancelButton) cancelButton.hidden = cancelButton.disabled = false;
     if (confirmButton) confirmButton.hidden = false;
   };
 
@@ -1103,7 +1120,7 @@ if (systemPower && systemDialog) {
       dialogUpdate.hidden = !(latestStatus && latestStatus.staged_update && action !== "poweroff");
     }
     if (controlCenter) controlCenter.open = false;
-    systemDialog.showModal();
+    jvOpenPopup(systemDialog);
   };
 
   const showPlayerConfirmation = (result) => {
@@ -1126,6 +1143,7 @@ if (systemPower && systemDialog) {
       });
       dialogPlayers.hidden = dialogPlayers.childElementCount === 0;
     }
+    if (cancelButton) cancelButton.disabled = false;
     if (confirmButton) {
       confirmButton.textContent = selectedAction === "poweroff" ? jvT("ui.903044546444") : jvT("ui.27015f91e79c");
       confirmButton.disabled = false;
@@ -1137,7 +1155,7 @@ if (systemPower && systemDialog) {
       dialogError.textContent = message || jvT("ui.c68490537f5e");
       dialogError.hidden = false;
     }
-    if (cancelButton) cancelButton.hidden = false;
+    if (cancelButton) cancelButton.hidden = cancelButton.disabled = false;
     if (confirmButton) confirmButton.disabled = false;
   };
 
@@ -1148,6 +1166,7 @@ if (systemPower && systemDialog) {
       confirmButton.disabled = true;
       confirmButton.textContent = jvT("ui.5474eef8d0f1");
     }
+    if (cancelButton) cancelButton.disabled = true;
     if (dialogError) dialogError.hidden = true;
 
     const body = new URLSearchParams();
@@ -1207,7 +1226,7 @@ if (systemPower && systemDialog) {
   });
 
   if (cancelButton) {
-    cancelButton.addEventListener("click", () => systemDialog.close());
+    cancelButton.addEventListener("click", () => { if (!cancelButton.hidden && !cancelButton.disabled) systemDialog.close(); });
   }
   if (confirmButton) {
     confirmButton.addEventListener("click", submitSystemAction);
@@ -2569,7 +2588,7 @@ const migrationOpen = document.querySelector("[data-migration-open]");
 document.addEventListener("click", (event) => {
   const open = event.target.closest("[data-recovery-open-confirmation]");
   if (open) {
-    open.closest("[data-recovery-cleanup-form]")?.querySelector("[data-recovery-confirmation-dialog]")?.showModal();
+    jvOpenPopup(open.closest("[data-recovery-cleanup-form]")?.querySelector("[data-recovery-confirmation-dialog]"));
     return;
   }
   const cancel = event.target.closest("[data-recovery-cancel]");
@@ -2646,10 +2665,9 @@ if (migrationOpen && migrationDialog) {
 
   const requestMigrationSMBPassword = (purpose, serverId, signal) => new Promise((resolve) => {
     const dialog = document.createElement("dialog");
-    dialog.className = "system-action-dialog migration-smb-password-dialog";
+    dialog.className = "jv-popup migration-smb-password-dialog";
     dialog.setAttribute("aria-label", jvT("ui.c144fd7c3b42"));
     const shell = document.createElement("div");
-    shell.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.textContent = jvT("ui.ae34ce1c7e57");
     const copy = document.createElement("p");
@@ -2675,7 +2693,8 @@ if (migrationOpen && migrationDialog) {
     use.type = "button";
     use.textContent = jvT("ui.31fbef162594");
     actions.append(cancel, use);
-    shell.append(title, copy, label, actions);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(shell, jvPopupHeader(jvT("ui.cc149190687e"), title), actions, copy, label);
     dialog.appendChild(shell);
 
     let settled = false;
@@ -2685,7 +2704,6 @@ if (migrationOpen && migrationDialog) {
       signal.removeEventListener("abort", abort);
       window.removeEventListener("justvoxel:server-selection-changed", detach);
       dialog.removeEventListener("close", abort);
-      dialog.removeEventListener("cancel", onCancel);
       cancel.removeEventListener("click", abort);
       use.removeEventListener("click", submitPassword);
       input.removeEventListener("keydown", onPasswordKeydown);
@@ -2707,10 +2725,6 @@ if (migrationOpen && migrationDialog) {
     const observer = new MutationObserver((records) => {
       if (promptLost(records)) finish(null);
     });
-    const onCancel = (event) => {
-      event.preventDefault();
-      finish(null);
-    };
     const submitPassword = () => {
       // A close or removal can precede delivery of its event or mutation records.
       if (promptLost(observer.takeRecords())) {
@@ -2732,7 +2746,6 @@ if (migrationOpen && migrationDialog) {
     signal.addEventListener("abort", abort, { once: true });
     window.addEventListener("justvoxel:server-selection-changed", detach);
     dialog.addEventListener("close", abort);
-    dialog.addEventListener("cancel", onCancel);
     cancel.addEventListener("click", abort);
     use.addEventListener("click", submitPassword, { once: true });
     input.addEventListener("keydown", onPasswordKeydown);
@@ -2743,7 +2756,7 @@ if (migrationOpen && migrationDialog) {
     observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
     document.body.appendChild(dialog);
     try {
-      dialog.showModal();
+      jvOpenPopup(dialog);
     } catch (error) {
       if (error.name !== "InvalidStateError") throw error;
       finish(null);
@@ -3590,11 +3603,12 @@ const minecraftOpen = document.querySelector("[data-minecraft-open]");
 globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCurrent, playerConfirmation, dismissOnDeleted = false, onError = () => {}, onDeleted = result => window.location.assign(result.redirect)}) => {
     const selection = globalThis.justVoxelSelectionGeneration.minecraft;
     const dialog = document.createElement("dialog");
-    dialog.className = "minecraft-delete-dialog";
+    dialog.className = "jv-popup minecraft-delete-dialog";
     dialog.setAttribute("aria-labelledby", "minecraft-delete-title");
     dialog.innerHTML = `
-      <form class="minecraft-delete-card">
-        <div class="minecraft-delete-heading"><div><p class="eyebrow">${jvH("ui.3744cc428389")}</p><h2 id="minecraft-delete-title">${jvH("ui.7e9464a23e43")}</h2></div><button type="button" class="secondary" data-delete-close aria-label="${jvH("ui.7d9eb7acb13e")}">×</button></div>
+      <form class="jv-popup-card minecraft-delete-card">
+        <div class="jv-popup-heading"><p class="eyebrow">${jvH("ui.3744cc428389")}</p><h2 id="minecraft-delete-title">${jvH("ui.7e9464a23e43")}</h2></div>
+        <div class="jv-popup-body">
         <p data-delete-description></p>
         <div class="minecraft-delete-review"><dl><div><dt>${jvH("ui.aef7de28d529")}</dt><dd data-delete-name></dd></div><div><dt>${jvH("ui.481e2c0e53b9")}</dt><dd>Deleted</dd></div><div><dt>${jvH("ui.3334fee2c77f")}</dt><dd>Preserved/history</dd></div></dl></div>
         <div data-delete-player-review hidden><p data-delete-player-message role="status"></p><div class="player-list" data-delete-players></div></div>
@@ -3608,7 +3622,8 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
           <label class="destructive-confirm-toggle-row" data-destructive-toggle-row hidden><span class="destructive-confirm-toggle-callout" data-delete-toggle-label>${jvH("ui.eebdd24a77d9")}</span><input type="checkbox" class="destructive-confirm-toggle" data-destructive-toggle aria-label="${jvH("ui.e5d40b67ccca")}"></label>
         </div>
         <p class="notice error" data-delete-error role="status" hidden></p>
-        <div class="action-row"><button type="button" class="secondary" data-delete-cancel>${jvH("ui.19766ed6ccb2")}</button><button type="submit" class="danger" data-destructive-submit disabled>${jvH("ui.a6e53d6b90d2")}</button></div>
+        </div>
+        <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-delete-cancel>${jvH("ui.19766ed6ccb2")}</button><button type="submit" class="danger" data-destructive-submit disabled>${jvH("ui.a6e53d6b90d2")}</button></div>
       </form>`;
     dialog.querySelector("[data-delete-description]").textContent = description;
     dialog.querySelector("[data-delete-name]").textContent = name;
@@ -3639,11 +3654,10 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
       toggle.setAttribute("aria-label", toggleLabel.textContent);
       toggle.checked = false;
     };
+    const cancelButton = dialog.querySelector("[data-delete-cancel]");
     const cancel = () => { if (!submitting) dialog.close(); };
     const detach = (event) => { if (event.detail?.workspace === "minecraft") dialog.close(); };
-    dialog.querySelector("[data-delete-close]").addEventListener("click", cancel);
-    dialog.querySelector("[data-delete-cancel]").addEventListener("click", cancel);
-    dialog.addEventListener("cancel", (event) => { event.preventDefault(); cancel(); });
+    cancelButton.addEventListener("click", cancel);
     dialog.addEventListener("close", () => {
       window.removeEventListener("justvoxel:server-selection-changed", detach);
       dialog.remove();
@@ -3654,7 +3668,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
       if (submitting || Number(slider.value) < 100 || !toggle.checked) return;
       if (!current()) { dialog.close(); return; }
       submitting = true;
-      apply.disabled = true;
+      cancelButton.disabled = apply.disabled = true;
       slider.disabled = true;
       toggle.disabled = true;
       feedback.hidden = false;
@@ -3689,6 +3703,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
         onError(error);
       } finally {
         submitting = false;
+        cancelButton.disabled = false;
         slider.disabled = false;
         toggle.disabled = false;
         dialog.querySelector("[data-destructive-confirmation]")._justVoxelDestructiveSync?.();
@@ -3696,7 +3711,7 @@ globalThis.justVoxelOpenDeleteServer = ({name, description, csrf, request, isCur
     });
     if (playerConfirmation) showPlayerConfirmation(playerConfirmation);
     document.body.appendChild(dialog);
-    dialog.showModal();
+    jvOpenPopup(dialog);
   };
 
 
@@ -4650,7 +4665,9 @@ if (minecraftOpen && minecraftDialog) {
       toggle.setAttribute("aria-checked", String(enabled));
       toggle.addEventListener("click", async () => {
         const selection = globalThis.justVoxelSelectionGeneration.minecraft;
-        if (enabled && !window.confirm(jvT("ui.d7d23ddf450d"))) return;
+        if (enabled && !(await jvConfirmPopup(jvT("ui.3744cc428389"), jvT("ui.8559afa62d46"),
+          jvT("ui.d7d23ddf450d"), jvT("ui.31fbef162594")))) return;
+        if (!toggle.isConnected || selection !== globalThis.justVoxelSelectionGeneration.minecraft) return;
         toggle.disabled = true;
         try {
           const result = await requestWorkspaceJSON("/api/minecraft/workspace/whitelist/state", {
@@ -4890,8 +4907,9 @@ function setupTerminalAppearanceSettings(workspace, settings, terminal) {
     fontSize.value = appearance.fontSize;
     background.value = appearance.background;
     error.hidden = true;
-    settings.showModal();
+    jvOpenPopup(settings);
   });
+  settings.querySelector("[data-terminal-settings-dismiss]").addEventListener("click", () => settings.close());
   settings.querySelector("[data-terminal-settings-reset]").addEventListener("click", () => {
     fontSize.value = "";
     background.value = "";
@@ -5744,23 +5762,12 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
           return;
         }
         const dialog = document.createElement("dialog");
-        dialog.className = "system-action-dialog system-user-dialog";
-        const wrap = document.createElement("div");
-        wrap.className = "system-action-dialog-content";
+        dialog.className = "jv-popup system-user-dialog";
         const heading = document.createElement("h2");
         heading.id = "system-user-action-" + index;
-        heading.className = "system-action-dialog-title";
-        const eyebrow = document.createElement("span");
-        eyebrow.className = "eyebrow";
-        eyebrow.textContent = "JUSTVOXEL";
-        const separator = document.createElement("span");
-        separator.textContent = "·";
-        separator.setAttribute("aria-hidden", "true");
-        const actionTitle = document.createElement("span");
-        actionTitle.textContent = title;
-        const username = document.createElement("span");
+        heading.textContent = title;
+        const username = document.createElement("p");
         username.textContent = user.username;
-        heading.append(eyebrow, separator, actionTitle, separator.cloneNode(true), username);
         dialog.setAttribute("aria-labelledby", heading.id);
         const form = document.createElement("form");
         form.innerHTML = fields;
@@ -5790,14 +5797,13 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
           form.appendChild(confirmation);
         }
         actions.append(cancel, submit);
-        form.append(error, actions);
+        cancel.dataset.popupDismiss = "";
+        jvPopupFrame(form, jvPopupHeader(jvT("ui.6b0cc904d081"), heading), actions, username, ...form.childNodes, error);
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
           if (submit.disabled || (dangerous && (!form.querySelector("[data-destructive-toggle]").checked || Number(form.querySelector("[data-destructive-slider]").value) < 100))) return;
           submit.disabled = true;
           cancel.disabled = true;
-          const preventClose = (event) => event.preventDefault();
-          dialog.addEventListener("cancel", preventClose);
           try {
             const fields = Object.fromEntries(new FormData(form).entries());
             const result = await systemPostForm("/api/system/workspace/users/" + user.id + "/" + action, fields);
@@ -5810,17 +5816,15 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
             error.hidden = false;
           } finally {
             cancel.disabled = false;
-            dialog.removeEventListener("cancel", preventClose);
             if (dangerous) form.querySelector("[data-destructive-confirmation]")._justVoxelDestructiveSync();
             else submit.disabled = false;
           }
         });
-        wrap.append(heading, form);
-        dialog.appendChild(wrap);
+        dialog.appendChild(form);
         document.body.appendChild(dialog);
         initializeSharedWebUIControls(dialog);
-        dialog.addEventListener("close", () => { dialog.remove(); trigger.focus(); }, { once: true });
-        dialog.showModal();
+        dialog.addEventListener("close", () => { form.reset(); dialog.remove(); trigger.focus(); }, { once: true });
+        jvOpenPopup(dialog);
       };
       const addAction = (title, fields, action, submitText, dangerous = false, disabled = false) => {
         const button = document.createElement("button");
@@ -5866,20 +5870,15 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     const action = disabling ? "disable" : "confirm";
     const title = jvT(disabling ? "two_factor.disable" : "two_factor.enable");
     const dialog = document.createElement("dialog");
-    dialog.className = "system-action-dialog system-user-dialog";
+    dialog.className = "jv-popup system-user-dialog";
     dialog.setAttribute("aria-labelledby", "two-factor-action-title");
     const wrap = document.createElement("div");
-    wrap.className = "system-action-dialog-content";
     const heading = document.createElement("h2");
     heading.id = "two-factor-action-title";
-    heading.className = "system-action-dialog-title";
-    ["JUSTVOXEL", "·", title, "·", user.username].forEach((text, index) => {
-      const part = document.createElement("span");
-      part.textContent = text;
-      if (index === 0) part.className = "eyebrow";
-      if (index === 1 || index === 3) part.setAttribute("aria-hidden", "true");
-      heading.appendChild(part);
-    });
+    heading.textContent = title;
+    const header = jvPopupHeader(jvT("ui.8f6fb4eb7f42"), heading);
+    const username = document.createElement("p");
+    username.textContent = user.username;
     const form = document.createElement("form");
     form.method = "post";
     form.autocomplete = "off";
@@ -5902,14 +5901,14 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     const actions = document.createElement("div");
     actions.className = "action-row";
     const cancel = button("ui.19766ed6ccb2");
+    cancel.dataset.popupDismiss = "";
     cancel.addEventListener("click", () => dialog.close());
     const submit = button(disabling ? "two_factor.disable" : "two_factor.enable", disabling ? "danger" : "");
     submit.type = "submit";
     submit.disabled = !disabling;
     actions.append(cancel, submit);
-    form.append(fields, feedback, actions);
-    wrap.append(heading, form);
-    dialog.appendChild(wrap);
+    jvPopupFrame(form, header, actions, username, fields, feedback);
+    dialog.append(form);
     document.body.appendChild(dialog);
 
     const target = administratorReset ? { user_id: user.id } : {};
@@ -5930,7 +5929,6 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         if (state && currentTab === "users") jvNotify(state, "error", error?.message || jvT("two_factor.unavailable"));
       });
     }, { once: true });
-    dialog.addEventListener("cancel", (event) => { if (cancel.disabled) event.preventDefault(); });
 
     const addField = (key, name, type = "text") => {
       const label = document.createElement("label");
@@ -6013,7 +6011,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         const link = document.createElement("a");
         link.href = url;
         link.download = "justvoxel-recovery-codes.txt";
-        wrap.appendChild(link);
+        dialog.appendChild(link);
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 0);
@@ -6022,8 +6020,12 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       close.addEventListener("click", () => dialog.close());
       const recoveryActions = document.createElement("div");
       recoveryActions.className = "action-row";
-      recoveryActions.append(copy, download, close);
-      wrap.replaceChildren(heading, note, label, status, recoveryActions);
+      close.dataset.popupDismiss = "";
+      recoveryActions.append(close, download, copy);
+      form.reset();
+      fields.replaceChildren();
+      jvPopupFrame(wrap, header, recoveryActions, username, note, label, status);
+      dialog.replaceChildren(wrap);
       close.focus();
     };
 
@@ -6058,7 +6060,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       input.autocomplete = "current-password";
       if (!administratorReset) addCode(true);
       initializeSharedWebUIControls(dialog);
-      dialog.showModal();
+      jvOpenPopup(dialog);
       input.focus();
       return;
     }
@@ -6068,7 +6070,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     loading.setAttribute("role", "status");
     loading.textContent = jvT("ui.ba3bbbe10d8b");
     fields.append(note, loading);
-    dialog.showModal();
+    jvOpenPopup(dialog);
     systemPostForm(endpoint + "begin", target).then((result) => {
       if (!result || !dialog.open) return;
       loading.remove();
@@ -6128,15 +6130,12 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
 
   const openAccountSecurity = async (trigger) => {
     const dialog = document.createElement("dialog");
-    dialog.className = "system-action-dialog system-user-dialog";
+    dialog.className = "jv-popup system-user-dialog";
     const wrap = document.createElement("div");
-    wrap.className = "system-action-dialog-content";
-    const heading = document.createElement("div");
-    heading.className = "system-security-heading";
     const title = document.createElement("h2");
     title.id = "system-account-security-title";
     title.textContent = jvT("ui.1d85c11e1444");
-    heading.appendChild(title);
+    const heading = jvPopupHeader(jvT("ui.6725e7bbcd28"), title);
     dialog.setAttribute("aria-labelledby", title.id);
 
     const body = document.createElement("div");
@@ -6153,20 +6152,20 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     close.addEventListener("click", () => dialog.close());
     actions.appendChild(close);
 
-    wrap.append(heading, body, actions);
+    close.dataset.popupDismiss = "";
+    jvPopupFrame(wrap, heading, actions, body);
     dialog.appendChild(wrap);
     document.body.appendChild(dialog);
-    dialog.addEventListener("close", () => { dialog.remove(); trigger.focus(); }, { once: true });
-    dialog.addEventListener("cancel", (event) => { if (close.disabled) event.preventDefault(); });
-    dialog.showModal();
+    dialog.addEventListener("close", () => { body.querySelectorAll("form").forEach(form => form.reset()); dialog.remove(); trigger.focus(); }, { once: true });
+    jvOpenPopup(dialog);
     try {
-      await renderSecurity(dialog, heading, body, close, "password");
+      await renderSecurity(dialog, actions, body, close, "password");
     } catch (error) {
       if (dialog.open) body.replaceChildren(systemNotice(error?.message || jvT("ui.626618e6da03"), "error"));
     }
   };
 
-  const renderSecurity = async (dialog, heading, body, close, securityPane, message = "") => {
+  const renderSecurity = async (dialog, actions, body, close, securityPane, message = "") => {
     const payload = await systemFetchJSON("/api/system/workspace/security");
     if (!payload || !dialog.open) return;
     const minimumPasswordLength = Number(payload.minimum_password_len || 8);
@@ -6273,7 +6272,8 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       const feedback = systemNotice("", "error");
       feedback.setAttribute("role", "alert");
       feedback.hidden = true;
-      submit.before(feedback);
+      submit.replaceWith(feedback);
+      submit.setAttribute("form", form.id);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         if (close.disabled) return;
@@ -6297,10 +6297,13 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
           securityTabs.forEach((tab) => { tab.disabled = false; });
         }
       });
+      return submit;
     };
-    bindSecurityForm(authForm, "/api/system/workspace/security/authentication", "auth-mode-changed", jvT("ui.f5adad2c4d22"),
-      (result) => renderSecurity(dialog, heading, body, close, "authentication", result.message || jvT("ui.db5611ae62d9")));
-    bindSecurityForm(passwordForm, "/api/system/workspace/security/password", "password-changed", jvT("ui.c1683634fe84"));
+    authForm.id = "system-security-auth-form";
+    passwordForm.id = "system-security-password-form";
+    const authSubmit = bindSecurityForm(authForm, "/api/system/workspace/security/authentication", "auth-mode-changed", jvT("ui.f5adad2c4d22"),
+      (result) => renderSecurity(dialog, actions, body, close, "authentication", result.message || jvT("ui.db5611ae62d9")));
+    const passwordSubmit = bindSecurityForm(passwordForm, "/api/system/workspace/security/password", "password-changed", jvT("ui.c1683634fe84"));
 
     const panes = [authPane, passwordPane];
     panes.forEach((pane) => {
@@ -6318,6 +6321,8 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       panes.forEach((pane) => {
         pane.hidden = pane.dataset.systemSecurityPane !== kind;
       });
+      authSubmit.hidden = kind !== "authentication";
+      passwordSubmit.hidden = kind !== "password";
     };
     securityTabs.forEach((button, index) => {
       button.addEventListener("click", () => showPane(button.dataset.systemSecurityChoice));
@@ -6331,9 +6336,9 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       });
     });
     showPane(securityPane);
-    heading.querySelector(".system-security-switcher")?.remove();
-    heading.appendChild(switcher);
-    body.replaceChildren(root);
+    body.querySelectorAll("form").forEach(form => form.reset());
+    actions.replaceChildren(close, authSubmit, passwordSubmit);
+    body.replaceChildren(switcher, root);
     initializeSharedWebUIControls(root);
     securityTabs.find((tab) => tab.tabIndex === 0)?.focus();
   };
@@ -6469,7 +6474,9 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         keep.className = "secondary";
         keep.textContent = jvT("ui.bf52e7deba92");
         keep.addEventListener("click", async () => {
-          if (!window.confirm(jvT("ui.6d795dedffb9"))) return;
+          if (!(await jvConfirmPopup(jvT("ui.6725e7bbcd28"), jvT("ui.bf52e7deba92"),
+            jvT("ui.6d795dedffb9"), jvT("ui.bf52e7deba92")))) return;
+          if (!keep.isConnected || !systemWorkspaceDialog.open) return;
           keep.disabled = true;
           retry.disabled = true;
           if (state) jvNotify(state, "busy", jvT("ui.71be1fccb60a"));
@@ -6993,10 +7000,9 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   const openUPSOptions = (snapshot, selectedMode) => {
     if (!snapshot.available) return;
     const dialog = document.createElement("dialog");
-    dialog.className = "system-action-dialog";
+    dialog.className = "jv-popup ups-options-popup";
     dialog.setAttribute("aria-label", jvT("ui.37cdc3330e3e"));
     const shell = document.createElement("div");
-    shell.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.textContent = jvT("ui.37cdc3330e3e");
     const settingField = (label, name, type, value) => {
@@ -7031,7 +7037,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     shutdownSave.type = "button";
     shutdownSave.className = "secondary";
     shutdownSave.textContent = jvT("ui.b0617f4f2c48");
-    shutdownSection.append(shutdownTitle, shutdownToggle.field, delay.field, monitorUser.field, monitorPassword.field, shutdownNote, shutdownState, shutdownSave);
+    shutdownSection.append(shutdownTitle, shutdownToggle.field, delay.field, monitorUser.field, monitorPassword.field, shutdownNote, shutdownState);
 
     const sharingSection = document.createElement("section");
     sharingSection.className = "system-ups-option-section";
@@ -7056,7 +7062,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     sharingSave.type = "button";
     sharingSave.className = "secondary";
     sharingSave.textContent = jvT("ui.8b48365fe420");
-    sharingSection.append(sharingTitle, sharingToggle.field, listenAddress.field, listenPort.field, clientUser.field, clientPassword.field, sharingNote, sharingState, sharingSave);
+    sharingSection.append(sharingTitle, sharingToggle.field, listenAddress.field, listenPort.field, clientUser.field, clientPassword.field, sharingNote, sharingState);
     if (!sharingAvailable) {
       sharingToggle.input.disabled = true;
       sharingSave.disabled = true;
@@ -7087,21 +7093,30 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     forget.type = "button";
     forget.className = "danger";
     forget.textContent = jvT("ui.e48602c3b6ec");
-    actions.append(cancel, forget);
+    actions.append(cancel, shutdownSave, sharingSave, forget);
     const optionColumns = document.createElement("div");
     optionColumns.className = "system-ups-option-columns";
     optionColumns.append(shutdownSection, sharingSection);
-    shell.append(title, optionColumns, section, copy, error, actions);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(shell, jvPopupHeader(jvT("ui.6725e7bbcd28"), title), actions, optionColumns, section, copy, error);
     dialog.appendChild(shell);
     document.body.appendChild(dialog);
 
     const close = () => {
+      dialog.querySelectorAll('input[type="password"]').forEach(input => { input.value = ""; });
       if (dialog.open) dialog.close();
       dialog.remove();
     };
-    const saveOptions = async (path, toggle, fields, button, fallback) => {
+    let saving = false;
+    const setOptionBusy = busy => {
+      saving = busy;
+      cancel.disabled = forget.disabled = shutdownSave.disabled = busy;
+      sharingSave.disabled = busy || !sharingAvailable;
+    };
+    const saveOptions = async (path, toggle, fields, fallback) => {
+      if (saving) return;
       error.hidden = true;
-      button.disabled = true;
+      setOptionBusy(true);
       try {
         const body = new URLSearchParams({ csrf: upsCSRF?.value || "", enabled: String(toggle.input.checked) });
         if (toggle.input.checked) fields.forEach(({ input }) => body.set(input.name, input.value));
@@ -7122,16 +7137,12 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         error.textContent = failure?.message || fallback;
         error.hidden = false;
       } finally {
-        button.disabled = false;
+        setOptionBusy(false);
       }
     };
-    shutdownSave.addEventListener("click", () => saveOptions("/api/ups/shutdown", shutdownToggle, [delay, monitorUser, monitorPassword], shutdownSave, jvT("ui.8b744d028a63")));
-    sharingSave.addEventListener("click", () => saveOptions("/api/ups/sharing", sharingToggle, [listenAddress, listenPort, clientUser, clientPassword], sharingSave, jvT("ui.ea29e8a14d06")));
-    cancel.addEventListener("click", close);
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      if (!forget.disabled) close();
-    });
+    shutdownSave.addEventListener("click", () => saveOptions("/api/ups/shutdown", shutdownToggle, [delay, monitorUser, monitorPassword], jvT("ui.8b744d028a63")));
+    sharingSave.addEventListener("click", () => saveOptions("/api/ups/sharing", sharingToggle, [listenAddress, listenPort, clientUser, clientPassword], jvT("ui.ea29e8a14d06")));
+    cancel.addEventListener("click", () => { if (!saving) close(); });
     let confirmed = false;
     forget.addEventListener("click", async () => {
       if (!confirmed) {
@@ -7142,8 +7153,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         forget.focus();
         return;
       }
-      forget.disabled = true;
-      cancel.disabled = true;
+      setOptionBusy(true);
       error.hidden = true;
       try {
         const body = new URLSearchParams({ csrf: upsCSRF?.value || "" });
@@ -7164,11 +7174,10 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         error.textContent = failure?.message || jvT("ui.58c4983a2560");
         error.hidden = false;
       } finally {
-        forget.disabled = false;
-        cancel.disabled = false;
+        setOptionBusy(false);
       }
     });
-    dialog.showModal();
+    jvOpenPopup(dialog);
   };
 
   const renderUPSMarkup = (snapshot, user) => {
@@ -7632,11 +7641,12 @@ if (pluginsDialog && pluginsOpen) {
     return tile;
   };
   const overlayHeader = (name, description, badges, projectID, action = null, iconURL, source = "Modrinth") => {
-    const header = document.createElement("header");
+    popupTitle.textContent = name;
+    const header = document.createElement("div");
     header.className = "plugins-overlay-header";
     const identity = document.createElement("div");
     identity.className = "plugins-overlay-identity";
-    identity.append(identityTile(name, projectID, iconURL, source), text("h3", name));
+    identity.append(identityTile(name, projectID, iconURL, source));
     if (action) identity.append(action);
     header.append(identity);
     if (description) header.append(text("p", description, "plugins-overlay-description"));
@@ -7654,11 +7664,8 @@ if (pluginsDialog && pluginsOpen) {
     return section;
   };
   const overlayActions = (...buttons) => {
-    const footer = document.createElement("footer");
-    footer.className = "plugins-overlay-actions";
-    footer.append(...buttons);
-    panelBody.append(footer);
-    return footer;
+    panelFooter.replaceChildren(...buttons);
+    return panelFooter;
   };
   const interactiveCard = (card, name, activate, projectID, iconURL, source = "Modrinth") => {
     card.tabIndex = 0;
@@ -7696,10 +7703,10 @@ if (pluginsDialog && pluginsOpen) {
   const addInfo = (card, name, renderInfo, projectID, iconURL, source = "Modrinth") => {
     interactiveCard(card, name, () => {
       stopPolling();
-      showPanel(jvT("ui.86d2b0959a05", {v0: (name)}), true);
+      showPanel(jvT("ui.86d2b0959a05", {v0: (name)}));
       const infoActions = renderInfo();
       const actions = Array.isArray(infoActions) ? infoActions : [];
-      overlayActions(...actions, panelAction(jvT("ui.7d9eb7acb13e"), closePanel));
+      overlayActions(panelDismiss(), ...actions);
     }, projectID, iconURL, source);
   };
   const infoRows = (container) => {
@@ -7794,14 +7801,14 @@ if (pluginsDialog && pluginsOpen) {
     let reviewRejection = "";
     const readOnlyReview = (reason) => {
       reviewRejection = reason;
-      showPanel(project.title, true);
+      showPanel(project.title);
       renderInfo();
       if (reason) {
         const refusal = text("p", "");
         jvNotify(refusal, "error", reason);
         overlaySection(jvT("ui.c3fc54aa5390")).append(refusal);
       }
-      overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), closePanel));
+      overlayActions(panelDismiss());
     };
     if (installable) {
       interactiveCard(card, project.title, () => reviewRejection ? readOnlyReview(reviewRejection) : reviewPlugin(project.project_id, version.id, project, readOnlyReview), iconProjectID, project.icon_url || "", project.source);
@@ -7860,18 +7867,21 @@ if (pluginsDialog && pluginsOpen) {
     card.append(status);
     return card;
   };
-  // Review, progress, Info and completion reuse a single bounded overlay.
-  const panel = document.createElement("section");
-  panel.className = "plugins-install-panel";
+  // Review, progress, Info and completion reuse one modal.
+  const panel = document.createElement("dialog");
+  panel.className = "jv-popup plugins-install-panel";
   panel.id = "plugins-overlay";
-  panel.tabIndex = -1;
   panel.hidden = true;
-  panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-label", `${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`);
-  panel.setAttribute("aria-modal", "true");
-  const panelBody = document.createElement("div");
-  panelBody.className = "plugins-install-content";
-  panel.append(panelBody);
+  const popupTitle = document.createElement("h2");
+  popupTitle.id = "plugins-popup-title";
+  popupTitle.tabIndex = -1;
+  panel.setAttribute("aria-labelledby", popupTitle.id);
+  const popupCard = document.createElement("div");
+  const panelFooter = document.createElement("footer");
+  const popupHeading = jvPopupHeader(jvT("ui.70171ec7a356"), popupTitle);
+  const panelBody = jvPopupFrame(popupCard, popupHeading, panelFooter);
+  panelBody.classList.add("plugins-install-content");
+  panel.append(popupCard);
   pluginsDialog.append(panel);
   let installGeneration = 0, pollTimer = null, installController = null, returnFocus = null;
   let operationIdentity = null;
@@ -7879,35 +7889,37 @@ if (pluginsDialog && pluginsOpen) {
   let searchTimer = null, inventoryTimer = null;
   const clearInventoryTimer = () => { clearTimeout(inventoryTimer); inventoryTimer = null; };
   const pluginOperationSettled = (operation) => !operation || ["succeeded", "rolled_back", "resolved"].includes(operation.state);
-  let overlayDismissible = false;
   const stopPolling = () => { clearTimeout(pollTimer); pollTimer = null; installController?.abort(); ++installGeneration; };
   const workspaceShell = pluginsDialog.querySelector(".plugins-workspace-shell");
   const closePanel = (restoreFocus = true) => {
     if (panel.dataset.curseforgeBusy === "true") return;
     if (panel.classList.contains("plugins-curseforge-panel")) {
       panel.querySelectorAll("input").forEach(input => { input.value = ""; });
-      panelBody.replaceChildren();
       panel.classList.remove("plugins-curseforge-panel");
     }
     stopPolling();
+    delete panel.dataset.viewingDiagnostic;
+    workspaceShell.inert = false;
+    if (panel.open) panel.close();
     panel.hidden = true;
+    panelFooter.replaceChildren();
+    panelBody.replaceChildren();
     results.querySelectorAll(".plugins-result-card").forEach((node) => {
       node.classList.remove("is-selected");
       node.setAttribute("aria-pressed", "false");
     });
     operationViewID = null;
-    overlayDismissible = false;
-    workspaceShell.inert = false;
     if (!restoreFocus) return;
     if (returnFocus?.isConnected) returnFocus.focus();
     else pluginsDialog.querySelector('[data-plugins-tab][aria-selected="true"]')?.focus();
   };
-  const showPanel = (label = `${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`, dismissible = false, preserveIdentity = false) => {
-    overlayDismissible = dismissible;
+  const showPanel = (label = jvT("ui.c3fc54aa5390"), preserveIdentity = false) => {
     const focusedLabel = panel.contains(document.activeElement) ? document.activeElement.textContent : null;
     if (panel.hidden) returnFocus = document.activeElement;
-    panel.setAttribute("aria-label", label);
+    if (!preserveIdentity) popupTitle.textContent = label;
     panel.hidden = false;
+    panelFooter.replaceChildren();
+    if (panel.dataset.viewingDiagnostic !== "true") jvOpenPopup(panel);
     workspaceShell.inert = true;
     if (preserveIdentity) {
       // Retain the identity header (including its image) for this operation.
@@ -7920,13 +7932,18 @@ if (pluginsDialog && pluginsOpen) {
     queueMicrotask(() => {
       if (panel.hidden) return;
       const target = focusedLabel && Array.from(panel.querySelectorAll("button,summary")).find((node) => node.textContent === focusedLabel);
-      (target || panel).focus();
+      (target || popupTitle).focus();
     });
   };
   const panelAction = (label, action, secondary = false) => {
     const button = text("button", label, secondary ? "secondary" : "");
     button.type = "button";
     button.addEventListener("click", action);
+    return button;
+  };
+  const panelDismiss = (label = jvT("ui.7d9eb7acb13e"), action = closePanel, secondary = true) => {
+    const button = panelAction(label, action, secondary);
+    button.dataset.popupDismiss = "";
     return button;
   };
   const pluginAction = (label, action, style) => {
@@ -8046,11 +8063,11 @@ if (pluginsDialog && pluginsOpen) {
     curseForgeKey.focus();
   });
   curseForgeRemove.addEventListener("click", () => {
-    showPanel(jvT("ui.ccec3fcd8c6d"), true);
+    showPanel(jvT("ui.ccec3fcd8c6d"));
     panel.classList.add("plugins-curseforge-panel");
-    panelBody.append(text("h3", jvT("ui.ccec3fcd8c6d")), text("p", jvT("ui.95c2e5967153")));
+    panelBody.append(text("p", jvT("ui.95c2e5967153")));
     const error = text("p", ""); error.setAttribute("role", "status"); panelBody.append(error);
-    const cancel = panelAction(jvT("ui.19766ed6ccb2"), closePanel, true);
+    const cancel = panelDismiss(jvT("ui.19766ed6ccb2"));
     const remove = panelAction(jvT("ui.ccec3fcd8c6d"), async () => {
       remove.disabled = true; cancel.disabled = true; panel.dataset.curseforgeBusy = "true";
       ++curseForgeRevision;
@@ -8074,15 +8091,16 @@ if (pluginsDialog && pluginsOpen) {
     stopPolling();
     const current = installGeneration;
     installController = new AbortController();
-    showPanel(jvT("ui.620e222fa349"), true);
+    showPanel(jvT("ui.620e222fa349"));
     const loading = text("p", "");
     jvNotify(loading, "busy", jvT("ui.a0bef54806de"));
     panelBody.append(loading);
+    overlayActions(panelDismiss());
     try {
       if (await blockPluginInstall(current)) return;
       const plan = await pluginRequest("manage/plan", { source: plugin.source || "Modrinth", action, project_id: plugin.project_id }, installController.signal);
       if (current !== installGeneration) return;
-      showPanel(jvT("ui.620e222fa349"), true);
+      showPanel(jvT("ui.620e222fa349"));
       const label = action === "enable" ? "Enable" : action === "disable" ? "Disable" : jvT("ui.c3812fc4acb8");
       overlayHeader(identity.name, "", [[plugin.version, "plugins-badge-version"], [acceptedServer?.content_kind === "mods" ? jvT("ui.f8b32f4e92bd") : plan.state === "disabled" ? jvT("ui.75081b593d15") : jvT("ui.92c1cdfdf4cb"), acceptedServer?.content_kind === "mods" ? "plugins-badge-installed" : plan.state === "disabled" ? "plugins-badge-disabled" : "plugins-badge-enabled"]], identity.project_id || identity.icon_project_id, null, undefined, identity.source);
       const explanation = action === "enable"
@@ -8101,8 +8119,11 @@ if (pluginsDialog && pluginsOpen) {
         panelBody.append(text("p", `${plan.online} player(s) are online${Array.isArray(plan.players) && plan.players.length ? ` (${plan.players.join(", ")})` : ""}. This action will disconnect them.`));
         panelBody.append(row);
       }
+      const cancel = panelDismiss(jvT("ui.19766ed6ccb2"), returnToInstalled);
+      let submitting = false;
       const apply = pluginAction(label, async () => {
-        apply.disabled = true;
+        if (submitting) return;
+        submitting = cancel.disabled = apply.disabled = true;
         try {
           if (await blockPluginInstall(current)) return;
           const payload = await pluginRequest("manage", { source: plan.source || "Modrinth", action: plan.action, project_id: plan.project_id, plan_fingerprint: plan.plan_fingerprint, confirm_players: String(Boolean(players?.checked)) }, installController.signal);
@@ -8134,10 +8155,10 @@ if (pluginsDialog && pluginsOpen) {
         });
         finalConfirm.addEventListener("change", () => sync());
       }
-      const sync = () => { apply.disabled = Boolean(players && !players.checked) || Boolean(slider && (Number(slider.value) !== 100 || !finalConfirm.checked)); };
+      const sync = () => { apply.disabled = submitting || Boolean(players && !players.checked) || Boolean(slider && (Number(slider.value) !== 100 || !finalConfirm.checked)); };
       players?.addEventListener("change", sync);
       sync();
-      overlayActions(panelAction(jvT("ui.19766ed6ccb2"), returnToInstalled, true), apply);
+      overlayActions(cancel, apply);
     } catch (error) { if (error.staleSelection) return; if (current === installGeneration && error.name !== "AbortError") panelError(error, identity); }
   };
   const pluginRequest = async (route, body, signal) => {
@@ -8177,11 +8198,25 @@ if (pluginsDialog && pluginsOpen) {
       throw error;
     }
   };
+  const resumePluginDiagnostic = () => {
+    if (panel.dataset.viewingDiagnostic !== "true") return;
+    delete panel.dataset.viewingDiagnostic;
+    if (pluginsDialog.open && !panel.hidden) jvOpenPopup(panel);
+  };
   const pluginDiagnosticLink = (id) => {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id || "")) return;
     const row = text("p", "See System -> Logs -> Plugins for diagnostic details. ", "plugins-diagnostic-link");
-    if (window.JustVoxelSystem?.openPluginLogs) row.append(panelAction(jvT("ui.2d4f452b773b"), () => {
-      window.JustVoxelSystem.openPluginLogs(id);
+    if (systemWorkspaceDialog && window.JustVoxelSystem?.openPluginLogs) row.append(panelAction(jvT("ui.2d4f452b773b"), async () => {
+      if (!panel.open) return;
+      // Release the native modal while System shows the log. Keep the
+      // Plugins body, footer and operation identity available for return.
+      panel.dataset.viewingDiagnostic = "true";
+      panel.close();
+      try {
+        await window.JustVoxelSystem.openPluginLogs(id);
+      } finally {
+        if (!systemWorkspaceDialog.open) resumePluginDiagnostic();
+      }
     }, true));
     panelBody.append(row);
   };
@@ -8192,15 +8227,15 @@ if (pluginsDialog && pluginsOpen) {
     jvNotify(failure, "error", error.message || jvT("ui.e062b46f3b50"));
     panelBody.append(text("p", jvT("ui.95e14e786910")), failure);
     pluginDiagnosticLink(error.diagnosticID);
-    overlayActions(panelAction(jvT("ui.11a6767d5674"), closePanel, true));
+    overlayActions(panelDismiss(jvT("ui.11a6767d5674")));
   };
   const showAddonOperation = (operation) => {
     const terminal = ["succeeded", "rolled_back", "needs_attention", "resolved"].includes(operation.state);
-    showPanel(jvT("ui.a5184d8cab4c"), false);
+    showPanel(jvT("ui.a5184d8cab4c"));
     const status = text("p", "", "plugins-operation-status");
     const failure = ["needs_attention", "failed"].includes(operation.state);
     jvNotify(status, failure ? "error" : terminal ? "" : "busy", operation.status);
-    panelBody.append(text("h3", jvT("ui.a5184d8cab4c")), status);
+    panelBody.append(status);
     if (operation.state === "needs_attention") {
       const feedback = text("p", jvT("ui.6a47d4640c27"));
       const retry = panelAction(jvT("ui.f37b055f32a8"), async () => {
@@ -8213,15 +8248,16 @@ if (pluginsDialog && pluginsOpen) {
         } catch (error) { if (error.staleSelection) return; jvNotify(feedback, "error", error.message); retry.disabled = false; }
       });
       panelBody.append(feedback);
-      overlayActions(retry, panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true));
-    } else overlayActions(panelAction(terminal ? "Done" : jvT("ui.7d9eb7acb13e"), () => { closePanel(); load(); }, true));
+      overlayActions(panelDismiss(), retry);
+    } else if (terminal) overlayActions(panelDismiss(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }));
+    else overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), () => { closePanel(); load(); }, true));
     return terminal;
   };
   const showOperation = (operation) => {
     if (operation.operation_type === "plugin_addon_install") return showAddonOperation(operation);
     const sameOperation = !panel.hidden && operationViewID === operation.operation_id;
        const lifecycle = operation.operation_type !== "plugin_install";
-    showPanel(lifecycle ? jvT("ui.c4f77e15e818") : `${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`, false, sameOperation);
+    showPanel(lifecycle ? jvT("ui.c4f77e15e818") : jvT("ui.c3fc54aa5390"), sameOperation);
     const success = operation.state === "succeeded";
     const attention = operation.state === "needs_attention";
     const terminal = ["succeeded", "rolled_back", "needs_attention", "resolved"].includes(operation.state);
@@ -8230,7 +8266,7 @@ if (pluginsDialog && pluginsOpen) {
     if (!sameOperation) {
       overlayHeader(identity?.name || heading, "", [[identity?.version, "plugins-badge-version"]], identity?.project_id || identity?.icon_project_id, null, identity?.icon_url, identity?.source);
       operationViewID = operation.operation_id;
-    } else if (!identity) panelBody.querySelector(".plugins-overlay-identity h3").textContent = heading;
+    } else if (!identity) popupTitle.textContent = heading;
     if (identity) panelBody.append(text("h3", heading));
     if (!terminal) {
       const stages = lifecycle ? [jvT("ui.ee820467e916"), jvT("ui.838557924a5c"), jvT("ui.c0bf75bd78bf"), jvT("ui.6b983a81e5e8"), jvT("ui.eea2745e2867")] : [jvT("ui.ee820467e916"), jvT("ui.838557924a5c"), jvT("ui.569ca49f4aaf"), jvT("ui.6b983a81e5e8"), jvT("ui.eea2745e2867")];
@@ -8257,7 +8293,7 @@ if (pluginsDialog && pluginsOpen) {
       const actions = overlayActions(panelAction(jvT("ui.46f0bdc90838"), () => {
         closePanel();
         pluginsDialog.querySelector('[data-plugins-tab="installed"]').click();
-      }, true), panelAction(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }));
+      }, true), panelDismiss(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }, false));
       if (lifecycle) actions.lastElementChild.classList.add("plugins-done-action");
     }
     if (attention) {
@@ -8280,7 +8316,7 @@ if (pluginsDialog && pluginsOpen) {
           confirmPlayers ? jvT("plugins.recovery.confirm_stop") : jvT("plugins.recovery.stop");
         const repair = panelAction(label, async () => {
           if (repair.disabled) return;
-          repair.disabled = true;
+          repair.disabled = close.disabled = true;
           jvNotify(feedback, "busy", jvT("ui.76811ca2ebdb"));
           const current = installGeneration;
           try {
@@ -8294,14 +8330,16 @@ if (pluginsDialog && pluginsOpen) {
             if (current !== installGeneration || error.staleSelection || error.name === "AbortError") return;
             jvNotify(feedback, "error", error.message || jvT("ui.ead88024e125"));
             repair.disabled = false;
+          } finally {
+            close.disabled = false;
           }
         });
-        actions.replaceChildren(repair, close);
+        actions.replaceChildren(close, repair);
         repair.focus();
       };
       const recheck = panelAction(jvT("ui.137a11a338a1"), async () => {
         if (recheck.disabled) return;
-        recheck.disabled = true;
+        recheck.disabled = close.disabled = true;
         jvNotify(feedback, "busy", jvT("ui.76811ca2ebdb"));
         const current = installGeneration;
         try {
@@ -8314,12 +8352,15 @@ if (pluginsDialog && pluginsOpen) {
             jvNotify(feedback, "error", error.message || jvT("ui.ead88024e125"));
             recheck.disabled = false;
           }
+        } finally {
+          close.disabled = false;
         }
       });
-      const close = panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true);
-      const actions = overlayActions(recheck, close);
+      const close = panelDismiss();
+      const actions = overlayActions(close, recheck);
       panelBody.append(feedback);
-    } else if (terminal && !success) overlayActions(panelAction(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }, true));
+    } else if (terminal && !success) overlayActions(panelDismiss(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }));
+    // Persisted progress stays reachable through an explicit Close only.
     else if (!terminal) overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true));
     return terminal;
   };
@@ -8388,20 +8429,21 @@ if (pluginsDialog && pluginsOpen) {
     stopPolling();
     const current = installGeneration;
     installController = new AbortController();
-    showPanel(`${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`, true);
+    showPanel();
     const loading = text("h3", "");
     jvNotify(loading, "busy", jvT("ui.c6724b687a62"));
     panelBody.append(loading);
-    overlayActions(panelAction(jvT("ui.7d9eb7acb13e"), closePanel, true));
+    overlayActions(panelDismiss());
     try {
       if (await blockPluginInstall(current)) return;
       const plan = await pluginRequest("install/plan", { source: project?.source || "Modrinth", project_id: projectID, version_id: versionID }, installController.signal);
       if (current !== installGeneration) return;
       if (plan.install_available === false) { readOnlyReview?.(plan.compatibility); return; }
-      showPanel(`${contentSingular() === "mod" ? "Mod" : "Plugin"} installation`, true);
+      showPanel();
       const uploads = [];
-      let install;
-      overlayHeader(plan.project_name, plan.description || project?.description, [[plan.version_number, "plugins-badge-version"], [plan.server.server_software || plan.server.server_type, "plugins-badge-server"], [plan.server.minecraft_version && `MC ${plan.server.minecraft_version}`, "plugins-badge-minecraft"]], plan.project_id, install = panelAction(jvT("ui.569ca49f4aaf"), () => applyPlugin(plan, project, uploads)), project?.project_id === plan.project_id && project?.source === plan.source ? project.icon_url || "" : undefined, plan.source);
+      const install = panelAction(jvT("ui.569ca49f4aaf"), () => applyPlugin(plan, project, uploads));
+      overlayHeader(plan.project_name, plan.description || project?.description, [[plan.version_number, "plugins-badge-version"], [plan.server.server_software || plan.server.server_type, "plugins-badge-server"], [plan.server.minecraft_version && `MC ${plan.server.minecraft_version}`, "plugins-badge-minecraft"]], plan.project_id, null, project?.project_id === plan.project_id && project?.source === plan.source ? project.icon_url || "" : undefined, plan.source);
+      overlayActions(panelDismiss(jvT("ui.19766ed6ccb2")), install);
       const selectedVersion = project?.version?.id === plan.version_id ? project.version : null;
       const about = infoRows(overlaySection(jvT("ui.63e615c21158")));
       about(jvT("ui.e020e3c67bd0"), plan.version_number);
@@ -8473,7 +8515,7 @@ if (pluginsDialog && pluginsOpen) {
         if (plan.players?.length) players(jvT("ui.c3b29e6eef2c"), plan.players.join(", "));
         players(jvT("ui.569ca49f4aaf"), jvT("ui.32e10a4d5759"));
       }
-      panelBody.querySelector("button")?.focus();
+      if (!install.disabled) install.focus();
     } catch (error) { if (error.staleSelection) return;
       if (current !== installGeneration || error.name === "AbortError") return;
       if (error.message === "This release is not a direct Paper/Bukkit plugin and cannot be installed into the plugins directory." && readOnlyReview) readOnlyReview(jvT("ui.1be43675b9e0"));
@@ -8493,19 +8535,6 @@ if (pluginsDialog && pluginsOpen) {
       if (!showOperation(payload.operation)) pollTimer = setTimeout(() => pollOperation(payload.operation.operation_id, current), 1000);
     } catch (error) { if (error.staleSelection) return; jvNotify(state, "error", error.message || jvT("ui.729215ea003e")); }
   };
-  panel.addEventListener("click", (event) => {
-    if (event.target === panel && overlayDismissible) closePanel();
-  });
-  panel.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closePanel(); }
-    if (event.key === "Tab") {
-      const buttons = Array.from(panel.querySelectorAll(panel.classList.contains("plugins-curseforge-panel") ? "button:not(:disabled),input:not(:disabled),summary" : "button:not(:disabled),input[type=file]:not(:disabled),summary"));
-      const first = buttons[0], last = buttons.at(-1);
-      if (document.activeElement === panel) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
-      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }
-  });
   const pluginInventorySafe = pluginOperationSettled;
   const recheckBlockedInventory = async (current) => {
     inventoryTimer = null;
@@ -8570,15 +8599,16 @@ if (pluginsDialog && pluginsOpen) {
     stopPolling();
     const current = installGeneration;
     installController = new AbortController();
-    showPanel(jvT("ui.c6cb217ab502"), true);
+    showPanel(jvT("ui.c6cb217ab502"));
     const loading = text("p", "");
     jvNotify(loading, "busy", jvT("ui.0b8d6f6cbd46"));
     panelBody.append(loading);
+    overlayActions(panelDismiss());
     try {
       if (await blockPluginInstall(current)) return;
       const plan = await addonRequest("plan", section.kind, file);
       if (current !== installGeneration) return;
-      showPanel(jvT("ui.c6cb217ab502"), true);
+      showPanel(jvT("ui.c6cb217ab502"));
       overlayHeader(plan.display_name || plan.filename, plan.validation, [[section.name, ""]]);
       const rows = infoRows(overlaySection(jvT("ui.c3fc54aa5390")));
       rows(jvT("ui.baaddf70fb5d"), section.name);
@@ -8595,8 +8625,10 @@ if (pluginsDialog && pluginsOpen) {
         label.append(players, document.createTextNode(jvT("ui.d90364e2ca98", {v0: (plan.online), v1: (plan.players?.length ? ": " + plan.players.join(", ") : "")})));
         overlaySection(jvT("ui.84e12ac655dd")).append(label);
       }
+      const cancel = panelDismiss(jvT("ui.19766ed6ccb2"));
       const apply = panelAction(jvT("ui.569ca49f4aaf"), async () => {
-        apply.disabled = true;
+        if (cancel.disabled) return;
+        cancel.disabled = apply.disabled = true;
         try {
           // The exact selected File is sent again; the Agent revalidates everything.
           const payload = await addonRequest("install", section.kind, file, plan, Boolean(players?.checked));
@@ -8606,8 +8638,8 @@ if (pluginsDialog && pluginsOpen) {
         } catch (error) { if (error.staleSelection) return; if (current === installGeneration && error.name !== "AbortError") panelError(error); }
       });
       apply.disabled = Boolean(players && !players.checked);
-      players?.addEventListener("change", () => { apply.disabled = !players.checked; });
-      overlayActions(panelAction(jvT("ui.19766ed6ccb2"), closePanel, true), apply);
+      players?.addEventListener("change", () => { apply.disabled = cancel.disabled || !players.checked; });
+      overlayActions(cancel, apply);
     } catch (error) { if (error.staleSelection) return; if (current === installGeneration && error.name !== "AbortError") panelError(error); }
   };
   const renderAddonSection = (section) => {
@@ -8755,7 +8787,6 @@ if (pluginsDialog && pluginsOpen) {
     // An in-flight POST still belongs to its original server.
     installController = null;
     closePanel(false);
-    panelBody.replaceChildren();
     operationIdentity = null;
     resetCursors();
     discoverServerKey = null;
@@ -8769,6 +8800,7 @@ if (pluginsDialog && pluginsOpen) {
     return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
       .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });
   };
+  systemWorkspaceDialog?.addEventListener("close", resumePluginDiagnostic);
   const workspaceWindow = setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }, onClose: () => { providerServerKey = null; acceptedServer = null; curseForgeKey.value = ""; dismissCurseForgeNotice(); curseForgeSwitch.checked = false; syncCurseForgeInfo(); clearTimeout(capacityTimer); clearTimeout(searchTimer); clearInventoryTimer(); ++generation; controller?.abort(); resetCursors(); closePanel(); } });
   pluginsOpen.addEventListener("click", () => {
     if (!document.body.classList.contains("role-administrator")) return;
@@ -9190,6 +9222,7 @@ if (filesDialog) {
   const settingsStatus = settings.querySelector("[data-files-settings-status]");
   const modes = [...settings.querySelectorAll("[data-files-mode]")];
   const update = settings.querySelector("[data-files-update]");
+  const dismissSettings = settings.querySelector("[data-files-settings-dismiss]");
   const updateStatus = settings.querySelector("[data-files-update-status]");
   const refreshButton = filesDialog.querySelector("[data-files-refresh]");
   const version = settings.querySelector("[data-files-version]");
@@ -9199,6 +9232,8 @@ if (filesDialog) {
   let generation = 0;
   let opening = false;
   let settingsBusy = false;
+  let settingsGeneration = 0;
+  let updateCheck = null;
   let updateGeneration = null;
   let pending = Promise.resolve();
   const request = async (action, availability, includeVersion = false) => {
@@ -9225,8 +9260,9 @@ if (filesDialog) {
     cachedRow.hidden = !status.cached_version;
   };
   const syncControls = () => {
-    modes.forEach(control => { control.disabled = settingsBusy; });
-    update.disabled = settingsBusy || opening;
+    modes.forEach(control => { control.disabled = settingsBusy || Boolean(updateCheck); });
+    update.disabled = settingsBusy || opening || Boolean(updateCheck);
+    dismissSettings.disabled = settingsBusy;
     refreshButton.disabled = retry.disabled = updateGeneration !== null;
     settingsToggle.disabled = settingsBusy;
   };
@@ -9282,6 +9318,12 @@ if (filesDialog) {
       }
     }
   };
+  const invalidateSettings = () => {
+    ++settingsGeneration;
+    updateCheck?.abort();
+    updateCheck = null;
+    syncControls();
+  };
   const workspace = setupWorkspaceWindow(filesDialog, {
     onOpen: () => {
       if (updateGeneration !== generation) void openFiles();
@@ -9289,7 +9331,7 @@ if (filesDialog) {
     onClose: () => {
       ++generation;
       opening = false;
-      syncControls();
+      invalidateSettings();
       if (settings.open) settings.close();
       frame.hidden = true;
       frame.removeAttribute("src");
@@ -9313,34 +9355,62 @@ if (filesDialog) {
   retry.addEventListener("click", () => {
     if (updateGeneration === null) void openFiles(retryRefresh);
   });
-  settings.querySelector("[data-files-settings-dismiss]").addEventListener("click", () => settings.close());
+  dismissSettings.addEventListener("click", () => {
+    if (settingsBusy) return;
+    invalidateSettings();
+    settings.close();
+  });
   let retryAvailability = false;
   settingsToggle.addEventListener("click", async () => {
     if (settingsBusy || !filesDialog.open || settings.open) return;
-    settings.showModal();
     const ticket = generation;
-    settingsBusy = true;
-    syncControls();
+    const settingsTicket = ++settingsGeneration;
+    const controller = new AbortController();
+    updateCheck = controller;
+    const current = () => ticket === generation && settingsTicket === settingsGeneration && settings.open && filesDialog.open;
     showVersions({});
-    jvNotify(updateStatus);
-    jvNotify(settingsStatus, "busy", jvT("ui.1fcebcdd5073"));
+    jvNotify(settingsStatus);
+    jvNotify(updateStatus, "busy", jvT("filebrowser.update.checking"));
+    syncControls();
+    jvOpenPopup(settings);
     try {
       await pending;
-      const status = await request(null, null, true);
-      if (ticket !== generation || !filesDialog.open) return;
-      selectMode(status.availability);
+      if (!current()) return;
+      const response = await fetch("/api/files/update-check", {
+        credentials: "same-origin", cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("File Browser update check failed");
+      const status = await response.json();
+      if (!current()) return;
+      if (status.availability) selectMode(status.availability);
       showVersions(status);
-      jvNotify(settingsStatus);
-    } catch (error) {
-      if (ticket === generation && filesDialog.open) jvNotify(settingsStatus, "error", error.message);
+      switch (status.update_availability) {
+        case "current":
+          jvNotify(updateStatus, "success", jvT(status.state === "active" ? "filebrowser.update.current" : "filebrowser.update.cached_current"));
+          break;
+        case "available":
+          jvNotify(updateStatus, "warning", jvT("filebrowser.update.available"));
+          break;
+        case "failed":
+          jvNotify(updateStatus, "error", jvT("filebrowser.update.check_failed"));
+          break;
+        default:
+          jvNotify(updateStatus, "warning", jvT("filebrowser.update.unavailable"));
+      }
+    } catch {
+      if (current()) jvNotify(updateStatus, "error", jvT("filebrowser.update.check_failed"));
     } finally {
-      settingsBusy = false;
-      syncControls();
+      if (updateCheck === controller) {
+        updateCheck = null;
+        syncControls();
+      }
     }
   });
   modes.forEach(input => input.addEventListener("change", async () => {
-    if (settingsBusy) return;
+    if (settingsBusy || updateCheck) return;
     const previous = mode;
+    const settingsTicket = settingsGeneration;
+    const current = () => settingsTicket === settingsGeneration && settings.open && filesDialog.open;
     retryAvailability = false;
     selectMode(input.value);
     settingsBusy = true;
@@ -9348,12 +9418,15 @@ if (filesDialog) {
     jvNotify(settingsStatus, "busy", jvT("ui.23e39291d613"));
     try {
       await mutate("availability", input.value);
-      jvNotify(settingsStatus);
+      if (current()) jvNotify(settingsStatus);
     } catch (error) {
       // A systemd failure may follow a durable setting save. Read it back
       // instead of inventing a second local authoritative preference.
-      try { selectMode((await request()).availability); }
-      catch { selectMode(previous); }
+      let persisted = previous;
+      try { persisted = (await request()).availability; }
+      catch { /* Retain the last observed mode if the read also fails. */ }
+      if (!current()) return;
+      selectMode(persisted);
       retryAvailability = true;
       jvNotify(settingsStatus, "error", jvT("ui.6e507aba2cd0"));
     } finally {
@@ -9367,9 +9440,10 @@ if (filesDialog) {
     if (!input.disabled && input.checked && input.value === mode && retryAvailability) input.dispatchEvent(new Event("change"));
   }));
   update.addEventListener("click", async () => {
-    if (settingsBusy || opening || !settings.open || !filesDialog.open) return;
+    if (settingsBusy || updateCheck || opening || !settings.open || !filesDialog.open) return;
     const ticket = generation;
-    const stillOpen = () => ticket === generation && filesDialog.open;
+    const settingsTicket = settingsGeneration;
+    const stillOpen = () => ticket === generation && settingsTicket === settingsGeneration && settings.open && filesDialog.open;
     settingsBusy = true;
     updateGeneration = ticket;
     syncControls();
@@ -9382,14 +9456,14 @@ if (filesDialog) {
         case "activated":
           retryRefresh = false;
           connectFrame();
-          jvNotify(updateStatus, "", jvT("filebrowser.update.activated"));
+          jvNotify(updateStatus, "success", jvT("filebrowser.update.activated"));
           break;
         case "current":
           if (frame.hidden) connectFrame();
-          jvNotify(updateStatus, "", jvT("filebrowser.update.current"));
+          jvNotify(updateStatus, "success", jvT("filebrowser.update.current"));
           break;
         case "downloaded":
-          jvNotify(updateStatus, "", jvT("filebrowser.update.downloaded"));
+          jvNotify(updateStatus, "success", jvT("filebrowser.update.downloaded"));
           break;
         default:
           throw new Error("Unexpected File Browser update result");

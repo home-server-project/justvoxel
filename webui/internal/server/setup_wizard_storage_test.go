@@ -294,7 +294,7 @@ func setupWizardModalStorageMarkup(t *testing.T, app *App) string {
 		t.Fatal("Advanced setup must retain six cards and shared focused reviews")
 	}
 	for _, name := range []string{"detail", "free-detail"} {
-		if !strings.Contains(markup, `class="storage-detail-dialog" data-storage-`+name+`-dialog`) || strings.Contains(markup, `<section class="setup-storage-operation" data-storage-`+name+`-dialog`) {
+		if !strings.Contains(markup, `class="jv-popup storage-detail-dialog" data-storage-`+name+`-dialog`) || strings.Contains(markup, `<section class="setup-storage-operation" data-storage-`+name+`-dialog`) {
 			t.Fatalf("%s details must use a real modal dialog", name)
 		}
 	}

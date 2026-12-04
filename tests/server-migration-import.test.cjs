@@ -42,8 +42,9 @@ class MutationObserver {
 }
 
 class Element extends EventTarget {
-  constructor() {
+  constructor(tag) {
     super();
+    this.tag = tag;
     this.children = [];
     this.attributes = new Map();
     this.dataset = {};
@@ -76,7 +77,16 @@ class Element extends EventTarget {
   contains(node) { return this === node || this.children.some(child => child.contains(node)); }
   get isConnected() { return this.isDocument || Boolean(this.parentElement?.isConnected); }
   querySelector() { return null; }
-  querySelectorAll() { return []; }
+  querySelectorAll(selector) {
+    const dismiss = node => node.tag === 'button' && node.type === 'button' && Object.hasOwn(node.dataset, 'popupDismiss');
+    return this.children.flatMap(node => [
+      ...(selector.includes('data-popup-dismiss') && dismiss(node) ? [node] : []),
+      ...node.querySelectorAll(selector),
+    ]);
+  }
+  matches(selector) { return selector === ':modal' && this.tag === 'dialog' && this.open; }
+  getClientRects() { return this.isConnected ? [{}] : []; }
+  getBoundingClientRect() { return {left: 100, right: 500, top: 100, bottom: 500}; }
   setAttribute(name, value) { this.attributes.set(name, value); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   showModal() { this.open = true; }
@@ -87,6 +97,17 @@ class Element extends EventTarget {
   }
   focus() {}
   click() { this.dispatchEvent(new Event('click')); }
+}
+
+function passwordControls(dialog) {
+  const [, body, actions] = dialog.children[0].children;
+  assert.equal(body.className, 'jv-popup-body');
+  assert.ok(actions.classList.contains('jv-popup-actions'));
+  const label = body.children.find(node => node.tag === 'label');
+  const input = label.children.find(node => node.type === 'password');
+  const cancel = actions.children.find(node => Object.hasOwn(node.dataset, 'popupDismiss'));
+  const use = actions.children.find(node => node.textContent === 'Continue');
+  return { label, input, actions, cancel, use };
 }
 
 function migrationRoot(server, action = 'review', path = importPath) {
@@ -130,7 +151,7 @@ async function fixture(review, tab = 'import', { refreshInventory, openInitially
     isDocument: true,
     querySelector: selector => selector === '[data-migration-open]' ? open : migration,
     createElement(tag) {
-      const node = new Element();
+      const node = new Element(tag);
       if (tag === 'div') node.querySelector = () => roots[node.innerHTML];
       return node;
     },
@@ -207,10 +228,7 @@ async function fixture(review, tab = 'import', { refreshInventory, openInitially
   const credentials = () => {
     const dialog = body.children[0];
     assert.equal(dialog.open, true);
-    const [, , label, actions] = dialog.children[0].children;
-    const [input] = label.children;
-    const [cancel, use] = actions.children;
-    return { dialog, input, cancel, use };
+    return { dialog, ...passwordControls(dialog) };
   };
   const assertIdle = () => {
     assert.equal(migration.classList.contains('is-busy'), false);
@@ -297,8 +315,7 @@ test('the transient SMB password input is ready at attachment and stays in its l
   let inputRemovals = 0;
   const appendChild = f.body.appendChild.bind(f.body);
   f.body.appendChild = dialog => {
-    const [, , label, actions] = dialog.children[0].children;
-    const [input] = label.children;
+    const { label, input, actions } = passwordControls(dialog);
     assert.equal(actions.children.length, 2);
     assert.equal(input.parentElement, label);
     assert.equal(input.type, 'password');
@@ -515,6 +532,12 @@ test('SMB Export cancels on prompt removal and sends only a fresh temporary pass
 for (const [reason, cancel] of [
   ['Cancel', (_, prompt) => prompt.cancel.click()],
   ['Escape', (_, prompt) => prompt.dialog.dispatchEvent(new Event('cancel', { cancelable: true }))],
+  ['backdrop', (_, { dialog }) => {
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      const event = Object.assign(new Event(type), {clientX: 50, clientY: 50, button: 0, isPrimary: true, pointerId: 1});
+      dialog.dispatchEvent(event);
+    }
+  }],
   ['workspace close', f => f.close()],
   ['missing server identity', f => f.changeServer(null)],
   ['invalid server identity', f => f.changeServer('invalid')],

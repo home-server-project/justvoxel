@@ -303,7 +303,16 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     node.append = (...nodes) => nodes.forEach(child => node.appendChild(child));
     node.showModal = () => { node.open = true; dialogs.push(node); };
     node.close = () => { node.open = false; node.fire('close'); };
-    node.pressEscape = () => { if (!node.fire('cancel').prevented) node.close(); };
+    node.pressEscape = () => fire(node, 'cancel');
+    node.getClientRects = () => node.hidden ? [] : [{}];
+    node.click = () => { if (!node.disabled) fire(node, 'click'); };
+    if (tag === 'dialog') {
+      const queryAll = node.querySelectorAll.bind(node);
+      node.querySelectorAll = selector => selector.includes('data-popup-dismiss')
+        ? queryAll('button').concat(queryAll('[data-delete-cancel]'))
+            .filter(button => button.type === 'button' && Object.hasOwn(button.dataset, 'popupDismiss'))
+        : queryAll(selector);
+    }
     node.remove = () => { node.removed = true; };
     node.getBoundingClientRect = () => ({left: 100, right: 500, top: 100, bottom: 500});
     return node;
@@ -422,7 +431,7 @@ test('card delete delegates to shared two-stage helper and fixes immutable ident
   assert.equal(f.calls[0].url, '/api/minecraft/workspace/delete?server=jv-kids001');
   f.card.isConnected = false; assert.equal(options.isCurrent(), false);
   const shared = readFileSync(`${root}static/app.js`, 'utf8');
-  assert.equal((shared.match(/dialog.className = "minecraft-delete-dialog"/g) || []).length, 1);
+  assert.equal((shared.match(/dialog.className = "jv-popup minecraft-delete-dialog"/g) || []).length, 1);
   assert.ok(shared.includes('Number(slider.value) < 100 || !toggle.checked'));
 });
 
@@ -441,6 +450,10 @@ function installSharedCardDeleteDialog(f) {
         const selector = `[${attribute}]`;
         if (!form.querySelector(selector)) {
           const node = create(selector);
+          if (attribute === 'data-delete-cancel') {
+            node.type = 'button';
+            node.dataset.popupDismiss = '';
+          }
           node.replaceChildren = () => { node.children = []; };
           form.appendChild(node);
         }
@@ -462,6 +475,26 @@ function installSharedCardDeleteDialog(f) {
   };
 }
 
+function clickBackdrop(f, popup) {
+  const point = {clientX: 99, clientY: 200, isPrimary: true, pointerId: 1};
+  for (const type of ['pointerdown', 'pointerup', 'click']) f.fire(popup, type, point);
+}
+
+test('Servers Delete cancels without posting through Cancel, Escape and the backdrop', () => {
+  for (const dismiss of [
+    (f, popup) => f.fire(popup.querySelector('[data-delete-cancel]'), 'click'),
+    (_, popup) => assert.equal(popup.pressEscape().defaultPrevented, true),
+    clickBackdrop,
+  ]) {
+    const f = cardHarness();
+    const {dialog} = installSharedCardDeleteDialog(f);
+    dismiss(f, dialog);
+    assert.equal(dialog.open, false);
+    assert.equal(dialog.removed, true);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 const cardDeleteConfirmation = {ok: false, id: ids[1], action: 'delete',
   confirmation_required: true, reason: 'players_online', online: 1, players: ['Alex']};
 
@@ -476,6 +509,10 @@ test('Servers Delete shares the player review and refreshes only after confirmed
   const first = review.submit();
   assert.equal(review.feedback.dataset.notification, 'busy');
   assert.equal(review.toggle.disabled, true);
+  assert.equal(review.dialog.querySelector('[data-delete-cancel]').disabled, true);
+  review.dialog.pressEscape();
+  clickBackdrop(f, review.dialog);
+  assert.equal(review.dialog.open, true);
   await review.submit();
   assert.equal(f.calls.length, 1);
   reply(cardDeleteConfirmation);
@@ -528,10 +565,21 @@ test('card invitation opens only a popup with Close before primary Copy', async 
   assert.equal(f.calls[0].url, '/api/minecraft/servers/invitation?server=jv-kids001');
   assert.equal(f.refreshes(), 0);
   assert.equal(f.dialogs.length, 1);
-  const actions = f.dialogs[0].children.at(-1);
+  const actions = f.dialogs[0].children[0].children.find(node => node.classList.contains('jv-popup-actions'));
   assert.deepEqual(actions.children.map(node => node.textContent), ['Close','Copy invitation']);
   assert.equal(actions.children[0].className, 'secondary');
   assert.equal(actions.children[1].className, undefined);
+});
+
+test('the invitation response cannot open a popup for a removed card', async () => {
+  let reply;
+  const f = cardHarness({responses: [() => new Promise(resolve => { reply = resolve; })]});
+  f.fire(f.invite, 'click');
+  f.card.isConnected = false;
+  reply({name: 'Kids Creative', invitation: 'Java: 192.0.2.10:25568'});
+  await f.settle();
+  assert.equal(f.calls[0].url, '/api/minecraft/servers/invitation?server=jv-kids001');
+  assert.equal(f.dialogs.length, 0);
 });
 
 test('unavailable invitation offers selected guide without inventing an address', async () => {
@@ -567,7 +615,7 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   const shared = readFileSync(`${root}static/storage-browser.css`, 'utf8');
   assert.match(shared, /storage-action-menu\[open\]>summary/);
   assert.match(shared, /\.storage-action-menu-popover\{[^}]*box-shadow:0 14px 36px #0008/);
-  assert.match(shared, /\.storage-action-menu-popover,\.storage-action-dialog\{[^}]*box-shadow:0 14px 36px #0003/);
+  assert.match(shared, /\.storage-action-menu-popover\{[^}]*box-shadow:0 14px 36px #0003/);
   const typography = shared.match(/\.storage-action-menu-popover :is\(button,a\)\{([^}]+)\}/)[1];
   for (const declaration of ['font-family:inherit', 'font-size:.82rem', 'font-weight:650', 'line-height:normal', 'text-align:left', 'align-items:center', 'padding:.58rem .65rem']) assert.ok(typography.includes(declaration));
   assert.match(shared, /\.storage-action-menu-popover \.storage-action-danger\{color:#ffb29a\}/);
@@ -720,13 +768,15 @@ test('menu markup retains immutable hrefs and opens only the guide in a new tab'
 
 test('invitation closes outside its rectangle, keeps internal clicks and copy open, and cleans up', async () => {
   const invitation = 'Join my Minecraft Kids Creative on JustVoxel\n\nLocal connection IPv4\nJava: 192.0.2.10:25568';
-  const f = cardHarness({responses: [{name:'Kids Creative', invitation}]});
+  const f = cardHarness({responses: Array.from({length: 6}, () => ({name:'Kids Creative', invitation}))});
   f.fire(f.invite, 'click'); await f.settle();
   assert.equal(f.menu.open, false);
   assert.equal(f.selections.length, 0);
   const dialog = f.dialogs[0];
   const text = dialog.querySelector('textarea');
-  const [close, copy] = dialog.children.at(-1).children;
+  const buttons = dialog.querySelectorAll('button');
+  const close = buttons.find(node => node.textContent === 'Close');
+  const copy = buttons.find(node => node.textContent === 'Copy invitation');
   for (const target of [dialog, text, copy, dialog.children[0]]) {
     f.fire(dialog, 'click', {target, clientX:101, clientY:101});
     assert.equal(dialog.open, true, 'inside padding and contents stay open');
@@ -738,17 +788,19 @@ test('invitation closes outside its rectangle, keeps internal clicks and copy op
   assert.equal(dialog.open, false);
   assert.equal(dialog.removed, true);
   for (const point of [{clientX:99,clientY:200}, {clientX:501,clientY:200}, {clientX:200,clientY:99}, {clientX:200,clientY:501}]) {
-    dialog.open = true; dialog.removed = false;
-    f.fire(dialog, 'click', point);
-    assert.equal(dialog.open, false);
-    assert.equal(dialog.removed, true);
+    f.fire(f.invite, 'click'); await f.settle();
+    const popup = f.dialogs.at(-1);
+    f.fire(popup, 'pointerdown', {...point, isPrimary: true, pointerId: 1});
+    f.fire(popup, 'pointerup', {...point, isPrimary: true, pointerId: 1});
+    f.fire(popup, 'click', point);
+    assert.equal(popup.open, false);
+    assert.equal(popup.removed, true);
   }
-  // Native modal Escape cancellation is left enabled and reaches the same cleanup.
-  assert.equal(dialog.listeners.cancel, undefined);
-  assert.match(source, /dialog\.showModal\(\)/);
-  dialog.open = true; dialog.removed = false; dialog.pressEscape();
-  assert.equal(dialog.open, false);
-  assert.equal(dialog.removed, true);
+  f.fire(f.invite, 'click'); await f.settle();
+  const popup = f.dialogs.at(-1);
+  assert.equal(popup.pressEscape().defaultPrevented, true);
+  assert.equal(popup.open, false);
+  assert.equal(popup.removed, true);
   assert.doesNotMatch(source, /document\.addEventListener\(['"]click/);
 });
 

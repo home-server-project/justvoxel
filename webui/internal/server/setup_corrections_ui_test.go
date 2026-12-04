@@ -322,7 +322,7 @@ func TestWizardStoragePreparationsUseSharedModals(t *testing.T) {
 		t.Fatal("wizard must delegate operation presentation and API logic to Storage browser")
 	}
 	for _, name := range []string{"detail", "free-detail"} {
-		if !strings.Contains(storage, `<dialog class="storage-detail-dialog" data-storage-`+name+`-dialog`) || strings.Contains(markup, `<section class="setup-storage-operation" data-storage-`+name+`-dialog`) {
+		if !strings.Contains(storage, `<dialog class="jv-popup storage-detail-dialog" data-storage-`+name+`-dialog`) || strings.Contains(markup, `<section class="setup-storage-operation" data-storage-`+name+`-dialog`) {
 			t.Fatalf("both wizard steps must open %s details in shared modal dialogs without expanding the panel", name)
 		}
 	}
@@ -499,8 +499,10 @@ func TestApprovedSecurityVisualCleanupContract(t *testing.T) {
 	security := app[start : start+end]
 	for _, want := range []string{
 		`title.textContent = "Account Security";`,
-		`heading.appendChild(switcher);`,
-		`dialog.showModal();`,
+		`body.replaceChildren(switcher, root);`,
+		`submit.setAttribute("form", form.id)`,
+		`actions.replaceChildren(close, authSubmit, passwordSubmit)`,
+		`jvOpenPopup(dialog);`,
 		`authDescription.textContent = "Choose the password WebUI uses to sign in.";`,
 		`passwordDescription.textContent = "Change the password for the current sign-in mode.";`,
 		`switcher.setAttribute("role", "tablist");`,
@@ -544,17 +546,16 @@ func TestApprovedSecurityVisualCleanupContract(t *testing.T) {
 	css := correctionSource(t, "static/app.css")
 	for _, want := range []string{
 		`.system-security-view{gap:.5rem;width:min(520px,100%);margin-inline:auto}`,
-		`.system-security-heading{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}`,
-		`.system-security-heading .system-security-switcher{flex-wrap:wrap;max-width:100%;margin-left:auto}`,
+		`.jv-popup .jv-popup-heading {`,
+		`.jv-popup .jv-popup-actions {`,
 		`.system-security-switcher button[aria-selected="true"]{background:#25382e;color:#c8f2d7}`,
 		`.system-security-view .system-security-pane{width:100%;max-width:520px;min-height:31rem;display:flex;flex-direction:column;`,
 		`.system-security-pane[hidden]{display:none!important}`,
 		`.system-security-form{display:flex;flex-direction:column;flex:1;align-items:stretch;width:100%;max-width:380px;gap:.65rem}`,
-		`.system-security-form button[type=submit]{align-self:flex-end;justify-self:end;max-width:100%;margin-top:auto;`,
 		`.system-security-view>.system-security-pane{grid-area:1/1}`,
 		`.system-security-view>.notice~.system-security-pane{grid-row:2}`,
 		`.system-security-view>.system-security-pane[hidden]{display:flex!important;visibility:hidden}`,
-		`@media(max-width:600px){.system-security-view .system-security-pane{min-height:0}.system-security-heading .system-security-switcher{margin-left:0}.system-security-form{flex:none}.system-security-form button[type=submit]{margin-top:.2rem}}`,
+		`@media(max-width:600px){.system-security-view .system-security-pane{min-height:0}.system-security-form{flex:none}}`,
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("Security desktop/mobile layout contract missing %q", want)

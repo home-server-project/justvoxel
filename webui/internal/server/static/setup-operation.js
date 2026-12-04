@@ -12,21 +12,24 @@ document.addEventListener("DOMContentLoaded", () => {
     configure?.addEventListener("click", (event) => {
       if (applyForm.dataset.smbRequired === "true" && !passwordConfirmed) {
         event.preventDefault();
-        if (passwordDialog && !passwordDialog.open) passwordDialog.showModal();
+        if (passwordDialog && !passwordDialog.open) jvOpenPopup(passwordDialog);
       } else if (applyForm.dataset.eulaAccepted !== "true") {
         event.preventDefault();
-        if (eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+        if (eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
       }
     });
-    passwordDialog?.querySelector("[data-setup-password-cancel]")?.addEventListener("click", () => passwordDialog.close());
+    passwordDialog?.querySelector("[data-setup-password-cancel]")?.addEventListener("click", () => {
+      if (password) password.value = "";
+      passwordDialog.close();
+    });
     passwordDialog?.addEventListener("close", () => {
-      if (!passwordConfirmed && password) password.value = "";
+      if (!passwordDialog.open && !passwordConfirmed && password) password.value = "";
     });
     const continueWithPassword = () => {
       if (!password?.reportValidity()) return;
       passwordConfirmed = true;
       passwordDialog.close();
-      if (applyForm.dataset.eulaAccepted !== "true" && eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+      if (applyForm.dataset.eulaAccepted !== "true" && eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
       else applyForm.requestSubmit(configure);
     };
     passwordDialog?.querySelector("[data-setup-password-continue]")?.addEventListener("click", continueWithPassword);
@@ -36,10 +39,14 @@ document.addEventListener("DOMContentLoaded", () => {
       continueWithPassword();
     });
     eulaDialog?.querySelectorAll("[data-setup-eula-cancel], [data-setup-eula-decline]").forEach((button) => {
-      button.addEventListener("click", () => eulaDialog.close());
+      button.addEventListener("click", () => {
+        passwordConfirmed = false;
+        if (password) password.value = "";
+        eulaDialog.close();
+      });
     });
     eulaDialog?.addEventListener("close", () => {
-      if (!submitting) {
+      if (!eulaDialog.open && !submitting) {
         passwordConfirmed = false;
         if (password) password.value = "";
       }
@@ -47,12 +54,12 @@ document.addEventListener("DOMContentLoaded", () => {
     applyForm.addEventListener("submit", async (event) => {
       if (applyForm.dataset.smbRequired === "true" && !passwordConfirmed) {
         event.preventDefault();
-        if (passwordDialog && !passwordDialog.open) passwordDialog.showModal();
+        if (passwordDialog && !passwordDialog.open) jvOpenPopup(passwordDialog);
         return;
       }
       if (applyForm.dataset.eulaAccepted !== "true" && event.submitter?.dataset.setupEulaAccept === undefined) {
         event.preventDefault();
-        if (eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+        if (eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
         return;
       }
       event.preventDefault();
@@ -75,6 +82,14 @@ document.addEventListener("DOMContentLoaded", () => {
           body: body.toString(),
         });
         const response = addingServer ? await submit() : await resumeReviewedIdentitySubmission(submit, body.get("csrf") || "");
+        if (!response) {
+          submitting = false;
+          if (configure) {
+            configure.disabled = false;
+            configure.textContent = addingServer ? jvT("ui.7ac52b00d920") : jvT("ui.fef1e933ec92");
+          }
+          return;
+        }
         if (response.redirected) {
           window.location.assign(response.url);
           return;

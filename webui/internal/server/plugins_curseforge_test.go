@@ -174,6 +174,7 @@ func TestCurseForgeInlineFormAndNoticeLifecycle(t *testing.T) {
  const document={querySelector(){return {value:"csrf-token"};},createElement:make};
  const panel=make(),panelBody=make();
  const text=()=>make(),panelAction=(label,action)=>{const n=make();n.label=label;n.listeners.click=action;return n;};
+ const panelDismiss=(label)=>panelAction(label,closePanel);
  let opened=0, confirmRemove; const showPanel=()=>{opened++;},closePanel=()=>{},overlayActions=(cancel,remove)=>{confirmRemove=remove.listeners.click;};
  let tab="discover";const acceptedServer={providers:{curseforge:true}};let providerServerKey="paper",searchTimer=null,loads=0;const resetCursors=()=>{},load=()=>loads++;
  let respond=async()=>({ok:true,status:200,json:async()=>({configured:true})});

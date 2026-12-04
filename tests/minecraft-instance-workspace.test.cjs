@@ -6,13 +6,16 @@ const vm = require('node:vm');
 const source = readFileSync(`${__dirname}/../webui/internal/server/static/app.js`, 'utf8');
 const block = source.slice(0, source.indexOf('const identityDashboard ='));
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.attributes = {}; this.valid = true; }
+  constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.valid = true; }
   append(...children) { this.children.push(...children); }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, listener) { this.events[name] = listener; }
   reportValidity() { return this.valid; }
   showModal() { this.open = true; }
   close() { this.open = false; }
+  querySelectorAll() { return this.all().filter(node => Object.hasOwn(node.dataset, 'popupDismiss')); }
+  getClientRects() { return this.hidden ? [] : [{}]; }
+  click() { if (!this.disabled) this.events.click?.(); }
   remove() { this.removed = true; }
   focus() {}
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
@@ -109,4 +112,38 @@ test('selected URLs preserve explicit targets and keep standalone legacy selecti
   assert.equal(context.justVoxelSelectedURL('/workspace/backups?server=jv-family1&server=jv-kids001', 'backups'), '/workspace/backups?server=jv-family1&server=jv-kids001');
   delete context.location;
   assert.equal(context.justVoxelSelectedURL('/api/minecraft/workspace/settings'), '/api/minecraft/workspace/settings');
+});
+
+
+test('reviewed identity cancellation clears the draft suffix and never resubmits', async () => {
+  for (const action of ['Cancel', 'Escape']) {
+    const r = renderer();
+    let submissions = 0;
+    const pending = r.context.resume(async () => { submissions++; return identityRequired(); }, 'csrf-token');
+    await flush();
+    const dialog = r.body.children[0];
+    const input = dialog.all().find(node => node.tag === 'input');
+    input.value = 'ABC123';
+    if (action === 'Cancel') dialog.querySelectorAll()[0].click();
+    else dialog.events.cancel({target: dialog, preventDefault() {}});
+    assert.equal(await pending, null);
+    assert.equal(submissions, 1);
+    assert.equal(r.calls.length, 0);
+    assert.equal(input.value, '');
+    assert.equal(dialog.open, false);
+  }
+});
+
+test('mandatory dashboard identity uses the existing session exit and retains its gate without one', async () => {
+  for (const hasLogout of [true, false]) {
+    const r = renderer();
+    let exits = 0;
+    r.context.logout = hasLogout ? {requestSubmit() { exits++; }} : null;
+    vm.runInContext('void saveRequiredMinecraftIdentity("csrf-token", logout, true);', r.context);
+    const dialog = r.body.children[0];
+    dialog.events.cancel({target: dialog, preventDefault() {}});
+    assert.equal(exits, hasLogout ? 1 : 0);
+    assert.equal(dialog.open, true, 'dashboard remains gated until logout or identity save');
+    assert.equal(r.calls.length, 0);
+  }
 });

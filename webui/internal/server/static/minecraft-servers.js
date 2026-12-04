@@ -11,23 +11,13 @@
 
   const showPortForwarding = async (card, id) => {
     const dialog = document.createElement('dialog');
-    dialog.className = 'system-action-dialog';
+    dialog.className = 'jv-popup';
     const content = document.createElement('div');
-    content.className = 'system-action-dialog-content';
     const title = document.createElement('h2');
     title.id = 'port-forwarding-title-' + id;
-    title.className = 'system-action-dialog-title';
-    const eyebrow = document.createElement('span');
-    eyebrow.className = 'eyebrow';
-    eyebrow.textContent = 'JUSTVOXEL';
-    const separator = document.createElement('span');
-    separator.textContent = '·';
-    separator.setAttribute('aria-hidden', 'true');
-    const actionTitle = document.createElement('span');
-    actionTitle.textContent = jvT("network.router.port_forwarding");
-    const name = document.createElement('span');
+    title.textContent = jvT("network.router.port_forwarding");
+    const name = document.createElement('p');
     name.textContent = card.dataset.serverName;
-    title.append(eyebrow, separator, actionTitle, separator.cloneNode(true), name);
     dialog.setAttribute('aria-labelledby', title.id);
     const state = document.createElement('p');
     state.setAttribute('role', 'status');
@@ -40,9 +30,10 @@
     close.className = 'secondary';
     close.textContent = jvT("ui.7d9eb7acb13e");
     actions.appendChild(close);
-    content.append(title, state, summary, actions);
+    jvPopupFrame(content, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, name, state, summary);
     dialog.appendChild(content);
     const controller = new AbortController();
+    close.dataset.popupDismiss = "";
     close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
       controller.abort();
@@ -50,7 +41,7 @@
       card.querySelector('summary')?.focus();
     });
     document.body.appendChild(dialog);
-    dialog.showModal();
+    jvOpenPopup(dialog);
     const paragraph = (text) => {
       const p = document.createElement('p');
       p.textContent = text;
@@ -252,7 +243,7 @@
   const openRecovery = ({recovery, id, csrf, selected, request, refresh, isCurrent = () => true}) => {
     const operationID = recovery.recovery_operation_id;
     const dialog = document.createElement('dialog');
-    dialog.className = 'minecraft-server-invitation';
+    dialog.className = 'jv-popup minecraft-server-invitation';
     dialog.setAttribute('aria-label', jvT("plugins.recovery.title"));
     const title = document.createElement('h2');
     title.textContent = jvT("plugins.recovery.title");
@@ -271,6 +262,7 @@
     close.type = 'button';
     close.className = 'secondary';
     close.textContent = jvT("ui.7d9eb7acb13e");
+    close.dataset.popupDismiss = "";
     close.addEventListener('click', () => dialog.close());
     const render = () => {
       const start = recovery.recovery_action === 'start';
@@ -314,17 +306,18 @@
       }
     });
     details.addEventListener('click', event => { if (busy || dismissIfStale()) event.preventDefault(); });
-    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     dialog.addEventListener('close', () => {
       window.removeEventListener('justvoxel:server-selection-changed', dismissIfStale);
       dialog.remove();
     });
     window.addEventListener('justvoxel:server-selection-changed', dismissIfStale);
-    actions.append(apply, details, close);
-    dialog.append(title, description, status, actions);
+    actions.append(close, details, apply);
+    const card = document.createElement('div');
+    jvPopupFrame(card, jvPopupHeader(jvT("ui.3744cc428389"), title), actions, description, status);
+    dialog.append(card);
     render();
     document.body.appendChild(dialog);
-    dialog.showModal();
+    jvOpenPopup(dialog);
   };
   globalThis.justVoxelPluginRuntimeRecovery = {matches: matchesRecovery, open: openRecovery};
 
@@ -538,7 +531,7 @@
         if (!card.isConnected || isArranging()) return;
         if (!payload.invitation) throw new Error(jvT("ui.619158e764df"));
         const dialog = document.createElement('dialog');
-        dialog.className = 'minecraft-server-invitation';
+        dialog.className = 'jv-popup minecraft-server-invitation';
         dialog.setAttribute('aria-label', jvT("ui.2614b42d8452"));
         const title = document.createElement('h2'); title.textContent = jvT("ui.2614b42d8452");
         const name = document.createElement('p'); name.textContent = payload.name;
@@ -549,19 +542,18 @@
         const actions = document.createElement('div'); actions.className = 'action-row';
         const close = document.createElement('button'); close.type = 'button'; close.className = 'secondary'; close.textContent = jvT("ui.7d9eb7acb13e");
         const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = jvT("ui.74554e40cdde");
+        close.dataset.popupDismiss = "";
         close.addEventListener('click', () => dialog.close());
         copy.addEventListener('click', async () => {
           try { await navigator.clipboard.writeText(text.value); status.textContent = jvT("ui.d249818eccab"); }
           catch (_) { status.textContent = jvT("ui.e30e3a48556a"); }
         });
-        actions.append(close, copy); dialog.append(title, name, label, status, actions);
-        dialog.addEventListener('click', event => {
-          if (event.target !== dialog) return;
-          const rect = dialog.getBoundingClientRect();
-          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-        });
+        actions.append(close, copy);
+        const popupCard = document.createElement('div');
+        jvPopupFrame(popupCard, jvPopupHeader(jvT("ui.3744cc428389"), title), actions, name, label, status);
+        dialog.append(popupCard);
         dialog.addEventListener('close', () => dialog.remove());
-        document.body.appendChild(dialog); dialog.showModal();
+        document.body.appendChild(dialog); jvOpenPopup(dialog);
       }, {connect: true});
     });
     for (const link of card.querySelectorAll('a[data-server-workspace]')) {

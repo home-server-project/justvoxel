@@ -1063,9 +1063,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (playitAccountDialog?.open || remoteBusy || setupRunning()) return;
     const popup = document.createElement("dialog");
     playitAccountDialog = popup;
-    popup.className = "system-action-dialog";
+    popup.className = "jv-popup";
     const body = document.createElement("div");
-    body.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.id = "playit-account-title";
     title.textContent = jvT("ui.0b2d3d5d7041");
@@ -1084,9 +1083,11 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       startPlayitAccountSetup(true);
     });
     actions.append(cancel, relink);
-    body.append(title, message, actions); popup.appendChild(body);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message);
+    popup.appendChild(body);
     popup.addEventListener("close", () => { popup.remove(); playitAccountDialog = null; });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   const validNordAccessToken = (value) =>
@@ -1096,9 +1097,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (nordDialog?.open || remoteBusy) return;
     const popup = document.createElement("dialog");
     nordDialog = popup;
-    popup.className = "system-action-dialog";
+    popup.className = "jv-popup";
     const body = document.createElement("div");
-    body.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.id = "nord-login-title";
     title.textContent = jvT("ui.09eb206a54f3");
@@ -1191,7 +1191,9 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       }
     });
     actions.append(cancel, login);
-    body.append(title, message, details, status, actions);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message, details, status);
+    popup.appendChild(body);
     popup.appendChild(body);
     popup.addEventListener("close", () => {
       input.value = "";
@@ -1199,7 +1201,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       popup.remove();
       if (nordDialog === popup) nordDialog = null;
     });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   let nordLoginChoice = null;
@@ -1207,8 +1209,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (nordLoginChoice?.open || remoteBusy) return;
     const popup = document.createElement("dialog");
     nordLoginChoice = popup;
-    popup.className = "system-action-dialog";
-    const body = document.createElement("div"); body.className = "system-action-dialog-content";
+    popup.className = "jv-popup";
+    const body = document.createElement("div");
     const title = document.createElement("h2"); title.id = "nord-login-choice-title";
     title.textContent = jvT("ui.4250b2dbec33");
     popup.setAttribute("aria-labelledby", title.id);
@@ -1234,12 +1236,14 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       if (loginRequired) showNordAccountDialog();
     });
     actions.append(cancel, update, current);
-    body.append(title, message, actions); popup.appendChild(body);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message);
+    popup.appendChild(body);
     popup.addEventListener("close", () => {
       popup.remove();
       if (nordLoginChoice === popup) nordLoginChoice = null;
     });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   const providerIcons = new Map([
@@ -1692,7 +1696,11 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     };
     const run = async (method) => {
       if (busy || (stored.configured && pendingCA && method !== "DELETE")) return;
-      if (method === "DELETE" && !window.confirm(jvT("network.router.forget_confirm"))) return;
+      if (method === "DELETE") {
+        const label = jvT("network.router.forget");
+        if (!(await jvConfirmPopup(jvT("ui.1744b96470b5"), label, jvT("network.router.forget_confirm"), label))) return;
+        if (!section.isConnected || !form.isConnected || !dialog.open || busy) return;
+      }
       if (method !== "DELETE" && (!endpoint.reportValidity() || !username.reportValidity() || !password.reportValidity())) return;
       if (method === "PUT" && (!verified || !targetValue || !ingressValue)) return;
       const body = new URLSearchParams();

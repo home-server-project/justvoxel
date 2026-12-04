@@ -452,7 +452,9 @@ if (versionLauncher && versionDialog) {
           const online = snapshot?.players?.online;
           if (!Number.isInteger(online) || online < 0) throw new Error(jvT("ui.7e92de910616"));
           if (online > 0) {
-            confirmPlayers = window.confirm(jvT("ui.e5bfbb559bda"));
+            confirmPlayers = await jvConfirmPopup(jvT("ui.3744cc428389"), jvT("ui.9c9a3156ead1"),
+              jvT("ui.e5bfbb559bda"), jvT("ui.31fbef162594"));
+            if (!current()) return;
             if (!confirmPlayers) { busy = false; sync(); jvNotify(state); return; }
           }
         }

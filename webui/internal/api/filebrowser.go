@@ -34,6 +34,22 @@ func (c *Client) AdminFileBrowser(ctx context.Context, session string, includeVe
 	return out, err
 }
 
+type FileBrowserUpdateCheck struct {
+	Availability       string `json:"availability,omitempty"`
+	State              string `json:"state,omitempty"`
+	UpdateAvailability string `json:"update_availability"`
+	FileBrowserVersions
+}
+
+func (c *Client) AdminFileBrowserCheckUpdate(ctx context.Context, session string) (FileBrowserUpdateCheck, error) {
+	client := *c.http
+	client.Timeout = 17 * time.Second
+	caller := &Client{http: &client}
+	var out FileBrowserUpdateCheck
+	err := caller.do(ctx, http.MethodGet, "/v1/admin/filebrowser/update-check", session, nil, &out)
+	return out, err
+}
+
 func (c *Client) AdminFileBrowserUpdate(ctx context.Context, session string) (FileBrowserUpdateResult, error) {
 	client := *c.http
 	client.Timeout = 10 * time.Minute

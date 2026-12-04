@@ -18,7 +18,6 @@
     const pageError = root.querySelector("[data-backup-delete-page-error]");
 
     const dialog = root.querySelector("[data-backup-delete-dialog]");
-    const closeButton = dialog?.querySelector("[data-backup-delete-close]");
     const cancelButton = dialog?.querySelector("[data-backup-delete-cancel]");
     const applyButton = dialog?.querySelector("[data-backup-delete-apply]");
     const summary = dialog?.querySelector("[data-backup-delete-summary]");
@@ -104,7 +103,6 @@
     updateSelection();
 
     const restoreDialog = root.querySelector("[data-backup-restore-dialog]");
-    const restoreClose = restoreDialog?.querySelector("[data-backup-restore-close]");
     const restoreCancel = restoreDialog?.querySelector("[data-backup-restore-cancel]");
     const restoreID = restoreDialog?.querySelector("[data-backup-restore-id]");
     const restoreName = restoreDialog?.querySelector("[data-backup-restore-name]");
@@ -119,13 +117,9 @@
       const archive = selectedBoxes()[0].dataset.backupRestoreId || selectedBoxes()[0].value;
       if (restoreID) restoreID.value = archive;
       if (restoreName) restoreName.textContent = archive;
-      restoreDialog.showModal();
+      jvOpenPopup(restoreDialog);
     });
-    restoreClose?.addEventListener("click", closeRestoreDialog);
     restoreCancel?.addEventListener("click", closeRestoreDialog);
-    restoreDialog?.addEventListener("click", (event) => {
-      if (event.target === restoreDialog) closeRestoreDialog();
-    });
 
     function showNotification(node, kind, message) {
       if (!node) return;
@@ -226,7 +220,7 @@
         if (generation !== filterGeneration) return;
         reviewedIDs = [...ids];
         renderPlan(payload);
-        dialog.showModal();
+        jvOpenPopup(dialog);
         confirmationSlider?.focus();
       } catch (error) {
         showNotification(pageError, "error", error.message);
@@ -245,14 +239,7 @@
       dialog?.close();
     }
 
-    closeButton?.addEventListener("click", closeDialog);
     cancelButton?.addEventListener("click", closeDialog);
-    dialog?.addEventListener("click", (event) => {
-      if (event.target === dialog) closeDialog();
-    });
-    dialog?.addEventListener("cancel", (event) => {
-      if (deleteApplying) event.preventDefault();
-    });
 
     applyButton?.addEventListener("click", async () => {
       if (!reviewedPlan || reviewedIDs.length === 0) return;
@@ -266,7 +253,6 @@
       showNotification(dialogError, "busy", jvT("ui.43b5894c3e4e"));
       deleteApplying = true;
       applyButton.disabled = true;
-      if (closeButton) closeButton.disabled = true;
       if (cancelButton) cancelButton.disabled = true;
       const originalLabel = applyButton.textContent;
       applyButton.textContent = jvT("ui.43b5894c3e4e");
@@ -285,7 +271,6 @@
       } catch (error) {
         deleteApplying = false;
         showNotification(dialogError, "error", error.message);
-        if (closeButton) closeButton.disabled = false;
         if (cancelButton) cancelButton.disabled = false;
         applyButton.disabled = false;
         applyButton.textContent = originalLabel;
@@ -343,29 +328,47 @@
     reviewSections.forEach((section) => {
       if (section.closest("[data-backup-review-dialog]")) return;
       const reviewDialog = document.createElement("dialog");
-      reviewDialog.className = "backup-workflow-review-dialog";
+      reviewDialog.className = "jv-popup backup-workflow-review-dialog";
       reviewDialog.dataset.backupReviewDialog = "true";
-      const card = document.createElement("div");
-      card.className = "backup-workflow-review-card";
-      const close = document.createElement("button");
-      close.className = "backup-workflow-review-close";
+      const oldHeading = section.querySelector(".section-heading");
+      const category = oldHeading.querySelector(".eyebrow").textContent;
+      const title = document.createElement("h2");
+      title.textContent = oldHeading.querySelector("h2, h3").textContent;
+      reviewDialog.setAttribute("aria-label", title.textContent);
+      const badge = oldHeading.querySelector(".badge");
+      oldHeading.remove();
+
+      const form = section.querySelector("form");
+      const actions = form?.querySelector(".action-row") || document.createElement("div");
+      let close = actions.querySelector("a");
+      if (!close) {
+        close = document.createElement("button");
+        close.className = "secondary";
+        close.type = "button";
+        close.textContent = jvT("ui.7d9eb7acb13e");
+        actions.prepend(close);
+      }
       close.dataset.backupWorkflowReviewClose = "true";
-      close.type = "button";
-      close.setAttribute("aria-label", jvT("ui.337f911f9b4a"));
-      close.textContent = "×";
-      close.addEventListener("click", () => { if (reviewDialog.dataset.busy !== "true") reviewDialog.close(); });
-      card.append(close);
-      section.replaceWith(reviewDialog);
-      card.append(section);
+      close.dataset.popupDismiss = "";
+      close.addEventListener("click", event => {
+        if (reviewDialog.dataset.busy === "true") {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        form?.reset();
+        reviewDialog.close();
+      });
+      const card = form || document.createElement("div");
+      form?.remove();
+      actions.remove();
+      const body = jvPopupFrame(card, jvPopupHeader(category, title), actions,
+        ...[badge].filter(Boolean), ...section.childNodes, ...card.childNodes);
+      body.classList.add(...section.classList);
       reviewDialog.append(card);
+      section.remove();
       root.append(reviewDialog);
-      reviewDialog.addEventListener("click", (event) => {
-        if (event.target === reviewDialog && reviewDialog.dataset.busy !== "true") reviewDialog.close();
-      });
-      reviewDialog.addEventListener("cancel", (event) => {
-        if (reviewDialog.dataset.busy === "true") event.preventDefault();
-      });
-      reviewDialog.showModal();
+      jvOpenPopup(reviewDialog);
     });
   }
 

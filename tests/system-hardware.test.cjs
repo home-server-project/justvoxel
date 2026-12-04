@@ -293,7 +293,9 @@ test('Apply blocks edits, duplicate submissions and cancellation while commands 
   const applying = p.apply(); await settle();
   for (const selector of ['[data-display-command]', '[data-lid-ignore]', '[data-display-timer]', '[data-display-apply]', '[data-display-cancel]']) assert.equal(p.node(selector).disabled, true);
   await p.apply(); await p.node('[data-display-cancel]').emit('click');
-  let prevented = false; await p.node('[data-display-dialog]').emit('cancel', {preventDefault() { prevented = true; }});
+  const dialog = p.node('[data-display-dialog]');
+  dialog.querySelectorAll = () => [p.node('[data-display-cancel]')];
+  let prevented = false; await dialog.emit('cancel', {target: dialog, preventDefault() { prevented = true; }});
   assert.equal(prevented, true); assert.equal(p.node('[data-display-dialog]').open, true); assert.deepEqual(p.actions(), ['display-off']);
   pending.resolve({ok: true, json: async () => hws}); await applying;
 });

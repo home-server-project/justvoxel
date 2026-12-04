@@ -81,6 +81,7 @@ func (s *server) stopFileBrowser(ctx context.Context) error {
 
 func registerFileBrowserRoutes(mux *http.ServeMux, s *server) {
 	mux.HandleFunc("GET /v1/admin/filebrowser", s.fileBrowserGet)
+	mux.HandleFunc("GET /v1/admin/filebrowser/update-check", s.fileBrowserCheckUpdate)
 	mux.HandleFunc("POST /v1/admin/filebrowser/{action}", s.fileBrowserChange)
 }
 

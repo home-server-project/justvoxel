@@ -324,8 +324,9 @@ restores the original running/stopped state.
 Actions use cold backup and verified Minecraft restart, with no hot toggling.
 Successful operations refresh Installed; Done is green and View in Installed is
 dark secondary. Failures point to **System → Logs → Plugins**, with an in-workspace
-shortcut where available. Re-check recovery retains maintenance exclusion until
-an exact target or restored original state can be verified.
+shortcut where available. Close the System window after viewing the log to
+return to the same Plugins popup. Re-check recovery retains maintenance exclusion
+until an exact target or restored original state can be verified.
 
 System Logs categories appear exactly in this order: **Setup, Migration,
 Restore, Plugins, Reset, Network, Update, Support, Failed units**. Plugins supports the same
@@ -375,7 +376,7 @@ Only the primary `voxel` account with the `administrator` role can open **Contro
 
 **Settings → File Browser → Availability** selects one mode. **On demand** is the fresh-install default: opening Files starts FileBrowser, waits for `/files/health`, and offers Retry if startup fails; closing the window stops it. **Always available** enables boot startup and starts it immediately; closing Files leaves it running. Switching to On demand leaves an open Files window running until it closes. Refresh rescans current mounts by restarting the managed FileBrowser service, then reconnects when it is ready. This works in both modes.
 
-**Settings → File Browser → Container updates** shows the running version and the `stable-slim` channel. When the service is stopped, a locally downloaded version appears separately if available. **Update now** downloads the latest stable image. If the running service needs to restart, active file transfers may be interrupted. Files reconnects after the update is ready. An on-demand service that was stopped uses the downloaded image when it next starts.
+**Settings → File Browser → Container updates** shows the observed running version and the `stable-slim` channel. When the service is stopped, the cached image version appears separately when available. Each opening makes one bounded, read-only availability check. The Management Agent compares the running image, or the cached image when stopped, with the upstream Linux image for the appliance architecture. It reports an unavailable check when it cannot establish comparable image identities. Checking leaves the image cache and service untouched. Normal readiness requests stay local, and an unavailable or failed check still allows a manual update. **Update now** downloads the latest stable image. If the running service needs to restart, active file transfers may be interrupted. Files reconnects after the update is ready. An on-demand service that was stopped uses the downloaded image when it next starts.
 
 
 ## Terminal
@@ -514,3 +515,24 @@ serve as internal state labels. Translate those labels only at their explicit
 presentation slot (`ts` / `jvS`); never apply source lookup to provider metadata,
 user data, logs or raw command output. Catalog compatibility and locale selection
 are covered by focused WebUI source tests.
+
+
+## Modal popups
+
+Use `jv-popup`, `jv-popup-card`, `jv-popup-heading`, `jv-popup-body`, and `jv-popup-actions` in templates. Dynamic popups use `jvPopupHeader` and `jvPopupFrame` for the same structure. Put the localized green category above the 1.1rem title. Keep account names, targets, and other context in the body. The body scrolls inside the viewport-bounded dialog, with the action row outside the scroll area. Place Cancel or Close first and the primary or destructive action at the right. Buttons are 34px minimum height, with widths sized to their labels. Use the shared theme tokens for both themes.
+
+Open with `jvOpenPopup` and mark the existing, safe Cancel or Close action with `data-popup-dismiss`. Escape and a complete click on the backdrop activate that action only for the topmost popup. Dragging out of the body leaves it open. Busy workflows disable dismissal or guard the action through their existing handler. Keep credentials and reviewed inputs subject to the same cleanup on all dismissal paths. Popups have no header close icon. Workspace windows, controls, and navigation menus keep their own behavior.
+
+| Area | Popups |
+| --- | --- |
+| System | Display power, power confirmation, UPS options, user actions, account security, two-factor enrollment and recovery codes, Terminal appearance, File Browser settings, Factory Reset recovery confirmation |
+| Minecraft | Delete Server, required identity, whitelist confirmation, container restart confirmation, player-facing invitation, port forwarding, runtime recovery |
+| Plugins & Mods | Info, install and management reviews, add-on reviews, progress, completion and recovery, CurseForge credential removal |
+| Storage | Partition and free-space details, partition creation and formatting, whole-disk review, Minecraft storage migration review and progress |
+| Backups | Restore selection, backup deletion, automatic backup review, restore review, destination review |
+| Migration | SMB credentials, recovery cleanup confirmation |
+| Network | Playit account, NordVPN account and login choice, MikroTik connection removal |
+| AI & API Connections | Level 4 confirmation, token display, connection revoke and delete confirmations |
+| Setup and shared | Setup SMB password, EULA confirmation, language selector, How to Connect invitation |
+
+Cancelling identity registration from a reviewed setup submission abandons the pending submission without replaying it. Dashboard identity is mandatory. Its dismissal action signs out through the existing session-exit form. If the form is unavailable, registration remains mandatory and Escape and backdrop clicks leave the prompt open. Cancelling the setup SMB or EULA dialog returns to Review without accepting the EULA or authorizing setup.

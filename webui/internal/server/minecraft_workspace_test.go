@@ -533,7 +533,7 @@ func TestMinecraftWorkspacePlayersClientUsesBoundedWhitelistActions(t *testing.T
 		`payload.whitelist_enabled`, `payload.can_toggle`, `toggle.setAttribute("role", "switch")`,
 		`toggle.setAttribute("aria-checked", String(enabled))`, `toggle.type = "button"`,
 		`enabled === true ? "Enabled" : enabled === false ? "Disabled"`,
-		`if (enabled && !window.confirm(`, `Players not on the whitelist will be allowed to join.`,
+		`if (enabled && !(await jvConfirmPopup(`, `Players not on the whitelist will be allowed to join.`,
 		`enabled: String(!enabled)`, `await loadCurrentTab();`,
 		`payload.entries.forEach`, `row.dataset.playerIdentity = entry.identity`,
 		`remove.textContent = "Remove"`, `remove.addEventListener("click"`,
@@ -711,7 +711,7 @@ func TestDeleteServerFooterButtonGeometry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(css), `.minecraft-delete-dialog[aria-labelledby="minecraft-delete-title"] .action-row button{min-width:0;min-height:34px;padding:.38rem .7rem;font-size:.84rem}`) {
+	if !strings.Contains(string(css), "min-width: 0;\n  min-height: 34px;\n  margin: 0;\n  padding: .38rem .7rem;\n  font-size: .84rem;") {
 		t.Fatal("Delete Server footer buttons lost their compact geometry")
 	}
 }
