@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,11 +23,59 @@ type instanceVersionSelectionKey struct{}
 var (
 	errContainerPublishArguments = instanceRuntimeFailure("Invalid container image publication arguments.")
 	errContainerPublishRecovery  = instanceRuntimeFailure("Pending runtime publication could not be recovered.")
-	errContainerPublishRuntime   = instanceRuntimeFailure("Committed runtime could not be verified for image publication.")
+	errContainerPublishRecord    = instanceRuntimeFailure("Committed runtime record or instance identity is invalid for image publication.")
+	errContainerPublishRuntime   = instanceRuntimeFailure("Committed environment or Quadlet failed integrity verification.")
 	errContainerPublishVersion   = instanceRuntimeFailure("Committed Minecraft version selection is invalid for container image publication.")
+	errContainerPublishSnapshot  = instanceRuntimeFailure("Appliance snapshot is unavailable for image publication.")
+	errContainerPublishInventory = instanceRuntimeFailure("Runtime inventory, reservations, or sibling commitments could not be verified.")
+	errContainerPublishStorage   = instanceRuntimeFailure("Instance storage could not be verified for image publication.")
+	errContainerPublishLifecycle = instanceRuntimeFailure("Systemd or container lifecycle state is unsafe for image publication.")
+	errContainerPublishDirective = instanceRuntimeFailure("Committed Quadlet Image directive is invalid or does not match the committed selection.")
 	errContainerPublishImage     = instanceRuntimeFailure("Selected local image digest could not be verified for publication.")
-	errContainerPublishApply     = instanceRuntimeFailure("Selected image could not be published and verified in the committed runtime.")
+	errContainerPublishCandidate = instanceRuntimeFailure("Candidate Quadlet or its staged runtime failed validation.")
+	errContainerPublishApply     = instanceRuntimeFailure("Runtime transaction could not publish or restore the selected image.")
 )
+
+var committedImageDirective = regexp.MustCompile(`^([ \t]*Image[ \t]*=[ \t]*)([^ \t\r]+)([ \t]*\r?)$`)
+
+func replaceCommittedImage(quadlet []byte, previous, selected string) ([]byte, error) {
+	if strings.ContainsRune(string(quadlet), 0) {
+		return nil, errContainerPublishDirective
+	}
+	lines := strings.Split(string(quadlet), "\n")
+	section := ""
+	continued := false
+	found := false
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, _, _ := strings.Cut(line, "=")
+		fields := strings.Fields(strings.ReplaceAll(key, ":", " "))
+		isImage := len(fields) > 0 && fields[0] == "Image"
+		isSection := strings.HasPrefix(line, "[")
+		if continued && (isImage || isSection) {
+			return nil, errContainerPublishDirective
+		}
+		continued = strings.HasSuffix(line, `\`)
+		if isSection {
+			section = line
+		}
+		if isImage {
+			match := committedImageDirective.FindStringSubmatch(raw)
+			if section != "[Container]" || found || continued || match == nil || match[2] != previous {
+				return nil, errContainerPublishDirective
+			}
+			lines[i] = match[1] + selected + match[3]
+			found = true
+		}
+	}
+	if !found {
+		return nil, errContainerPublishDirective
+	}
+	return []byte(strings.Join(lines, "\n")), nil
+}
 
 func validatedVersionInstance(w http.ResponseWriter, r *http.Request, live ...bool) (string, bool) {
 	id, ok := instanceRequestID(w, r)
@@ -155,7 +204,7 @@ func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, 
 	if pending {
 		recoveryCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		if err := b.recover(recoveryCtx, id); err != nil {
+		if err := b.recover(recoveryCtx, id, true); err != nil {
 			return errContainerPublishRecovery
 		}
 	}
@@ -163,7 +212,10 @@ func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, 
 	if err == errInstanceNativeBedrockVersion {
 		return errContainerPublishVersion
 	}
-	if err != nil || b.verifyLive(previous) != nil {
+	if err != nil || previous.EnvironmentSHA256 == "" {
+		return errContainerPublishRecord
+	}
+	if err := b.verifyLive(previous); err != nil {
 		return errContainerPublishRuntime
 	}
 	runtime := previous.Runtime
@@ -175,24 +227,19 @@ func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, 
 		return errContainerPublishVersion
 	}
 	if !imageTagInputPattern.MatchString(runtime.ImageTag) {
-		return errContainerPublishRuntime
+		return errContainerPublishRecord
 	}
 	snapshot, _, _, err := b.snapshot(ctx)
 	if err != nil {
-		return errContainerPublishRuntime
+		return errContainerPublishSnapshot
 	}
 	records, err := b.records()
 	if err != nil {
-		return errContainerPublishRuntime
+		return errContainerPublishInventory
 	}
 	next := previous
 	next.Runtime.ImageDigest = digest
-	switch err := b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true, true); err {
-	case nil, errContainerPublishRuntime, errContainerPublishImage:
-		return err
-	default:
-		return errContainerPublishApply
-	}
+	return b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true, true)
 }
 
 // instanceMaintenanceColdBackup leaves only the selected instance stopped for maintenance.

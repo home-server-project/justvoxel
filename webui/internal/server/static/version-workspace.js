@@ -286,6 +286,7 @@ if (versionLauncher && versionDialog) {
     const imageLine = line(jvT("ui.1aa4cb0bcca7"), jvT("ui.ec963ffc911b"));
     identity.append(serverLine, imageLine);
     const configuration = document.createElement("section"); configuration.className = "version-container-configuration";
+    const configurationHeader = document.createElement("div"); configurationHeader.className = "version-container-configuration-header";
     const configurationHeading = document.createElement("h2"); configurationHeading.textContent = jvT("ui.eeb8fa44bb6c");
     const controls = document.createElement("div");
     controls.className = "version-container-row version-container-controls";
@@ -347,7 +348,8 @@ if (versionLauncher && versionDialog) {
     const terminal = document.createElement("pre"); terminal.className = "log-box"; terminal.dataset.containerTerminal = ""; terminal.hidden = true;
     terminal.textContent = jvT("ui.52f09fcd83c9");
     controls.appendChild(actionLane);
-    configuration.append(configurationHeading, controls, helper);
+    configurationHeader.append(configurationHeading, helper);
+    configuration.append(configurationHeader, controls);
     panel.append(identity, configuration, library);
     root.append(panel, progress, terminal);
     if (!current()) return;

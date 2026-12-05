@@ -119,7 +119,8 @@ func TestDateTimeAndVersionWorkspaceContracts(t *testing.T) {
 		`configuration.className = "version-container-configuration"`,
 		`configurationHeading.textContent = "Container configuration"`,
 		`controls.appendChild(actionLane)`,
-		`configuration.append(configurationHeading, controls, helper)`,
+		`configurationHeader.append(configurationHeading, helper)`,
+		`configuration.append(configurationHeader, controls)`,
 		`panel.append(identity, configuration, library)`,
 		`historyHeading.textContent = "Previous Container Images"`,
 	} {

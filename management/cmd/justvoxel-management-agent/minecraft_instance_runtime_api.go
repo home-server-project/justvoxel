@@ -220,6 +220,7 @@ func (s *server) instanceRuntimeConfigure(w http.ResponseWriter, r *http.Request
 		return instanceRuntimes.apply(ctx, old, instanceReplaceRecord(records, next), snapshot)
 	})
 }
+
 func (b *instanceRuntimeBackend) configureRegistered(ctx context.Context, id string, settings instanceRuntimeSettings, snapshot minecraftInstanceRuntimeContext, uid, gid uint32) error {
 	return b.configureRegisteredCandidate(ctx, id, snapshot, func() (instanceRuntimeRecord, error) {
 		secret, err := newInstanceRCONPassword()
@@ -316,9 +317,13 @@ func (s *server) instanceRuntimeApply(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if record.Runtime.Software == "bedrock" && record.EnvironmentSHA256 != "" {
+			return instanceRuntimes.applyRuntime(ctx, record, records, snapshot, false, false, true)
+		}
 		return instanceRuntimes.apply(ctx, record, records, snapshot)
 	})
 }
+
 func (s *server) instanceRuntimeRecover(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdministrator(w, r); !ok {
 		return

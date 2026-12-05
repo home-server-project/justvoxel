@@ -127,6 +127,12 @@ and pins its exact numeric version. Preview releases and moving `LATEST` version
 are refused. An unavailable or changed release requires reviewing setup again.
 Restarting a Bedrock container keeps the selected game version.
 
+An administrator can use the existing Management API configuration Apply
+(`POST /v1/minecraft/instances/{id}/activate`) to correct the two legacy
+settings for LAN discovery and the allow list on a stopped Bedrock server.
+The WebUI settings review offers Apply only when displayed settings change.
+Container image updates preserve the committed settings.
+
 NetherNet uses one unique TCP signaling port (first candidate 19132) and a unique
 contiguous UDP gameplay range (first candidate 19140), with at least one UDP port
 per maximum player. Both active listeners and stopped instance reservations are

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +52,436 @@ func newContainerPublicationFixture(t *testing.T, software, version, digest stri
 	instanceRuntimes = f.backend
 	t.Cleanup(func() { instanceRuntimes = oldBackend })
 	return f, record
+}
+
+func publicationFixtureBytes(t *testing.T, b *instanceRuntimeBackend, path string) []byte {
+	t.Helper()
+	data, err := b.readPrivate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func commitPublicationFixture(t *testing.T, b *instanceRuntimeBackend, record instanceRuntimeRecord, environment, quadlet []byte) instanceRuntimeRecord {
+	t.Helper()
+	dir, envPath, quadletPath := b.paths(record.Runtime.ID)
+	if err := b.writePrivate(envPath, environment, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.writePrivate(quadletPath, quadlet, true); err != nil {
+		t.Fatal(err)
+	}
+	record.EnvironmentSHA256, record.QuadletSHA256 = instanceHash(environment), instanceHash(quadlet)
+	if err := b.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestContainerPublicationPreservesLegacyCommittedRuntime(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("the appliance publication command requires root")
+	}
+	pinned := "sha256:" + strings.Repeat("a", 64)
+	selected := "sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, software, version, digest string
+		running, network                bool
+	}{
+		{"Bedrock stopped and unpinned image", "bedrock", "1.26.66.1", "", false, false},
+		{"Bedrock running and pinned image", "bedrock", "1.26.66.1", pinned, true, false},
+		{"Java stopped and pinned image", "paper", "1.21.4", pinned, false, false},
+		{"Java running and unpinned image", "paper", "1.21.4", "", true, false},
+		{"Java Network member", "paper", "1.21.4", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			var f *instanceActivationFixture
+			var before instanceRuntimeRecord
+			if tc.network {
+				var config minecraftNetworkConfig
+				f, config = networkTransactionFixture(t)
+				records, err := f.backend.records()
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, err = f.backend.readRecord(f.configs[0].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := before
+				next.Runtime.StartOnBoot = false
+				if err := f.backend.apply(ctx, before, instanceReplaceRecord(records, next), f.snapshot); err != nil {
+					t.Fatal(err)
+				}
+				if err := networkApply(ctx, f.backend, config); err != nil {
+					t.Fatal(err)
+				}
+				before, err = f.backend.readRecord(f.configs[0].ID)
+				if err != nil || !before.NetworkMember || before.Runtime.StartOnBoot {
+					t.Fatal("missing committed Network membership", err)
+				}
+				oldBackend := instanceRuntimes
+				instanceRuntimes = f.backend
+				t.Cleanup(func() { instanceRuntimes = oldBackend })
+			} else {
+				f, before = newContainerPublicationFixture(t, tc.software, tc.version, tc.digest)
+			}
+			id := before.Runtime.ID
+			active, container := "inactive", ""
+			if tc.running {
+				active, container = "active", "running"
+			}
+			f.states[id], f.containers[id] = active, container
+			_, envPath, quadletPath := f.backend.paths(id)
+			currentEnv := publicationFixtureBytes(t, f.backend, envPath)
+			currentQuadlet := publicationFixtureBytes(t, f.backend, quadletPath)
+			var legacyEnv []byte
+			if tc.software == "bedrock" {
+				legacyEnv = bytes.ReplaceAll(currentEnv, []byte("ENABLE_LAN_VISIBILITY=false\n"), []byte("ENABLE_LAN_VISIBILITY=FALSE\n"))
+				legacyEnv = bytes.ReplaceAll(legacyEnv, []byte("ALLOW_LIST=false\n"), []byte("ALLOW_LIST=FALSE\n"))
+				if !bytes.Contains(legacyEnv, []byte("ENABLE_LAN_VISIBILITY=FALSE\nALLOW_LIST=FALSE\n")) ||
+					!bytes.Contains(bedrockEnvironment(before.Runtime), []byte("ENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\n")) {
+					t.Fatal("fixture does not represent the historical Bedrock values")
+				}
+			} else {
+				legacyEnv = append(bytes.Clone(currentEnv), []byte("# Older committed environment settings\n")...)
+			}
+			oldImage := instanceRuntimeImage(before.Runtime)
+			legacyQuadlet := bytes.Replace(currentQuadlet, []byte("Image="+oldImage+"\n"), []byte("  Image = "+oldImage+" \n"), 1)
+			legacyQuadlet = append(legacyQuadlet, []byte("# Older committed Quadlet settings\n")...)
+			before = commitPublicationFixture(t, f.backend, before, legacyEnv, legacyQuadlet)
+			f.snapshot.TemplateRoot = filepath.Join(f.snapshot.TemplateRoot, "unavailable")
+			siblingID := f.configs[1].ID
+			sibling, err := f.backend.readRecord(siblingID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantQuadlet := legacyQuadlet
+			dryRuns := 0
+			base := f.backend.command
+			f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				if command == "podman" && len(args) == 5 && args[0] == "image" && args[1] == "inspect" {
+					repo, _, _ := strings.Cut(oldImage, "@")
+					repo, _, _ = strings.Cut(repo, ":")
+					for _, digest := range []string{pinned, selected} {
+						if args[2] == repo+"@"+digest && args[4] == "{{.Digest}}" {
+							return []byte(digest), nil
+						}
+					}
+					t.Fatal("unexpected image inspect", args)
+				}
+				if command == "env" {
+					dryRuns++
+					path := strings.TrimPrefix(args[0], "QUADLET_UNIT_DIRS=")
+					if !bytes.Equal(publicationFixtureBytes(t, f.backend, filepath.Join(path, id+".env")), legacyEnv) ||
+						!bytes.Equal(publicationFixtureBytes(t, f.backend, filepath.Join(path, "minecraft-"+id+".container")), wantQuadlet) {
+						t.Fatal("dry run received different bytes from the intended publication")
+					}
+					if tc.network {
+						name := minecraftNetworkName + ".network"
+						if !bytes.Equal(publicationFixtureBytes(t, f.backend, filepath.Join(path, name)), publicationFixtureBytes(t, f.backend, filepath.Join(f.backend.quadlets, name))) {
+							t.Fatal("dry run omitted the committed Network Quadlet")
+						}
+					}
+				}
+				return base(ctx, command, args...)
+			}
+			publish := func(digest string) error {
+				next := before.Runtime
+				next.ImageDigest = digest
+				wantQuadlet = bytes.Replace(legacyQuadlet, []byte(oldImage), []byte(instanceRuntimeImage(next)), 1)
+				return instanceVersionCommand(ctx, []string{"instance-container-publish", id, digest})
+			}
+			verify := func(digest string, quadlet []byte) {
+				t.Helper()
+				r, err := f.backend.readRecord(id)
+				expected := before
+				expected.Runtime.ImageDigest, expected.QuadletSHA256 = digest, instanceHash(quadlet)
+				if err != nil || !reflect.DeepEqual(r, expected) || f.backend.verifyLive(r) != nil ||
+					!bytes.Equal(publicationFixtureBytes(t, f.backend, envPath), legacyEnv) ||
+					!bytes.Equal(publicationFixtureBytes(t, f.backend, quadletPath), quadlet) {
+					t.Fatal("committed runtime differs from the authorized image change", err)
+				}
+				if r, err := f.backend.readRecord(siblingID); err != nil || !reflect.DeepEqual(r, sibling) || f.backend.verifyLive(r) != nil ||
+					f.states[id] != active || f.containers[id] != container {
+					t.Fatal("publication changed the sibling or selected lifecycle", err)
+				}
+			}
+			if err := publish(selected); err != nil {
+				t.Fatal(err)
+			}
+			verify(selected, wantQuadlet)
+			if err := publish(before.Runtime.ImageDigest); err != nil {
+				t.Fatal(err)
+			}
+			verify(before.Runtime.ImageDigest, legacyQuadlet)
+			f.failReload = 2
+			if err := publish(selected); err != errContainerPublishApply {
+				t.Fatal("injected publication failure was not reported", err)
+			}
+			if pending, err := f.backend.pending(id); err != nil || !pending {
+				t.Fatal("failed rollback lost recovery evidence", err)
+			}
+			if err := publish(before.Runtime.ImageDigest); err != nil {
+				t.Fatal("recovery and restoration failed", err)
+			}
+			verify(before.Runtime.ImageDigest, legacyQuadlet)
+			if dryRuns != 4 {
+				t.Fatal("publication bypassed candidate validation", dryRuns)
+			}
+		})
+	}
+}
+
+func TestContainerPublicationRejectsUnsafeCommittedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"missing image", errContainerPublishDirective},
+		{"duplicate image", errContainerPublishDirective},
+		{"wrong image section", errContainerPublishDirective},
+		{"malformed image", errContainerPublishDirective},
+		{"continued image", errContainerPublishDirective},
+		{"incorrect previous reference", errContainerPublishDirective},
+		{"corrupted Quadlet", errContainerPublishRuntime},
+		{"invalid record", errContainerPublishRecord},
+		{"failed snapshot", errContainerPublishSnapshot},
+		{"corrupted sibling", errContainerPublishInventory},
+		{"pending transaction", errContainerPublishRecovery},
+		{"storage unavailable", errContainerPublishStorage},
+		{"queued job", errContainerPublishLifecycle},
+		{"untracked running container", errContainerPublishLifecycle},
+		{"candidate rejected", errContainerPublishCandidate},
+		{"staged bytes changed", errContainerPublishCandidate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, record := newContainerPublicationFixture(t, "paper", "1.21.4", "")
+			b, id := f.backend, record.Runtime.ID
+			dir, envPath, quadletPath := b.paths(id)
+			configPath := filepath.Join(dir, "config.json")
+			env := publicationFixtureBytes(t, b, envPath)
+			quadlet := publicationFixtureBytes(t, b, quadletPath)
+			image := "Image=" + instanceRuntimeImage(record.Runtime) + "\n"
+			var replacement string
+			changeImage := true
+			switch tc.name {
+			case "missing image":
+				replacement = ""
+			case "duplicate image":
+				replacement = image + " Image = " + instanceRuntimeImage(record.Runtime) + "\n"
+			case "wrong image section":
+				quadlet = bytes.Replace(quadlet, []byte("[Service]\n"), []byte("[Service]\n"+image), 1)
+				replacement = image
+			case "malformed image":
+				replacement = "Image " + instanceRuntimeImage(record.Runtime) + "\n"
+			case "continued image":
+				replacement = "Image=\\\n " + instanceRuntimeImage(record.Runtime) + "\n"
+			case "incorrect previous reference":
+				replacement = "Image=docker.io/itzg/minecraft-server:other\n"
+			default:
+				changeImage = false
+			}
+			if changeImage {
+				quadlet = bytes.Replace(quadlet, []byte(image), []byte(replacement), 1)
+				record = commitPublicationFixture(t, b, record, env, quadlet)
+			}
+			switch tc.name {
+			case "corrupted Quadlet":
+				quadlet = append(quadlet, []byte("# Uncommitted setting\n")...)
+				if err := b.writePrivate(quadletPath, quadlet, true); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid record":
+				record.Runtime.ID = f.configs[1].ID
+				if err := b.writeJSON(configPath, record, true); err != nil {
+					t.Fatal(err)
+				}
+			case "failed snapshot":
+				b.snapshot = func(context.Context) (minecraftInstanceRuntimeContext, uint32, uint32, error) {
+					return minecraftInstanceRuntimeContext{}, 0, 0, errors.New("private snapshot failure")
+				}
+			case "corrupted sibling":
+				_, siblingEnv, _ := b.paths(f.configs[1].ID)
+				if err := b.writePrivate(siblingEnv, []byte("private inconsistent sibling"), true); err != nil {
+					t.Fatal(err)
+				}
+			case "pending transaction":
+				if err := b.writePrivate(filepath.Join(dir, "pending.json"), []byte("{}"), false); err != nil {
+					t.Fatal(err)
+				}
+			case "storage unavailable":
+				f.failMount = true
+			case "untracked running container":
+				f.states[id] = "inactive"
+			}
+			digest := "sha256:" + strings.Repeat("b", 64)
+			base := b.command
+			b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				if command == "podman" && len(args) == 5 && args[0] == "image" {
+					return []byte(digest), nil
+				}
+				if tc.name == "queued job" && command == "systemctl" && args[0] == "show" {
+					return []byte("LoadState=loaded\nActiveState=active\nSubState=running\nJob=9\n"), nil
+				}
+				if command == "env" {
+					if tc.name == "candidate rejected" {
+						return nil, errors.New("private generator failure")
+					}
+					if tc.name == "staged bytes changed" {
+						path := strings.TrimPrefix(args[0], "QUADLET_UNIT_DIRS=")
+						if err := b.writePrivate(filepath.Join(path, "minecraft-"+id+".container"), []byte("# Tampered after validation\n"), true); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return base(ctx, command, args...)
+			}
+			config := publicationFixtureBytes(t, b, configPath)
+			f.calls = nil
+			if err := instanceVersionCommand(context.Background(), []string{"instance-container-publish", id, digest}); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if !bytes.Equal(publicationFixtureBytes(t, b, configPath), config) ||
+				!bytes.Equal(publicationFixtureBytes(t, b, envPath), env) || !bytes.Equal(publicationFixtureBytes(t, b, quadletPath), quadlet) {
+				t.Fatal("refused publication changed committed files")
+			}
+			if pending, err := b.pending(id); err != nil || pending != (tc.name == "pending transaction") {
+				t.Fatal("refused publication changed recovery state", err)
+			}
+			for _, call := range f.calls {
+				if strings.HasPrefix(call, "systemctl daemon-reload") {
+					t.Fatal("refused publication reached the transaction")
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyBedrockBooleanMigration(t *testing.T) {
+	for _, name := range []string{"stopped", "running", "queued", "duplicate", "missing", "mixed case", "continued value", "corrupted", "rollback", "recovery", "operator", "maintenance held"} {
+		t.Run(name, func(t *testing.T) {
+			f, record := newContainerPublicationFixture(t, "bedrock", "1.26.66.1", "")
+			b, id := f.backend, record.Runtime.ID
+			dir, envPath, quadletPath := b.paths(id)
+			configPath := filepath.Join(dir, "config.json")
+			f.states[id], f.containers[id] = "inactive", ""
+			if name == "running" {
+				f.states[id], f.containers[id] = "active", "running"
+			}
+			original := append(publicationFixtureBytes(t, b, envPath), []byte("# Other settings\nUNRELATED=\"keep this value\"\r\n")...)
+			legacy := bytes.Replace(original, []byte("ENABLE_LAN_VISIBILITY=false\n"), []byte("ENABLE_LAN_VISIBILITY=FALSE\n"), 1)
+			legacy = bytes.Replace(legacy, []byte("ALLOW_LIST=false\n"), []byte("ALLOW_LIST=FALSE\n"), 1)
+			switch name {
+			case "duplicate":
+				legacy = append(legacy, []byte("ALLOW_LIST = FALSE\n")...)
+			case "missing":
+				legacy = bytes.Replace(legacy, []byte("ALLOW_LIST=FALSE\n"), nil, 1)
+			case "mixed case":
+				legacy = bytes.Replace(legacy, []byte("ALLOW_LIST=FALSE"), []byte("ALLOW_LIST=false"), 1)
+			case "continued value":
+				legacy = bytes.Replace(legacy, []byte("ALLOW_LIST=FALSE"), []byte("OTHER=\\\nALLOW_LIST=FALSE"), 1)
+			}
+			quadlet := append(publicationFixtureBytes(t, b, quadletPath), []byte("# Keep this Quadlet byte for byte\n")...)
+			record = commitPublicationFixture(t, b, record, legacy, quadlet)
+			if name == "corrupted" {
+				legacy = append(legacy, []byte("# Unexpected mutation\n")...)
+				if err := b.writePrivate(envPath, legacy, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oldLock := pluginRuntimeLockPath
+			pluginRuntimeLockPath = filepath.Join(t.TempDir(), "maintenance.lock")
+			t.Cleanup(func() { pluginRuntimeLockPath = oldLock })
+			role := roleAdministrator
+			if name == "operator" {
+				role = roleOperator
+			}
+			s := roleServerForTest(role)
+			s.operations = openTestOperationStore(t)
+			mux := http.NewServeMux()
+			registerInstanceRuntimeRoutes(mux, s)
+			request := func(action string) *httptest.ResponseRecorder {
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, authorizedRequest("POST", "/v1/minecraft/instances/"+id+"/"+action, `{}`))
+				return rr
+			}
+			base := b.command
+			validated := 0
+			b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				if name == "queued" && command == "systemctl" && args[0] == "show" {
+					return []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=9\n"), nil
+				}
+				if command == "env" {
+					validated++
+					path := strings.TrimPrefix(args[0], "QUADLET_UNIT_DIRS=")
+					if !bytes.Equal(publicationFixtureBytes(t, b, filepath.Join(path, id+".env")), original) ||
+						!bytes.Equal(publicationFixtureBytes(t, b, filepath.Join(path, "minecraft-"+id+".container")), quadlet) {
+						t.Fatal("migration did not stage the exact authorized bytes")
+					}
+				}
+				return base(ctx, command, args...)
+			}
+			if name == "rollback" {
+				f.failReload = 1
+			}
+			if name == "recovery" {
+				f.failReload = 2
+			}
+			if name == "maintenance held" {
+				lock, err := acquirePluginMaintenanceLock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+			}
+			before := publicationFixtureBytes(t, b, configPath)
+			rr := request("activate")
+			if name == "stopped" {
+				if rr.Code != http.StatusOK || validated != 1 {
+					t.Fatal("migration did not publish", rr.Code, rr.Body.String())
+				}
+				expected := record
+				expected.EnvironmentSHA256 = instanceHash(original)
+				after, err := b.readRecord(id)
+				if err != nil || !reflect.DeepEqual(after, expected) || b.verifyLive(after) != nil ||
+					!bytes.Equal(publicationFixtureBytes(t, b, envPath), original) {
+					t.Fatal("migration changed unrelated runtime settings", err)
+				}
+				if rr := request("activate"); rr.Code != http.StatusOK || validated != 1 {
+					t.Fatal("reapplying the migrated settings was not a no-op", rr.Code, rr.Body.String())
+				}
+			} else {
+				if rr.Code < 400 {
+					t.Fatal("unsafe or failed migration reported success", rr.Code, rr.Body.String())
+				}
+				if name == "recovery" {
+					if pending, err := b.pending(id); err != nil || !pending {
+						t.Fatal("failed rollback lost migration evidence", err)
+					}
+					if err := instanceVersionCommand(context.Background(), []string{"instance-container-publish", id, ""}); err != errContainerPublishRecovery {
+						t.Fatal("container publication tried to recover a pending configuration migration", err)
+					}
+					if rr := request("recover"); rr.Code != http.StatusOK {
+						t.Fatal("existing recovery did not restore the legacy runtime", rr.Code, rr.Body.String())
+					}
+				}
+				wantValidation := 0
+				if name == "rollback" || name == "recovery" {
+					wantValidation = 1
+				}
+				if validated != wantValidation || !bytes.Equal(publicationFixtureBytes(t, b, configPath), before) ||
+					!bytes.Equal(publicationFixtureBytes(t, b, envPath), legacy) {
+					t.Fatal("failed migration changed or failed to restore the prior runtime")
+				}
+			}
+			if pending, err := b.pending(id); err != nil || pending || !bytes.Equal(publicationFixtureBytes(t, b, quadletPath), quadlet) {
+				t.Fatal("migration changed the Quadlet or left a pending transaction", err)
+			}
+		})
+	}
 }
 
 func TestContainerPublicationCommandPreservesCommittedSelection(t *testing.T) {

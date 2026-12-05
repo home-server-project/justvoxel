@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -155,6 +156,58 @@ func (b *instanceRuntimeBackend) planNativeBedrock(ctx context.Context, m *admin
 }
 func bedrockEnvironment(c minecraftInstanceRuntimeConfig) []byte {
 	return []byte(fmt.Sprintf("EULA=TRUE\nVERSION=%s\nTRANSPORT=nethernet\nSERVER_PORT=%d\nSERVER_UDP_PORTS=%d-%d\nSERVER_NAME=\"%s\"\nGAMEMODE=%s\nMAX_PLAYERS=%d\nENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\nUID=%d\nGID=%d\nSTOP_SERVER_ANNOUNCE_DELAY=60\n", c.Version, c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd, instanceRuntimeEnvEscape(c.MOTD), c.GameMode, c.MaxPlayers, c.UID, c.GID))
+}
+
+var bedrockEnvironmentAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"' \t].*|)$`)
+var errLegacyBedrockBooleans = instanceRuntimeFailure("Committed Bedrock boolean settings are missing, malformed, or inconsistent.")
+
+func migrateLegacyBedrockBooleans(environment []byte) ([]byte, bool, error) {
+	if strings.ContainsRune(string(environment), 0) {
+		return nil, false, errLegacyBedrockBooleans
+	}
+	lines := strings.Split(string(environment), "\n")
+	targets := map[string]int{"ENABLE_LAN_VISIBILITY": -1, "ALLOW_LIST": -1}
+	legacy := 0
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		// The deployed Bedrock generator emits one assignment per line. Refuse
+		// evidence that could hide a target inside a continued or quoted value.
+		match := bedrockEnvironmentAssignment.FindStringSubmatch(line)
+		if match == nil || strings.HasSuffix(line, `\`) {
+			return nil, false, errLegacyBedrockBooleans
+		}
+		key := match[1]
+		previous, target := targets[key]
+		if !target {
+			continue
+		}
+		if previous != -1 {
+			return nil, false, errLegacyBedrockBooleans
+		}
+		targets[key] = i
+		switch strings.TrimSuffix(raw, "\r") {
+		case key + "=FALSE":
+			legacy++
+		case key + "=false":
+		default:
+			return nil, false, errLegacyBedrockBooleans
+		}
+	}
+	for _, i := range targets {
+		if i < 0 || legacy == 1 {
+			return nil, false, errLegacyBedrockBooleans
+		}
+	}
+	if legacy == 0 {
+		return environment, false, nil
+	}
+	for _, i := range targets {
+		lines[i] = strings.Replace(lines[i], "=FALSE", "=false", 1)
+	}
+	return []byte(strings.Join(lines, "\n")), true, nil
 }
 
 var bedrockPlayersPattern = regexp.MustCompile(`There are ([0-9]+)/([0-9]+) players online`)

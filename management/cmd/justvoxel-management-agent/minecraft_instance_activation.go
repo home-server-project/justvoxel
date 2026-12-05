@@ -437,34 +437,64 @@ func (b *instanceRuntimeBackend) pending(id string) (bool, error) {
 	return true, err
 }
 func (b *instanceRuntimeBackend) verifyLive(record instanceRuntimeRecord) error {
+	_, _, err := b.readCommittedRuntimeFiles(record)
+	return err
+}
+
+func (b *instanceRuntimeBackend) readCommittedRuntimeFiles(record instanceRuntimeRecord) ([]byte, []byte, error) {
 	if err := networkPending(b); err != nil {
-		return err
+		return nil, nil, err
 	}
 	pending, err := b.pending(record.Runtime.ID)
 	if err != nil || pending {
-		return errInstanceRecovery
+		return nil, nil, errInstanceRecovery
 	}
 	_, env, quadlet := b.paths(record.Runtime.ID)
 	e, err := b.readPrivate(env)
 	if err != nil {
-		return instanceRuntimeFailure("Runtime environment is unavailable.")
+		return nil, nil, instanceRuntimeFailure("Runtime environment is unavailable.")
 	}
 	q, err := b.readPrivate(quadlet)
 	if err != nil {
-		return instanceRuntimeFailure("Runtime Quadlet is unavailable.")
+		return nil, nil, instanceRuntimeFailure("Runtime Quadlet is unavailable.")
 	}
 	if record.EnvironmentSHA256 == "" || instanceHash(e) != record.EnvironmentSHA256 || instanceHash(q) != record.QuadletSHA256 {
-		return instanceRuntimeFailure("Runtime files do not match committed configuration.")
+		return nil, nil, instanceRuntimeFailure("Runtime files do not match committed configuration.")
 	}
-	return nil
+	return e, q, nil
 }
 func (b *instanceRuntimeBackend) render(ctx minecraftInstanceRuntimeContext, records []instanceRuntimeRecord) ([]minecraftInstanceRuntimeFiles, error) {
 	return b.renderCandidate(ctx, records, "")
 }
 func (b *instanceRuntimeBackend) renderCandidate(ctx minecraftInstanceRuntimeContext, records []instanceRuntimeRecord, candidate string) ([]minecraftInstanceRuntimeFiles, error) {
+	ctx, configs, err := b.runtimeRenderInputs(ctx, records)
+	if err != nil {
+		return nil, err
+	}
+	files, err := b.identities().renderInstanceRuntimesCandidate(ctx, configs, candidate)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range files {
+		r := ctx.Placements[f.ID]
+		files[i], err = networkOverlay(f, r)
+		if err != nil {
+			return nil, err
+		}
+		if r.Runtime.Software == "pufferfish" && r.Runtime.PufferfishBuild == 0 {
+			committed, err := b.readRuntimeConfig(r.Runtime.ID)
+			if err != nil || committed.Runtime != r.Runtime || instanceHash(files[i].Environment) != committed.EnvironmentSHA256 || b.verifyLive(committed) != nil {
+				return nil, errInstanceRecovery
+			}
+		}
+	}
+	return files, nil
+}
+
+func (b *instanceRuntimeBackend) runtimeRenderInputs(ctx minecraftInstanceRuntimeContext, records []instanceRuntimeRecord) (minecraftInstanceRuntimeContext, []minecraftInstanceRuntimeConfig, error) {
 	if !ctx.NetworkTransition {
 		if err := networkCheckReservations(b, records); err != nil {
-			return nil, err
+			return ctx, nil, err
 		}
 	}
 	ctx.Placements = make(map[string]instanceRuntimeRecord, len(records))
@@ -474,33 +504,12 @@ func (b *instanceRuntimeBackend) renderCandidate(ctx minecraftInstanceRuntimeCon
 			if r.Runtime.MatrixFixture {
 				err = wrapSwitchMatrixFixtureError(matrixFixtureStorage, err)
 			}
-			return nil, err
+			return ctx, nil, err
 		}
 		ctx.Placements[r.Runtime.ID] = r
 		configs = append(configs, r.Runtime)
 	}
-	files, err := b.identities().renderInstanceRuntimesCandidate(ctx, configs, candidate)
-	if err != nil {
-		return nil, err
-	}
-	for i, f := range files {
-		for _, r := range records {
-			if r.Runtime.ID == f.ID {
-				files[i], err = networkOverlay(f, r)
-				if err != nil {
-					return nil, err
-				}
-				if r.Runtime.Software == "pufferfish" && r.Runtime.PufferfishBuild == 0 {
-					committed, err := b.readRuntimeConfig(r.Runtime.ID)
-					if err != nil || committed.Runtime != r.Runtime || instanceHash(files[i].Environment) != committed.EnvironmentSHA256 || b.verifyLive(committed) != nil {
-						return nil, errInstanceRecovery
-					}
-				}
-				break
-			}
-		}
-	}
-	return files, nil
+	return ctx, configs, nil
 }
 
 var errInstanceRuntimeStorageIdentity = instanceRuntimeFailure("Instance storage or mount identity validation failed.")
@@ -659,9 +668,22 @@ func (b *instanceRuntimeBackend) apply(ctx context.Context, previous instanceRun
 // Root maintenance workers publish reviewed version or image changes. The
 // image-only path changes only the digest and can defer a running restart.
 // Ordinary configuration callers retain their existing stopped-only rules.
-func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance bool, imageOnly ...bool) (result error) {
+func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance bool, imageOnly ...bool) error {
+	return b.applyRuntime(ctx, previous, records, snapshot, maintenance, len(imageOnly) == 1 && imageOnly[0], false)
+}
+
+func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance, containerOnly, legacyBedrock bool) (result error) {
 	id := previous.Runtime.ID
-	containerOnly := len(imageOnly) == 1 && imageOnly[0]
+	committedOnly := containerOnly || legacyBedrock
+	diagnostic := errContainerPublishRecovery
+	if containerOnly {
+		defer func() {
+			if result != nil {
+				result = diagnostic
+				traceStage(ctx, diagnostic.Error())
+			}
+		}()
+	}
 	stage := matrixFixturePublication
 	if previous.Runtime.MatrixFixture && previous.EnvironmentSHA256 == "" {
 		defer func() { result = wrapSwitchMatrixFixtureError(stage, result) }()
@@ -677,10 +699,6 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		return errInstanceRecovery
 	}
 	stage = matrixFixtureConfiguration
-	all, err := b.render(snapshot, records)
-	if err != nil {
-		return err
-	}
 	var next instanceRuntimeRecord
 	var files minecraftInstanceRuntimeFiles
 	for _, r := range records {
@@ -688,11 +706,62 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 			next = r
 		}
 	}
-	for _, f := range all {
-		if f.ID == id {
-			files = f
+	var all []minecraftInstanceRuntimeFiles
+	var oldEnv, oldQuadlet []byte
+	migrated := false
+	if committedOnly {
+		diagnostic = errContainerPublishRecord
+		current, readErr := b.readRecord(id)
+		expected := previous
+		if containerOnly {
+			expected.Runtime.ImageDigest = next.Runtime.ImageDigest
+		}
+		if readErr != nil || !reflect.DeepEqual(current, previous) || !reflect.DeepEqual(expected, next) ||
+			(containerOnly && !maintenance) || (legacyBedrock && (maintenance || previous.Runtime.Software != "bedrock")) {
+			return errInstanceRecovery
+		}
+		diagnostic = errContainerPublishRuntime
+		oldEnv, oldQuadlet, err = b.readCommittedRuntimeFiles(previous)
+		if err != nil {
+			return err
+		}
+		diagnostic = errContainerPublishInventory
+		validationCtx, configs, err := b.runtimeRenderInputs(snapshot, records)
+		if err != nil {
+			return err
+		}
+		if _, err = b.identities().validateInstanceRuntimeConfigs(validationCtx, configs, ""); err != nil {
+			return err
+		}
+		for _, record := range records {
+			if record.NetworkMember && !networkRecordEligible(record.Runtime) {
+				return errInstanceRecovery
+			}
+		}
+		name := "minecraft-" + id
+		files = minecraftInstanceRuntimeFiles{ID: id, UnitName: name + ".service", ContainerName: name, Environment: oldEnv, Quadlet: oldQuadlet}
+		if containerOnly {
+			diagnostic = errContainerPublishDirective
+			files.Quadlet, err = replaceCommittedImage(oldQuadlet, instanceRuntimeImage(previous.Runtime), instanceRuntimeImage(next.Runtime))
+		} else {
+			files.Environment, migrated, err = migrateLegacyBedrockBooleans(oldEnv)
+		}
+		if err != nil {
+			return err
+		}
+		all = []minecraftInstanceRuntimeFiles{files}
+	} else {
+		all, err = b.render(snapshot, records)
+		if err != nil {
+			return err
+		}
+		for _, f := range all {
+			if f.ID == id {
+				files = f
+			}
 		}
 	}
+	diagnostic = errContainerPublishInventory
 	if next.Runtime.StartOnBoot || next.NetworkMember {
 		if err = b.admitMemory(ctx, snapshot.TotalMemoryMiB, records, next.Runtime, true); err != nil {
 			return err
@@ -702,6 +771,7 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		return errInstanceNotFound
 	}
 	stage = matrixFixtureStorage
+	diagnostic = errContainerPublishStorage
 	if err = b.storage(ctx, "preflight", next); err != nil {
 		return err
 	}
@@ -720,11 +790,17 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		return b.validateSoftware(ctx, next.Runtime)
 	}
 	// Full configuration changes are stopped-only; boot preference is independent.
-	state, err := b.observe(ctx, id)
-	if err != nil {
-		if containerOnly {
-			return errContainerPublishRuntime
+	var state instanceRuntimeStatus
+	if committedOnly {
+		if err = b.storage(ctx, "validate", previous); err != nil {
+			return err
 		}
+		diagnostic = errContainerPublishLifecycle
+		state, err = b.observeRaw(ctx, id)
+	} else {
+		state, err = b.observe(ctx, id)
+	}
+	if err != nil {
 		return err
 	}
 	if previous.EnvironmentSHA256 == "" {
@@ -735,23 +811,28 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	}
 	if containerOnly {
 		if state.State != "running" && state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure {
-			return errContainerPublishRuntime
-		}
-		before, after := previous.Runtime, next.Runtime
-		before.ImageDigest = after.ImageDigest
-		if !maintenance || !reflect.DeepEqual(before, after) || instanceHash(files.Environment) != previous.EnvironmentSHA256 {
-			return errContainerPublishRuntime
+			return errContainerPublishLifecycle
 		}
 		if next.Runtime.ImageDigest != "" {
+			diagnostic = errContainerPublishImage
 			digest, e := b.command(ctx, "podman", "image", "inspect", instanceRuntimeImage(next.Runtime), "--format", "{{.Digest}}")
 			if e != nil || strings.TrimSpace(string(digest)) != next.Runtime.ImageDigest {
 				return errContainerPublishImage
 			}
 		}
 	}
+	if legacyBedrock {
+		if !migrated && (state.State == "stopped" || state.State == "running") {
+			return nil
+		}
+		if state.State != "stopped" {
+			return instanceRuntimeFailure("Stop the selected Bedrock instance before applying the legacy configuration repair.")
+		}
+	}
+	diagnostic = errContainerPublishLifecycle
 	before, after := previous.Runtime, next.Runtime
 	before.StartOnBoot = after.StartOnBoot
-	bootOnly := previous.EnvironmentSHA256 != "" && reflect.DeepEqual(before, after) && (state.State == "running" || previous.Runtime.StartOnBoot != next.Runtime.StartOnBoot)
+	bootOnly := !committedOnly && previous.EnvironmentSHA256 != "" && reflect.DeepEqual(before, after) && (state.State == "running" || previous.Runtime.StartOnBoot != next.Runtime.StartOnBoot)
 	if bootOnly {
 		if err = b.verifyLive(previous); err != nil {
 			return err
@@ -887,12 +968,13 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	stage = matrixFixtureSoftware
 	source, hasSwitchSource := ctx.Value(switchSourcePublicationKey{}).(switchRuntimeApplyAuthorization)
 	sourceVerified := maintenance && hasSwitchSource && reflect.DeepEqual(source.previous, previous) && reflect.DeepEqual(source.next, next)
-	if !bootOnly && !whitelistOnly && !containerOnly && !createVerified && !sourceVerified {
+	if !bootOnly && !whitelistOnly && !committedOnly && !createVerified && !sourceVerified {
 		if err = b.validateSoftware(ctx, next.Runtime); err != nil {
 			return err
 		}
 	}
 	stage = matrixFixturePublication
+	diagnostic = errContainerPublishApply
 	staging, err := b.privateDirectory(b.staging, true)
 	if err != nil {
 		return err
@@ -903,11 +985,16 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		return err
 	}
 	bundle := "apply-" + hex.EncodeToString(entropy[:])
-	configs := make([]minecraftInstanceRuntimeConfig, 0, len(records))
-	for _, r := range records {
-		configs = append(configs, r.Runtime)
+	if committedOnly {
+		err = b.identities().stageInstanceRuntimeFiles(snapshot, all, b.staging, bundle)
+	} else {
+		configs := make([]minecraftInstanceRuntimeConfig, 0, len(records))
+		for _, r := range records {
+			configs = append(configs, r.Runtime)
+		}
+		err = b.identities().stageInstanceRuntimes(snapshot, configs, b.staging, bundle)
 	}
-	if err = b.identities().stageInstanceRuntimes(snapshot, configs, b.staging, bundle); err != nil {
+	if err != nil {
 		return err
 	}
 	bundlePath := filepath.Join(b.staging, bundle)
@@ -930,11 +1017,10 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	}
 	evidence := instanceActivationEvidence{SchemaVersion: 1, ID: id, Previous: previous, Target: next, LiveDefinition: channelOnly && state.State == "running" && previous.EnvironmentSHA256 != instanceHash(files.Environment)}
 	dir, env, quadlet := b.paths(id)
-	if previous.EnvironmentSHA256 != "" {
+	if committedOnly {
+		evidence.Environment, evidence.Quadlet = oldEnv, oldQuadlet
+	} else if previous.EnvironmentSHA256 != "" {
 		if err = b.verifyLive(previous); err != nil {
-			if containerOnly {
-				return errContainerPublishRuntime
-			}
 			return err
 		}
 		evidence.Environment, err = b.readPrivate(env)
@@ -953,14 +1039,41 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		}
 	}
 	// Use the Phase 2 bundle unchanged, including its startup guard.
+	diagnostic = errContainerPublishCandidate
 	if err = b.validateBundle(ctx, bundlePath, all); err != nil {
 		return err
 	}
+	if committedOnly {
+		for _, file := range []struct {
+			name string
+			data []byte
+		}{{id + ".env", files.Environment}, {files.ContainerName + ".container", files.Quadlet}} {
+			staged, err := b.readPrivate(filepath.Join(bundlePath, file.name))
+			if err != nil || !bytes.Equal(staged, file.data) {
+				return errContainerPublishCandidate
+			}
+		}
+		diagnostic = errContainerPublishRecord
+		current, err := b.readRecord(id)
+		if err != nil || !reflect.DeepEqual(current, previous) {
+			return errInstanceRecovery
+		}
+		diagnostic = errContainerPublishRuntime
+		if err = b.verifyLive(previous); err != nil {
+			return err
+		}
+		diagnostic = errContainerPublishLifecycle
+		observed, err := b.observeRaw(ctx, id)
+		if err != nil || observed.State != state.State || observed.resettableFailure != state.resettableFailure || observed.inactiveFailure != state.inactiveFailure {
+			return errContainerPublishLifecycle
+		}
+	}
+	diagnostic = errContainerPublishApply
 	next.EnvironmentSHA256 = instanceHash(files.Environment)
 	next.QuadletSHA256 = instanceHash(files.Quadlet)
 	var changes []instanceFirewallChange
 	owned := slices.Clone(previous.Firewall)
-	if !bootOnly && !containerOnly {
+	if !bootOnly && !committedOnly {
 		changes, owned, err = b.planFirewall(ctx, previous, next)
 		if err != nil {
 			return err
@@ -997,6 +1110,7 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		}
 	}
 	stage = matrixFixtureStorage
+	diagnostic = errContainerPublishStorage
 	if err = b.storage(ctx, "provision", next); err != nil {
 		return fail()
 	}
@@ -1004,16 +1118,21 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 		return fail()
 	}
 	stage = matrixFixturePublication
+	diagnostic = errContainerPublishApply
 	for _, change := range changes {
 		if err = b.changeFirewall(ctx, change); err != nil {
 			return fail()
 		}
 	}
-	if err = b.writePrivate(env, files.Environment, previous.EnvironmentSHA256 != ""); err != nil {
-		return fail()
+	if !containerOnly {
+		if err = b.writePrivate(env, files.Environment, previous.EnvironmentSHA256 != ""); err != nil {
+			return fail()
+		}
 	}
-	if err = b.writePrivate(quadlet, files.Quadlet, previous.QuadletSHA256 != ""); err != nil {
-		return fail()
+	if !legacyBedrock {
+		if err = b.writePrivate(quadlet, files.Quadlet, previous.QuadletSHA256 != ""); err != nil {
+			return fail()
+		}
 	}
 	if err = b.writeJSON(filepath.Join(dir, "config.json"), next, true); err != nil {
 		return fail()
@@ -1025,6 +1144,7 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	if err = b.verifyHashes(next); err != nil {
 		return fail()
 	}
+	diagnostic = errContainerPublishLifecycle
 	observed, err := b.observeRaw(ctx, id)
 	expected := "stopped"
 	if state.State == "running" {
@@ -1036,6 +1156,7 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	if err != nil || observed.State != expected {
 		return fail()
 	}
+	diagnostic = errContainerPublishApply
 	if err = b.clearPending(pendingPath); err != nil {
 		return errInstanceRecovery
 	}
@@ -1167,7 +1288,7 @@ func (b *instanceRuntimeBackend) rollback(ctx context.Context, e instanceActivat
 	}
 	return b.clearPending(filepath.Join(dir, "pending.json"))
 }
-func (b *instanceRuntimeBackend) recover(ctx context.Context, id string) error {
+func (b *instanceRuntimeBackend) recover(ctx context.Context, id string, imageOnly ...bool) error {
 	if !instanceIDPattern.MatchString(id) {
 		return errInstanceID
 	}
@@ -1182,6 +1303,16 @@ func (b *instanceRuntimeBackend) recover(ctx context.Context, id string) error {
 	var e instanceActivationEvidence
 	if instanceDecode(data, &e) != nil || e.SchemaVersion != 1 || e.ID != id || e.Previous.Runtime.ID != id || e.Target.Runtime.ID != id {
 		return errInstanceRecovery
+	}
+	if len(imageOnly) == 1 && imageOnly[0] {
+		// The update worker can retry its publication. Other pending configuration
+		// transactions still belong to the administrator's recovery action.
+		expected := e.Previous
+		expected.Runtime.ImageDigest = e.Target.Runtime.ImageDigest
+		expected.QuadletSHA256 = e.Target.QuadletSHA256
+		if expected.EnvironmentSHA256 == "" || !reflect.DeepEqual(expected, e.Target) || len(e.Changes) != 0 || e.LiveDefinition {
+			return errInstanceRecovery
+		}
 	}
 	// Never roll files back under a running, starting or stopping instance.
 	state, err := b.observeRaw(ctx, id)

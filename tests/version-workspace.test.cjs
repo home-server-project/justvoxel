@@ -543,10 +543,14 @@ test('Container frames summary, configuration and history with separate action l
  assert.equal(page.update().parent,lane);
  assert.ok(!identity.all().includes(page.update()));
  assert.ok(controls.all().includes(page.update()));
- assert.equal(configuration.children[0].textContent,'Container configuration');
- assert.equal(configuration.children[2].className,'muted compact');
- assert.equal(configuration.children[2].textContent,'The new image will be used on the next server start.');
- assert.equal(configuration.children[2].hidden,true);
+ const [header, configurationControls] = configuration.children;
+ assert.equal(header.className,'version-container-configuration-header');
+ assert.equal(configurationControls,controls);
+ const [heading, helper] = header.children;
+ assert.equal(heading.textContent,'Container configuration');
+ assert.equal(helper.className,'muted compact');
+ assert.equal(helper.textContent,'The new image will be used on the next server start.');
+ assert.equal(helper.hidden,true);
  assert.equal(page.terminal().parent,root);assert.equal(root.children.at(-1),page.terminal());
  assert.equal(page.terminal().hidden,true);
  assert.equal(history.children[1].className,'backup-file-grid');
@@ -587,7 +591,9 @@ test('Container reuses Version framing and typography with responsive informatio
  assert.match(cssRule('.version-container-footer .backup-command-actions'),/padding:0;border:0/);
  assert.match(cssRule('.version-container-footer .backup-command-actions button'),/min-height:32px;width:auto;padding:\.38rem \.65rem;font-size:\.8rem/);
 
- assert.match(cssRule('.version-container-configuration>.muted.compact'),/color:var\(--jv-muted\);font-size:\.75rem;line-height:1\.35;margin:var\(--jv-space-sm\) 0 0/);
+ assert.match(cssRule('.version-container-configuration-header'),/display:flex;align-items:baseline;flex-wrap:wrap/);
+ assert.match(cssRule('.version-container-panel .version-container-configuration-header>h2'),/margin:0;font-size:1rem/);
+ assert.match(cssRule('.version-container-configuration-header>.muted.compact'),/color:var\(--jv-muted\);font-size:\.75rem;line-height:1\.35;margin:0/);
  assert.match(cssRule('.version-container-panel'),/container-type:inline-size/);
  for(const kind of ['media','container']) for(const [width,columns] of [[700,'repeat(2,minmax(0,1fr))'],[420,'minmax(0,1fr)']]) {
   const start=css.indexOf('@'+kind+'(max-width:'+width+'px){.version-container-panel');
@@ -607,7 +613,7 @@ test('Container helper keeps its stopped-server visibility and remains inside co
  for(const [running,status,hidden] of [[true,'update_available',true],[false,'update_available',false],[false,'unavailable',true]]) {
   const page=containerWorkspace({running,status});await page.mount();
   const configuration=page.content.all().find(node=>node.className==='version-container-configuration');
-  const helper=configuration.children.find(node=>node.className==='muted compact');
+  const helper=configuration.children[0].children.find(node=>node.className==='muted compact');
   assert.equal(helper.hidden,hidden);
   assert.equal(helper.textContent,'The new image will be used on the next server start.');
  }

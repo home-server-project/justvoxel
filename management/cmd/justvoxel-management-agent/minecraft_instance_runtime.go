@@ -263,6 +263,16 @@ func (s *minecraftInstanceStore) renderInstanceRuntimes(ctx minecraftInstanceRun
 // A single internally generated candidate may be validated before registration.
 // This never publishes files or accepts an unregistered ID from an API.
 func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, candidate string) ([]minecraftInstanceRuntimeFiles, error) {
+	ordered, err := s.validateInstanceRuntimeConfigs(ctx, configs, candidate)
+	if err != nil {
+		return nil, err
+	}
+	return renderValidatedInstanceRuntimes(ctx, ordered)
+}
+
+// Committed-file updates share identity, storage, configuration and reservation
+// validation with the renderer without depending on the installed templates.
+func (s *minecraftInstanceStore) validateInstanceRuntimeConfigs(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, candidate string) ([]minecraftInstanceRuntimeConfig, error) {
 	dir, err := s.openDirectory(false)
 	if err != nil {
 		return nil, err
@@ -472,6 +482,10 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 
 	}
 
+	return ordered, nil
+}
+
+func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordered []minecraftInstanceRuntimeConfig) ([]minecraftInstanceRuntimeFiles, error) {
 	envTemplate, err := os.ReadFile(filepath.Join(ctx.TemplateRoot, "config", "minecraft.env.in"))
 	if err != nil {
 		return nil, err
@@ -571,6 +585,14 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 // Caller owns a private staging parent (root:root in production). Re-render
 // under the activation lock with fresh reservations before any future apply.
 func (s *minecraftInstanceStore) stageInstanceRuntimes(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, parent, name string) error {
+	files, err := s.renderInstanceRuntimes(ctx, configs)
+	if err != nil {
+		return err
+	}
+	return s.stageInstanceRuntimeFiles(ctx, files, parent, name)
+}
+
+func (s *minecraftInstanceStore) stageInstanceRuntimeFiles(ctx minecraftInstanceRuntimeContext, files []minecraftInstanceRuntimeFiles, parent, name string) error {
 	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`).MatchString(name) {
 		return errors.New("invalid runtime bundle name")
 	}
@@ -584,10 +606,6 @@ func (s *minecraftInstanceStore) stageInstanceRuntimes(ctx minecraftInstanceRunt
 		if instanceRuntimeInside(parent, active) {
 			return errors.New("staging must be outside active configuration and Minecraft storage")
 		}
-	}
-	files, err := s.renderInstanceRuntimes(ctx, configs)
-	if err != nil {
-		return err
 	}
 	dir, err := os.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
