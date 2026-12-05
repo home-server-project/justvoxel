@@ -298,13 +298,16 @@ curl() {
     if [[ ${BEDROCK_STATUS_FIXTURE:-no} == yes ]]; then
         printf '%s\n' "${*: -1}" >> "${STATUS_FIXTURE_DIR}/bedrock-requests"
         if [[ ${*: -1} == https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-*.zip ]]; then
+            local user_agent=''
             while (( $# > 1 )); do
                 case $1 in
+                    -A) user_agent="$2"; shift ;;
                     -D) printf 'ETag: "artifact"\r\nContent-Range: bytes 0-3/100\r\n' > "$2"; shift ;;
                     -o) printf 'PK\003\004' > "$2"; shift ;;
                 esac
                 shift
             done
+            [[ ${user_agent} == itzg/minecraft-bedrock-server ]] || return 22
             printf '206'
             return
         fi

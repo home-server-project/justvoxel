@@ -402,6 +402,9 @@ function cssRule(selector) {
   assert.ok(start >= 0, selector);
   return css.slice(start + selector.length + 1, css.indexOf('}', start));
 }
+test('Version configuration warnings span the shared preview grid', () => {
+  assert.equal(cssRule('.version-workspace-body [data-version-preview] > .notice.warning'), 'grid-column:1 / -1');
+});
 test('Minecraft overview keeps game status separate and gives the waiting version a full desktop line', () => {
   const start = source.indexOf('        const panel = card("Minecraft Version");');
   const end = source.indexOf('        panel.appendChild(grid);', start);

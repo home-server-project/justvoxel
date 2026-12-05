@@ -28,9 +28,11 @@ reject
 
 # Exact release verification accepts a stable publisher ZIP range only.
 curl() {
+    local user_agent=''
     [[ ${*: -1} == https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.50.1.zip ]] || return 22
     while (( $# > 1 )); do
         case $1 in
+            -A) user_agent="$2"; shift ;;
             -D)
                 printf 'Content-Range: bytes 0-3/1000\r\n' > "$2"
                 if [[ ${missing_etag:-no} == no ]]; then printf 'ETag: "artifact-etag"\r\n' >> "$2"; fi
@@ -39,6 +41,7 @@ curl() {
         esac
         shift
     done
+    [[ ${user_agent} == itzg/minecraft-bedrock-server ]] || return 22
     printf '%s' "${http_status:-206}"
 }
 artifact="$(verify_bedrock_release_artifact 1.26.50.1)"

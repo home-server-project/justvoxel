@@ -1538,6 +1538,7 @@ verify_bedrock_release_artifact() (
     dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${dir}"' EXIT
     [[ $(curl --proto '=https' --connect-timeout 3 --max-time 12 --max-filesize 4 -fsS \
+        -A "itzg/minecraft-bedrock-server" \
         --range 0-3 -D "${dir}/headers" -o "${dir}/magic" -w '%{http_code}' "${url}") == 206 ]] || return 1
     [[ $(od -An -tx1 "${dir}/magic" | tr -d '[:space:]') == 504b0304 ]] || return 1
     artifact="$(awk '{
