@@ -861,3 +861,18 @@ func TestStartOverJournalIsExcludedFromDeleteRecoveryInventory(t *testing.T) {
 		t.Fatal("Start Over exposed as ordinary Delete", w.Code, w.Body.String())
 	}
 }
+
+func TestStartOverArchiveKeepsStrictNetworkInventory(t *testing.T) {
+	x := newStartOverFixture(t, 0)
+	b := x.f.x.b
+	resetNetworkFixture(t, b)
+	if _, err := b.planStartOver(context.Background()); err == nil {
+		t.Fatal("Start Over adopted the Reset Minecraft Network policy")
+	}
+	if _, err := b.startOverConfiguration(nil); err == nil {
+		t.Fatal("Start Over archive skipped its existing ownership and size checks")
+	}
+	if plan, err := b.planApplianceRetirement(context.Background(), "reset_all", x.s.operations); err != nil || len(plan.entries) != 0 {
+		t.Fatal("zero-instance Reset Minecraft refused preserved Network state", err)
+	}
+}

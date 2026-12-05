@@ -93,7 +93,7 @@ func (b *instanceRuntimeBackend) stopResetAllParticipant(ctx context.Context, j 
 	if err := b.checkResetAllLiveRuntime(j); err != nil {
 		return err
 	}
-	return b.actionWithVerifiedRecordWarnings(ctx, j.Record, "stop", confirmPlayers)
+	return b.stopResetRuntime(ctx, j.Record, confirmPlayers)
 }
 func (b *instanceRuntimeBackend) resetAllDataPolicy(ctx context.Context, path string) (string, string, error) {
 	raw, err := b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", "bash", "-c", `source /usr/libexec/justvoxel/mjust/minecraft-reset-common.sh; jv_reset_data_scope "$1"`, "reset-data-scope", path)
@@ -172,7 +172,7 @@ func resetAllFailure(w http.ResponseWriter, cause ...error) {
 	if len(cause) > 0 {
 		err = cause[0]
 	}
-	writeError(w, http.StatusConflict, resetDiagnostic(err, resetTransaction))
+	writeError(w, http.StatusConflict, resetDiagnostic(err, resetMetadata))
 }
 func (s *server) resetAllCurrent() (*operationJournal, error) {
 	if s.operations == nil {
@@ -259,11 +259,11 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if p.PlanFingerprint != req.PlanFingerprint {
-		writeError(w, 409, "Minecraft removal plan changed; review it again")
+		writeError(w, 409, resetPlanChanged)
 		return
 	}
 	if p.TotalPlayersOnline > 0 && !req.ConfirmPlayers {
-		writeError(w, 409, "Players are online; explicit interruption confirmation is required")
+		writeError(w, 409, resetPlayersConfirmation)
 		return
 	}
 	var op operationJournal
@@ -315,8 +315,11 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 	if err != nil {
 		return fail(err)
 	}
-	if p.PlanFingerprint != fingerprint || (p.TotalPlayersOnline > 0 && !confirmPlayers) {
-		return fail(resetVerification(resetRuntime, ""))
+	if p.PlanFingerprint != fingerprint {
+		return fail(resetVerification(resetPlanChanged, ""))
+	}
+	if p.TotalPlayersOnline > 0 && !confirmPlayers {
+		return fail(resetVerification(resetPlayersConfirmation, ""))
 	}
 	if _, err = s.operations.transition(id, operationRunning, "removing_servers", "Removing all configured Minecraft servers."); err != nil {
 		return err
@@ -327,7 +330,7 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 	for _, j := range ordered {
 		if _, retry := journals[j.ID]; !retry {
 			if err = b.persistResetAllIntent(ctx, j); err != nil {
-				return fail(err)
+				return fail(resetFailureCategory(err, resetRetirement, j.ID))
 			}
 		}
 		if j.Stage == "intent" {
@@ -342,7 +345,7 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 			}
 		}
 		if err = b.resumeStartOverRetirement(ctx, j); err != nil {
-			return fail(err)
+			return fail(resetFailureCategory(err, resetRetirement, j.ID))
 		}
 	}
 	if _, err = s.operations.transition(id, operationVerifying, "finalizing", "Verifying Minecraft removal."); err != nil {
@@ -357,9 +360,8 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 		return fail(resetVerification(resetFinal, ""))
 	}
 
-	preserved, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
-	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(resetVerification(resetFinal, ""))
+	if err = b.verifyResetAllPreservation(ctx, p); err != nil {
+		return fail(err)
 	}
 	for _, name := range []string{"justvoxel.conf", "minecraft-backup.env"} {
 		if err = b.removePrivate(filepath.Join(startOverPolicyRoot, name)); err != nil {
@@ -369,15 +371,46 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 			return fail(resetVerification(resetFinal, ""))
 		}
 	}
-	preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
-	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(resetVerification(resetFinal, ""))
+	if err = b.verifyResetAllPreservation(ctx, p); err != nil {
+		return fail(err)
 	}
 	if _, err = s.operations.transition(id, operationSucceeded, "complete", "All Minecraft servers removed. Minecraft is ready for first setup."); err != nil {
 		return err
 	}
 	if s.store != nil {
 		_ = s.store.recordAuditEvent(actor, "reset_minecraft", "minecraft_instances", true, "All Minecraft servers retired; backups, authentication and storage preserved")
+	}
+	return nil
+}
+
+func (b *instanceRuntimeBackend) verifyResetAllPreservation(ctx context.Context, p startOverPlan) error {
+	if err := b.resetNetworkState(); err != nil {
+		return err
+	}
+	for _, entry := range p.entries {
+		if entry.DataAction == "preserve" {
+			if err := b.checkRetirementDataPolicy(ctx, entry); err != nil {
+				return resetVerification(resetPreservedStorage, entry.ID)
+			}
+		}
+	}
+	got, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
+	if err != nil {
+		return err
+	}
+	for _, pair := range [][2]map[string]string{{p.preserved, got}, {got, p.preserved}} {
+		for path, value := range pair[0] {
+			if pair[1][path] == value {
+				continue
+			}
+			category := resetPreservedStorage
+			if instanceRuntimeInside(path, b.networkDirectory()) {
+				category = resetNetworkPreservation
+			} else if instanceRuntimeInside(path, startOverPolicyRoot) {
+				category = resetConfiguration
+			}
+			return resetVerification(category, "")
+		}
 	}
 	return nil
 }
@@ -416,10 +449,10 @@ func (b *instanceRuntimeBackend) persistResetAllIntent(ctx context.Context, j in
 		return err
 	}
 	if err = b.checkRetirementDataPolicy(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if err = b.validateRetirementStorage(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if f, e := b.privateDirectory(b.staging, true); e != nil {
 		return e

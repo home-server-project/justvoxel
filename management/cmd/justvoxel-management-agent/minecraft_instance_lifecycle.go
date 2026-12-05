@@ -315,12 +315,23 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 // Delete supplies a final pre-stop check. Requery a previously empty server
 // after that check, and require a clean shutdown before retiring world data.
 func (b *instanceRuntimeBackend) actionWithObservedRecordWarnings(ctx context.Context, record instanceRuntimeRecord, state instanceRuntimeStatus, action string, warnings bool, beforeStop func() error) error {
+	return b.actionWithObservedRecordShutdown(ctx, record, state, action, warnings, beforeStop, false)
+}
+
+func (b *instanceRuntimeBackend) actionWithObservedRecordShutdown(ctx context.Context, record instanceRuntimeRecord, state instanceRuntimeStatus, action string, warnings bool, beforeStop func() error, reset bool) error {
 	id := record.Runtime.ID
 	var err error
 	var players instancePlayers
 	if (action == "stop" || action == "restart") && state.State == "running" {
 		players, err = b.interruptionPlayers(ctx, record, warnings, true)
 		if err != nil {
+			if reset {
+				var confirmation *instancePlayersConfirmation
+				if errors.As(err, &confirmation) {
+					return resetVerification(resetPlayersConfirmation, id)
+				}
+				return resetVerification(resetPlayers, id)
+			}
 			return err
 		}
 		if beforeStop != nil {

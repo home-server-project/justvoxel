@@ -16,6 +16,9 @@ import (
 	"strings"
 )
 
+// This stage is persisted only when revalidation stops before revocation or cleanup.
+const factoryResetPlayersReviewStage = "player_confirmation_required"
+
 type factoryResetInstance struct {
 	Retirement instanceDeleteJournal `json:"retirement"`
 	State      string                `json:"state"`
@@ -391,7 +394,7 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 			j, e := loadFactoryResetEvidence(s, current.OperationID)
 			if e == nil {
 				evidence = &j
-			} else if current.State == operationNeedsAttention || !errors.Is(e, os.ErrNotExist) {
+			} else if !errors.Is(e, os.ErrNotExist) || (current.State == operationNeedsAttention && current.Stage != factoryResetPlayersReviewStage) {
 				return factoryResetPlanFailure()
 			}
 		}
@@ -426,15 +429,16 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 	}
 	if evidence != nil {
 		plan.PlayersOnline = 0
+		plan.Players = []string{}
 		for _, e := range evidence.Entries {
 			state, er := instanceRuntimes.observeRaw(ctx, e.Retirement.ID)
 			if er != nil {
-				return factoryResetPlanFailure()
+				return factoryResetPlanFailure(resetRuntimeCheck(er, e.Retirement.ID))
 			}
 			if state.State == "running" {
 				online, names, er := instanceRuntimes.factoryResetPlayers(ctx, e.Retirement.ID)
 				if er != nil {
-					return factoryResetPlanFailure()
+					return factoryResetPlanFailure(er)
 				}
 				plan.PlayersOnline += online
 				plan.Players = append(plan.Players, names...)
@@ -447,7 +451,7 @@ func (s *server) factoryResetPlan(ctx context.Context) (adminFactoryResetPlanRes
 		scope := plan.Instances[0].Scope
 		for _, e := range plan.Instances {
 			if e.Scope != scope {
-				return factoryResetPlanFailure()
+				return factoryResetPlanFailure(resetVerification(resetMixedStorage, e.Retirement.ID))
 			}
 		}
 		plan.MinecraftConfigured = true
@@ -470,7 +474,7 @@ func factoryResetPlanFailure(cause ...error) (adminFactoryResetPlanResponse, int
 	}
 	return adminFactoryResetPlanResponse{Code: "instance_scope_unavailable", Error: resetDiagnostic(err, resetMetadata), Players: []string{}, Warnings: []string{}}, 409
 }
-func (s *server) retireFactoryResetInstances(ctx context.Context, op string, plan adminFactoryResetPlanResponse) error {
+func (s *server) retireFactoryResetInstances(ctx context.Context, op string, plan adminFactoryResetPlanResponse, confirmPlayers bool) error {
 	b := instanceRuntimes
 	j, err := loadFactoryResetEvidence(s, op)
 	if errors.Is(err, os.ErrNotExist) {
@@ -511,8 +515,15 @@ func (s *server) retireFactoryResetInstances(ctx context.Context, op string, pla
 			return er
 		}
 		if state.State == "running" {
-			if er = b.actionWithWarnings(ctx, e.Retirement.ID, "stop", true); er != nil {
+			record, readErr := b.readRecord(e.Retirement.ID)
+			if readErr != nil || !reflect.DeepEqual(record, e.Retirement.Record) {
+				return resetVerification(resetMetadata, e.Retirement.ID)
+			}
+			if er = b.verifyLive(record); er != nil {
 				return resetRuntimeCheck(er, e.Retirement.ID)
+			}
+			if er = b.stopResetRuntime(ctx, record, confirmPlayers); er != nil {
+				return er
 			}
 		}
 	}
@@ -688,20 +699,31 @@ func (s *server) factoryResetStorageBoundary(plan adminFactoryResetPlanResponse)
 }
 
 func (b *instanceRuntimeBackend) factoryResetPlayers(ctx context.Context, id string) (int, []string, error) {
-	raw, err := b.rcon(ctx, id, "list")
+	record, err := b.readRuntimeConfig(id)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, resetVerification(resetPlayers, id)
 	}
-	players, err := parseInstancePlayers(id, raw)
+	players, err := b.interruptionPlayers(ctx, record, false, false)
+	var confirmation *instancePlayersConfirmation
+	if errors.As(err, &confirmation) {
+		return players.Online, append([]string{}, confirmation.Names...), nil
+	}
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, resetVerification(resetPlayers, id)
 	}
-	names := []string{}
-	if players.Online > 0 {
-		parts := instancePlayerListPattern.FindStringSubmatch(normalizeInstanceJavaPlayerList(raw))
-		names = strings.Split(strings.TrimSpace(parts[3]), ", ")
+	return players.Online, []string{}, nil
+}
+
+func (b *instanceRuntimeBackend) stopResetRuntime(ctx context.Context, record instanceRuntimeRecord, confirmPlayers bool) error {
+	id := record.Runtime.ID
+	if err := b.storage(ctx, "validate", record); err != nil {
+		return resetVerification(resetStorage, id)
 	}
-	return players.Online, names, nil
+	state, err := b.observeRaw(ctx, id)
+	if err != nil {
+		return resetRuntimeCheck(err, id)
+	}
+	return resetFailureCategory(b.actionWithObservedRecordShutdown(ctx, record, state, "stop", confirmPlayers, nil, true), resetRetirement, id)
 }
 
 // readPrivate has a 1 MiB bound. Reserve the longest stage for every entry so

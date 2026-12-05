@@ -352,7 +352,7 @@ func TestRouterOSFactoryResetRevokesBeforeCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := executeFactoryReset(ctx, s, operation.OperationID, fingerprint); err == nil || cleanupReached == failure {
+			if err := executeFactoryReset(ctx, s, operation.OperationID, fingerprint, false); err == nil || cleanupReached == failure {
 				t.Fatal("incorrect RouterOS revocation boundary")
 			}
 			if failure {

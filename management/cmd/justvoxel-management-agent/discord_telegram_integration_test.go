@@ -1126,7 +1126,7 @@ func TestDiscordTelegramFactoryResetRevokesBoth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := executeFactoryReset(context.Background(), s, op.OperationID, fingerprint); err == nil || cleanupCalls != 1 {
+	if err := executeFactoryReset(context.Background(), s, op.OperationID, fingerprint, false); err == nil || cleanupCalls != 1 {
 		t.Fatal("expected later reset failure", err, cleanupCalls)
 	}
 	d, telegram := discordTelegramReads(t, s)

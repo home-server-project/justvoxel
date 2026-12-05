@@ -101,20 +101,30 @@ test('workspace notices style busy, success, error and warning and collapse when
 });
 
 test('all WebUI languages present reset verification categories with opaque instance IDs', () => {
+  const locales = [
+    'da', 'de', 'en', 'es-419', 'es-ES', 'fr-CA', 'fr-FR', 'id', 'it', 'ja', 'ko',
+    'nb', 'nl', 'pl', 'pt-BR', 'ru', 'sv', 'tr', 'uk', 'zh-Hans', 'zh-Hant',
+  ];
   const files = fs.readdirSync(path.join(root, 'locales')).filter(name => name.endsWith('.json'));
-  assert.equal(files.length, 21);
+  assert.deepEqual(files.sort(), locales.map(locale => locale + '.json').sort());
   const runtime = fs.readFileSync(path.join(root, 'static/i18n.js'), 'utf8');
-  const categories = Object.keys(english).filter(key => key.startsWith('reset.verification.') && key !== 'reset.verification.identity');
-  assert.equal(categories.length, 11);
+  const categories = [
+    'active', 'configuration', 'crossplay', 'final', 'historical_transaction', 'metadata', 'mixed_storage',
+    'network', 'network_enabled', 'network_preservation', 'plan_changed', 'players', 'players_confirmation',
+    'preserved_storage', 'retirement', 'runtime', 'storage', 'transaction', 'unfinished',
+  ].map(category => 'reset.verification.' + category);
+  const identity = 'reset.verification.identity';
   for (const filename of files) {
     const messages = JSON.parse(fs.readFileSync(path.join(root, 'locales', filename), 'utf8'));
+    const keys = Object.keys(messages).filter(key => key.startsWith('reset.verification.'));
+    assert.deepEqual(keys.sort(), [...categories, identity].sort(), filename);
     const context = {justVoxelLanguage: {source: english, messages}, document: {addEventListener() {}}};
     vm.runInNewContext(runtime, context);
     for (const key of categories) {
       const id = 'jv-sample1';
       const actual = context.jvResetDiagnostic(english[key] + ' (' + id + ')');
       assert.ok(messages[key], filename + ' missing ' + key);
-      assert.equal(actual, messages['reset.verification.identity'].replace('{message}', messages[key]).replace('{id}', id));
+      assert.equal(actual, messages[identity].replace('{message}', messages[key]).replace('{id}', id));
       assert.equal(context.jvResetDiagnostic(english[key]), messages[key]);
     }
   }

@@ -124,7 +124,7 @@ func TestFactoryResetRetryAfterAllParticipantsRetiredReachesSharedCleanup(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.retireFactoryResetInstances(ctx, op.OperationID, plan); err != nil {
+	if err = s.retireFactoryResetInstances(ctx, op.OperationID, plan, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.operations.transition(op.OperationID, operationNeedsAttention, "reset_failed", "Shared cleanup failed."); err != nil {
@@ -154,7 +154,7 @@ func TestFactoryResetRetryAfterAllParticipantsRetiredReachesSharedCleanup(t *tes
 	if err != nil || retry.OperationID != op.OperationID {
 		t.Fatal(retry, err)
 	}
-	if err = executeFactoryReset(ctx, s, retry.OperationID, reviewed.PlanFingerprint); err == nil || !reached {
+	if err = executeFactoryReset(ctx, s, retry.OperationID, reviewed.PlanFingerprint, false); err == nil || !reached {
 		t.Fatal("retry did not reach controlled shared-cleanup boundary", err)
 	}
 	after, err := os.ReadFile(factoryResetEvidencePath(s, op.OperationID))

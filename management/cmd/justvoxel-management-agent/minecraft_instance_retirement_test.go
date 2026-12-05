@@ -198,7 +198,7 @@ func TestResetMinecraftInstanceRetirement(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				err = executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint)
+				err = executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint, false)
 				succeeded := outcome == "success" || outcome == "preserved_data" || outcome == "missing_record" || outcome == "missing_directory"
 				if (err == nil) != succeeded {
 					t.Fatalf("reset outcome=%s err=%v", outcome, err)
@@ -223,7 +223,7 @@ func TestResetMinecraftInstanceRetirement(t *testing.T) {
 						t.Fatalf("failure not reported: %+v", finished)
 					}
 					if outcome == "retirement_failed" {
-						if finished.Stage != "instance_retirement_failed" || finished.Status != err.Error() || !strings.Contains(finished.Status, "Instance ID retirement failed:") {
+						if finished.Stage != "instance_retirement_failed" || finished.Status != err.Error() || finished.Status != resetFinal {
 							t.Fatalf("missing specific retirement failure: %+v err=%v", finished, err)
 						}
 						if info, err := os.Stat(record); err != nil || !info.IsDir() {

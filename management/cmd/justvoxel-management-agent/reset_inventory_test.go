@@ -53,6 +53,7 @@ func historicalResetMatrixSource(t *testing.T, x *resetAllFixture, stage string)
 func TestResetMinecraftPreservesCompletedHistoricalInventory(t *testing.T) {
 	x := newResetAllFixture(t, 1)
 	b, store := x.f.x.b, x.s.operations
+	resetNetworkFixture(t, b)
 	source, parent := historicalResetMatrixSource(t, x, "retired")
 	id := source.Runtime.ID
 	setup := historicalResetOperation(t, store, 2, operationTypeSetup, "", "", operationSucceeded)
@@ -312,7 +313,7 @@ func TestFactoryResetRetiresVerifiedInstanceMetadataAfterInterruption(t *testing
 		t.Fatal(err)
 	}
 	plan := adminFactoryResetPlanResponse{Instances: entries}
-	if err := s.retireFactoryResetInstances(ctx, op.OperationID, plan); err == nil || !strings.Contains(err.Error(), resetNetwork) {
+	if err := s.retireFactoryResetInstances(ctx, op.OperationID, plan, true); err == nil || !strings.Contains(err.Error(), resetNetwork) {
 		t.Fatal(err)
 	}
 	evidence, err := loadFactoryResetEvidence(s, op.OperationID)
@@ -320,7 +321,7 @@ func TestFactoryResetRetiresVerifiedInstanceMetadataAfterInterruption(t *testing
 		t.Fatal(err)
 	}
 	plan.Instances = evidence.Entries
-	if err := s.retireFactoryResetInstances(ctx, op.OperationID, plan); err != nil {
+	if err := s.retireFactoryResetInstances(ctx, op.OperationID, plan, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {

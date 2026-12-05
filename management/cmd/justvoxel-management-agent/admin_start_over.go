@@ -440,7 +440,7 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 	if err = b.requireNoFixedRetirementFiles(); err != nil {
 		return p, err
 	}
-	evidence, err := b.startOverConfigurationEvidence(p.entries)
+	evidence, err := b.startOverConfigurationEvidence(p.entries, policy == "reset_all")
 	if err != nil {
 		return p, err
 	}
@@ -448,6 +448,9 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 		if j.Record.Backups == nil {
 			snapshot, _, _, snapshotErr := b.snapshot(ctx)
 			if snapshotErr != nil {
+				if policy == "reset_all" {
+					return p, resetVerification(resetPreservedStorage, j.ID)
+				}
 				return p, snapshotErr
 			}
 			p.legacyBackupPath = snapshot.BackupPath

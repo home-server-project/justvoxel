@@ -26,17 +26,24 @@ func (e *resetVerificationError) Error() string {
 func (e *resetVerificationError) Unwrap() error { return errInstanceRecovery }
 
 const (
-	resetActive         = "An appliance operation is active."
-	resetUnfinished     = "An appliance transaction is unfinished."
-	resetTransaction    = "Transaction state could not be verified."
-	resetMetadata       = "Instance metadata could not be verified."
-	resetRuntime        = "Minecraft runtime configuration could not be verified."
-	resetStorage        = "Minecraft storage ownership could not be verified."
-	resetCrossplay      = "Crossplay ownership or recovery could not be verified."
-	resetNetwork        = "Minecraft Network staging or recovery could not be verified."
-	resetNetworkEnabled = "Turn off Minecraft Network before resetting."
-	resetRetirement     = "Minecraft runtime retirement failed."
-	resetFinal          = "Final Minecraft cleanup could not be verified."
+	resetActive              = "An appliance operation is active."
+	resetUnfinished          = "An appliance transaction is unfinished."
+	resetTransaction         = "Historical transaction state could not be verified."
+	resetPlanChanged         = "Minecraft removal plan changed; review it again"
+	resetConfiguration       = "Reset configuration evidence could not be verified."
+	resetPlayersConfirmation = "Players are online; explicit interruption confirmation is required."
+	resetPlayers             = "Minecraft player presence could not be verified."
+	resetPreservedStorage    = "Preserved Minecraft storage could not be verified."
+	resetNetworkPreservation = "Preserved Minecraft Network state could not be verified."
+	resetMixedStorage        = "Full Factory Reset requires all managed servers to have the same storage scope."
+	resetMetadata            = "Instance metadata could not be verified."
+	resetRuntime             = "Minecraft runtime configuration could not be verified."
+	resetStorage             = "Minecraft storage ownership could not be verified."
+	resetCrossplay           = "Crossplay ownership or recovery could not be verified."
+	resetNetwork             = "Minecraft Network staging or recovery could not be verified."
+	resetNetworkEnabled      = "Turn off Minecraft Network before resetting."
+	resetRetirement          = "Minecraft runtime retirement failed."
+	resetFinal               = "Final Minecraft cleanup could not be verified."
 )
 
 func resetVerification(category, id string) error {
@@ -44,6 +51,18 @@ func resetVerification(category, id string) error {
 		id = ""
 	}
 	return &resetVerificationError{category, id}
+}
+
+// Keep any specific, safe category supplied by an earlier verification step.
+func resetFailureCategory(err error, fallback, id string) error {
+	if err == nil {
+		return nil
+	}
+	var detail *resetVerificationError
+	if errors.As(err, &detail) || errors.Is(err, errInstanceBusy) {
+		return err
+	}
+	return resetVerification(fallback, id)
 }
 
 func resetDiagnostic(err error, fallback string) string {
@@ -310,7 +329,7 @@ func (b *instanceRuntimeBackend) resetNetworkState() error {
 	}
 	n, err := networkRead(b)
 	if err != nil {
-		return resetVerification(resetNetwork, "")
+		return resetVerification(resetNetworkPreservation, "")
 	}
 	if n.Config.Enabled {
 		return resetVerification(resetNetworkEnabled, "")

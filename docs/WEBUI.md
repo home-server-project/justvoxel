@@ -353,13 +353,19 @@ In **System -> Logs -> Support**, administrators can select **Generate support r
 **System → Factory Reset → Reset Minecraft** removes every registered server
 and its verified internal Minecraft data. Backups, authentication, WebUI users,
 mount configuration, and data on external and network storage are preserved.
+When Minecraft Network is disabled, Reset Minecraft also keeps its
+configuration, downloaded artifacts, and existing Velocity and legacy PicoLobby
+runtime directories.
 Full Factory Reset also clears appliance-owned local configuration and restores
 password onboarding. Both resets verify private instance metadata before
 removal. Completed transaction history remains available, and an unfinished or
 unverifiable transaction blocks removal with its verification reason and an
 instance or transaction ID when available. If Minecraft Network is enabled,
 turn it off in the Minecraft Network workspace before resetting. If the Network
-workspace requires recovery, complete its existing recovery flow first.
+workspace requires recovery, complete its existing recovery flow first. Both
+resets require explicit confirmation when players are online, including native
+Bedrock players. Full Factory Reset requires the same storage scope across all
+managed servers.
 
 ## Local behavior
 
