@@ -83,7 +83,7 @@ test('all generated modal definitions and former native confirmations use the sh
     const count = (source.match(/\bjvConfirmPopup\(/g) || []).length;
     if (count) confirms[file] = count;
   }
-  assert.deepEqual(confirms, {'agent-gateway.js': 1, 'app.js': 2, 'network-workspace.js': 1, 'version-workspace.js': 1});
+  assert.deepEqual(confirms, {'agent-gateway.js': 1, 'app.js': 3, 'network-workspace.js': 1, 'version-workspace.js': 1});
   const backup = read('static/new-backups.js');
   assert.match(backup, /\.backup-restore-review,\.backup-automatic-review,\.backup-destination-review/);
   assert.match(backup, /form\?\.reset\(\);\s*reviewDialog\.close/);
@@ -148,8 +148,10 @@ function browser() {
   const body = new Node('body');
   const opener = new Node('button');
   active = opener;
+  const messages = JSON.parse(read('locales/en.json'));
   const context = vm.createContext({
-    justVoxelLanguage: {messages: {}, source: {}},
+    URLSearchParams,
+    justVoxelLanguage: {messages, source: messages},
     document: {body, createElement: tag => new Node(tag), addEventListener() {}},
   });
   vm.runInContext(runtime, context);
@@ -249,3 +251,54 @@ test('native-confirm replacements resolve cancellation without approving anythin
   assert.equal(await confirm, false);
   assert.equal(popup.open, false);
 });
+
+for (const decision of ['confirm', 'cancel', 'stale']) {
+  test(`reviewed runtime Stop handles ${decision} through the shared confirmation`, async () => {
+    const b = browser();
+    const app = read('static/app.js');
+    const validation = app.slice(app.indexOf('const validServerID ='), app.indexOf('\n\nlet serverSelectionInventoryLoading'));
+    const start = app.indexOf('globalThis.justVoxelStopServer =');
+    vm.runInContext(validation + '\n' + app.slice(start, app.indexOf('document.addEventListener("submit"', start)), b.context);
+    const id = 'jv-family1';
+    const operationID = '1b786c19-3a65-4c76-a314-41dfa977d84b';
+    const challenge = '0123456789abcdef'.repeat(4);
+    const calls = [];
+    let current = id;
+    b.context.fetch = async (url, options) => {
+      calls.push({url, body: new URLSearchParams(options.body)});
+      const target = {id, operation_id: operationID, action: 'stop'};
+      const result = calls.length === 1
+        ? {...target, confirmation_required: true, reason: 'players_unknown', stop_confirmation: challenge, server_name: 'Family'}
+        : {...target, ok: true};
+      return {ok: true, redirected: false, json: async () => result};
+    };
+    const stop = b.context.justVoxelStopServer({id, csrf: 'csrf-token', operationID, isCurrent: () => current === id});
+    await new Promise(resolve => setImmediate(resolve));
+    const popup = b.body.children.at(-1);
+    assert.equal(popup.open, true);
+    assert.ok(popup.nodes().some(node => node.tag === 'p' && node.textContent?.includes('Family')));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/minecraft/servers/lifecycle?server=jv-family1');
+    assert.equal(calls[0].body.get('action'), 'stop');
+    assert.equal(calls[0].body.get('review_stop'), 'yes');
+    assert.equal(calls[0].body.get('operation_id'), operationID);
+    assert.equal(calls[0].body.has('stop_confirmation'), false);
+    if (decision === 'stale') current = 'jv-kids001';
+    if (decision === 'cancel') popup.emit('cancel');
+    else popup.nodes().find(node => node.className === 'danger').click();
+    const result = await stop;
+    assert.equal(popup.open, false);
+    assert.equal(popup.isConnected, false);
+    if (decision !== 'confirm') {
+      assert.equal(result, null);
+      assert.equal(calls.length, 1);
+      return;
+    }
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, calls[0].url);
+    assert.equal(calls[1].body.get('csrf'), 'csrf-token');
+    assert.equal(calls[1].body.get('operation_id'), operationID);
+    assert.equal(calls[1].body.get('stop_confirmation'), challenge);
+  });
+}

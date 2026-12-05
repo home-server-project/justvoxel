@@ -99,6 +99,7 @@ type operationStore struct {
 	mu                      sync.Mutex
 	traceMu                 sync.Mutex
 	pluginRecoveryMu        sync.Mutex
+	containerUpdateMu       sync.Mutex
 	switchMatrixMu          sync.Mutex
 	switchMatrixRunMu       sync.Mutex
 	switchMatrixWorkerMu    sync.Mutex
@@ -1605,6 +1606,10 @@ func (s *operationStore) transition(id string, next operationState, stage, statu
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.transitionLocked(id, next, stage, status)
+}
+
+func (s *operationStore) transitionLocked(id string, next operationState, stage, status string) (operationJournal, error) {
 	journal, ok := s.operations[id]
 	if !ok {
 		return operationJournal{}, errOperationNotFound

@@ -15,7 +15,7 @@ import (
 // runtime objects wholesale: legacy discovery also contains private host paths.
 type minecraftServerSummary struct {
 	Name, URL, Software, Version, State, ConfigurationError string
-	ContextID, SoftwareIcon                                 string
+	ContextID, SoftwareIcon, RuntimeState                   string
 	JavaMemory, ContainerMemory, StateClass, CardHealth     string
 	Running, CanSwitch, CanConfigureBoot                    bool
 	JavaPort, BedrockPort                                   int
@@ -25,7 +25,7 @@ type minecraftServerSummary struct {
 	ConnectionJavaPort, ConnectionBedrockPort               int
 	ConnectionBedrockEnabled                                bool
 	MOTD                                                    string
-	CanStart, CanStop, CanRestart                           bool
+	CanStart, CanStop, CanRestart, RecoveryStop             bool
 }
 
 type minecraftInstanceInventoryAPI interface {
@@ -86,9 +86,10 @@ func serverSoftwareIcon(value string) string {
 
 func (s *minecraftServerSummary) setState(state string) {
 	// Presentation of authoritative states only; no runtime inference here.
+	s.RuntimeState = strings.ToLower(state)
 	s.StateClass = "warning"
 	s.CardHealth = "error"
-	switch strings.ToLower(state) {
+	switch s.RuntimeState {
 	case "running":
 		s.CardHealth = "success"
 		s.State = uiText("ui.f4ccae29e1bb")
@@ -102,16 +103,24 @@ func (s *minecraftServerSummary) setState(state string) {
 		s.StateClass = "error"
 		s.CanSwitch, s.CanConfigureBoot = true, true
 		s.CanStart = true
-	case "starting":
-		s.CardHealth = "warning"
-		s.State = uiText("ui.aeed4d26bb5f")
-	case "stopping":
+	case "starting", "restart_pending", "unready":
+		s.CardHealth, s.StateClass = "warning", "warning"
+		s.Running, s.CanSwitch, s.CanStop, s.RecoveryStop = true, true, true, true
+		switch s.RuntimeState {
+		case "restart_pending":
+			s.State = uiText("runtime.restart_pending")
+		case "unready":
+			s.State = uiText("runtime.not_ready")
+		default:
+			s.State = uiText("ui.aeed4d26bb5f")
+		}
+	case "transitioning", "stopping":
 		s.CardHealth = "warning"
 		s.State = uiText("ui.a71ee1d4ac5c")
 	case "failed":
 		s.State = uiText("ui.031a8f0f659d")
 		s.StateClass = "error"
-		s.CanStart = true
+		s.CanStart, s.CanStop, s.RecoveryStop = true, true, true
 	case "configured":
 		s.CardHealth = "neutral"
 		s.State = uiText("ui.84aebc69a1bf")
@@ -124,6 +133,7 @@ func (s *minecraftServerSummary) setState(state string) {
 	case "not_configured", "not configured":
 		s.State = uiText("ui.dd1841d29502")
 	default:
+		s.RuntimeState = "unavailable"
 		s.State = uiText("ui.7eb5af92e49c")
 	}
 }
@@ -217,7 +227,7 @@ func (a *App) independentServerSummary(ctx context.Context, session string, inst
 	if lifecycle, ok := a.api.(minecraftServerLifecycleAPI); ok {
 		status, err := lifecycle.MinecraftInstanceStatus(ctx, session, instance.ID)
 		if err == nil && status.ID == instance.ID {
-			s.setState(status.State)
+			s.setState(minecraftControlState(status))
 		}
 	}
 	if s.NetworkMember {
@@ -230,7 +240,7 @@ func (a *App) independentServerSummary(ctx context.Context, session string, inst
 	// A summary whose configuration cannot be checked offers no lifecycle controls.
 	if !s.ConfigurationAvailable {
 		s.CanStart, s.CanStop, s.CanRestart = false, false, false
-		s.CanSwitch, s.CanConfigureBoot = false, false
+		s.CanSwitch, s.CanConfigureBoot, s.RecoveryStop = false, false, false
 	}
 	return s
 }
@@ -352,6 +362,13 @@ func (a *App) explicitCardServer(w http.ResponseWriter, r *http.Request, session
 	return a.selectedMinecraft(w, r, session)
 }
 
+func minecraftControlState(status api.MinecraftInstanceStatus) string {
+	if status.State == "running" && status.ConsoleUnavailable {
+		return "unready"
+	}
+	return status.State
+}
+
 func (a *App) minecraftServersLifecycle(w http.ResponseWriter, r *http.Request) {
 	session, _, ok := a.minecraftWorkspaceIdentity(w, r, "administrator")
 	if !ok {
@@ -368,6 +385,47 @@ func (a *App) minecraftServersLifecycle(w http.ResponseWriter, r *http.Request) 
 	}
 	selected, ok := a.explicitCardServer(w, r, session)
 	if !ok {
+		return
+	}
+	if r.FormValue("review_stop") == "yes" {
+		if action != "stop" {
+			writeMinecraftWorkspaceError(w, 400, ui(w, "ui.189452933474"))
+			return
+		}
+		for _, key := range []string{"action", "review_stop", "operation_id", "stop_confirmation", "confirm_players"} {
+			if len(r.PostForm[key]) > 1 {
+				writeMinecraftWorkspaceError(w, 400, ui(w, "ui.189452933474"))
+				return
+			}
+		}
+		client, ok := a.api.(interface {
+			MinecraftInstanceStopReviewed(context.Context, string, string, string, string, bool) (api.MinecraftActionResponse, error)
+		})
+		if !ok {
+			writeMinecraftWorkspaceError(w, 503, ui(w, "ui.5d561696dd33"))
+			return
+		}
+		operationID := r.FormValue("operation_id")
+		result, err := client.MinecraftInstanceStopReviewed(r.Context(), session, selected.ID,
+			operationID, r.FormValue("stop_confirmation"), r.FormValue("confirm_players") == "yes")
+		if err != nil {
+			if !writePluginRuntimeRecovery(w, err, selected.ID, "") {
+				a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.51a972887b0f"))
+			}
+			return
+		}
+		if result.ID != selected.ID || result.Action != "stop" || result.OperationID != operationID {
+			writeMinecraftWorkspaceError(w, 409, ui(w, "ui.1e57161e8be3"))
+			return
+		}
+		writeMinecraftWorkspaceJSON(w, 200, struct {
+			api.MinecraftActionResponse
+			ServerName string `json:"server_name"`
+		}{result, selected.Name})
+		return
+	}
+	if r.FormValue("operation_id") != "" || r.FormValue("stop_confirmation") != "" {
+		writeMinecraftWorkspaceError(w, 400, ui(w, "ui.189452933474"))
 		return
 	}
 	summary := a.independentServerSummary(r.Context(), session, api.RegisteredMinecraftInstance{ID: selected.ID, DisplayName: selected.Name})

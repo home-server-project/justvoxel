@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "サーバーが停止したことを確認できませんでした。",
+  "runtime.stop_review_again": "停止の確認が期限切れか、現在の操作と一致しません。停止操作をもう一度確認してください。",
+  "runtime.stop_before_keep": "現在のコンテナを確認できませんでした。現在のバージョンを維持する前に、サーバーを停止してください。",
+  "runtime.restart_pending": "再起動待ち",
+  "runtime.not_ready": "サーバーの準備ができていません",
+  "runtime.stop_unknown": "{name} にプレイヤーが接続しているか確認できません。サーバーを停止すると、接続中のプレイヤーが切断されることがあります。",
+  "runtime.network_stop": "{name} にプレイヤーが接続しているか確認できません。このサーバーを停止してから、再度「適用」を選択してください。",
+  "runtime.network_retry": "サーバーを停止しました。再度「適用」を選択してください。",
   "filebrowser.update.title": "コンテナーの更新",
   "filebrowser.update.installed": "インストール済みのバージョン：",
   "filebrowser.update.cached": "キャッシュ済みイメージのバージョン：",

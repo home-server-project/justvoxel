@@ -146,7 +146,7 @@ func TestInstanceZeroPlayerStopUsesCallerContext(t *testing.T) {
 				t.Fatalf("lifecycle added a stop deadline: %v", deadline)
 			}
 		}
-		if stopCalled && command == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState", "--", "minecraft-" + id + ".service"}) {
+		if stopCalled && command == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-" + id + ".service"}) {
 			stoppedObserved = true
 		}
 		return base(ctx, command, args...)
@@ -205,10 +205,15 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 			}
 			var elapsed time.Duration
 			var warnings, stops []string
-			observed, reset := false, false
+			observations, retries := 0, 0
+			reset := false
 			f.backend.pause = func(_ context.Context, delay time.Duration) error {
 				if len(stops) != 0 {
-					t.Fatal("terminal state should already be available")
+					if tc.unitState != "deactivating" || len(stops) != 2 || delay != time.Second || observations != retries+1 || retries >= 3 {
+						t.Fatal("unexpected shutdown observation retry", delay, stops, observations, retries)
+					}
+					retries++
+					return nil
 				}
 				elapsed += delay
 				return nil
@@ -239,9 +244,9 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 				case len(stops) == 1:
 					t.Fatal("command intervened between NeoForge stop and signal", command, args)
 				case len(stops) == 2 && command == "podman" && args[0] == "ps":
-					observed = true
+					observations++
 				case command == "systemctl" && reflect.DeepEqual(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}):
-					if !observed || f.states[id] != "failed" || f.containers[id] != "" {
+					if observations == 0 || f.states[id] != "failed" || f.containers[id] != "" {
 						t.Fatal("reset occurred without a failed unit and absent container")
 					}
 					reset = true
@@ -254,8 +259,11 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 			if (err != nil) != tc.wantError || !reflect.DeepEqual(stops, []string{"systemctl", "SIGUSR1"}) {
 				t.Fatal("unexpected shutdown result", stops, err)
 			}
-			if tc.unitState == "inactive" && !observed {
+			if tc.unitState == "inactive" && observations == 0 {
 				t.Fatal("terminal unit was accepted without observing the container")
+			}
+			if tc.unitState == "deactivating" && (retries != 3 || observations != 4 || f.states[id] != "deactivating") {
+				t.Fatal("still-stopping unit was not observed within the retry bound", retries, observations, f.states[id])
 			}
 			if reset != (tc.unitState == "failed") || (!tc.wantError && f.states[id] != "inactive") {
 				t.Fatal("incorrect terminal state or normalization", f.states[id], reset)
@@ -731,7 +739,7 @@ func assertSiblingAdmissionObservations(t *testing.T, calls []string, id string,
 	t.Helper()
 	allowed := map[string]int{
 		"systemctl show --property=LoadState,ActiveState -- minecraft-" + id + ".service":                0,
-		"systemctl show --property=LoadState,ActiveState,SubState -- minecraft-" + id + ".service":       0,
+		"systemctl show --property=LoadState,ActiveState,SubState,Job -- minecraft-" + id + ".service":   0,
 		"podman ps --all --filter name=^minecraft-" + id + "$ --format {{.Names}}":                       0,
 		"podman inspect --type container --format {{.State.Status}} {{.State.ExitCode}} minecraft-" + id: 0,
 	}
@@ -1250,7 +1258,7 @@ func TestGracefulStopTerminalState(t *testing.T) {
 		{name: "failed unit with running container", terminalState: "failed", container: "running", wantObservations: 2, wantErr: unavailable},
 		{name: "failed unit with paused container", terminalState: "failed", container: "paused", wantObservations: 2, wantErr: unavailable},
 		{name: "failed unit with stopping container", terminalState: "failed", container: "stopping", retryObservation: true, wantObservations: 5, wantErr: unavailable},
-		{name: "failed unit with ambiguous container", terminalState: "failed", container: "unknown", wantObservations: 2, wantErr: unconfirmed},
+		{name: "failed unit with ambiguous container", terminalState: "failed", container: "unknown", wantObservations: 2, wantErr: unavailable},
 		{name: "active unit missing its container", terminalState: "active", retryObservation: true, wantObservations: 5, wantErr: unconfirmed},
 		{name: "caller canceled during normalization", terminalState: "failed", stateAfterReset: "inactive", cancelDuringReset: true, wantResets: 1, wantObservations: 2},
 	} {

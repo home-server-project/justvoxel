@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "The server could not be verified as stopped.",
+  "runtime.stop_review_again": "Server Stop confirmation expired or no longer matches. Review Stop again.",
+  "runtime.stop_before_keep": "Current container runtime could not be verified. Stop the server before keeping the current version.",
+  "runtime.restart_pending": "Restart pending",
+  "runtime.not_ready": "Server not ready",
+  "runtime.stop_unknown": "Player presence on {name} cannot be verified. Stopping the server may interrupt connected players.",
+  "runtime.network_stop": "Player presence on {name} cannot be verified. Stop this server, then retry Apply.",
+  "runtime.network_retry": "Server stopped. Retry Apply.",
   "filebrowser.update.title": "Container updates",
   "filebrowser.update.installed": "Installed version:",
   "filebrowser.update.cached": "Cached image version:",

@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"os"
@@ -346,8 +350,64 @@ func (s *server) instanceRuntimeStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		status.Message = "Instance configuration, storage, or runtime evidence is unavailable."
+	} else if status.inactiveFailure {
+		status.State = "stopped"
+	} else if status.State == "failed" && !status.resettableFailure {
+		status.State = "unavailable"
 	}
+	status.ConsoleUnavailable = instanceRuntimes.statusConsoleUnavailable(ctx, id, err == nil && status.State == "running")
 	writeJSON(w, http.StatusOK, status)
+}
+
+type instanceConsoleReadiness struct {
+	done        chan struct{}
+	unavailable bool
+	expires     time.Time
+}
+
+// Share recent console evidence between the initial summary and live status
+// reads. Operations that interrupt a server still check fresh player evidence.
+func (b *instanceRuntimeBackend) statusConsoleUnavailable(ctx context.Context, id string, running bool) bool {
+	b.consoleReadinessMu.Lock()
+	if !running {
+		delete(b.consoleReadiness, id)
+		b.consoleReadinessMu.Unlock()
+		return false
+	}
+	now := time.Now()
+	for key, entry := range b.consoleReadiness {
+		if !entry.expires.IsZero() && !now.Before(entry.expires) {
+			delete(b.consoleReadiness, key)
+		}
+	}
+	if entry := b.consoleReadiness[id]; entry != nil {
+		b.consoleReadinessMu.Unlock()
+		select {
+		case <-entry.done:
+			return entry.unavailable
+		case <-ctx.Done():
+			return true
+		}
+	}
+	if b.consoleReadiness == nil {
+		b.consoleReadiness = make(map[string]*instanceConsoleReadiness)
+	}
+	entry := &instanceConsoleReadiness{done: make(chan struct{})}
+	b.consoleReadiness[id] = entry
+	b.consoleReadinessMu.Unlock()
+
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_, err := b.players(probe, id)
+	cancel()
+	b.consoleReadinessMu.Lock()
+	entry.unavailable = err != nil
+	entry.expires = time.Now().Add(6 * time.Second)
+	if ctx.Err() != nil && b.consoleReadiness[id] == entry {
+		delete(b.consoleReadiness, id)
+	}
+	close(entry.done)
+	b.consoleReadinessMu.Unlock()
+	return entry.unavailable
 }
 func (s *server) instanceRuntimeList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireReadAccess(w, r); !ok {
@@ -411,6 +471,51 @@ func (s *server) instanceLifecycleMaintenanceRefusal(w http.ResponseWriter, r *h
 	return true
 }
 
+// A Stop challenge belongs to one administrator session, immutable instance
+// and action (ordinary Stop or Stop for the exact failed update). It expires
+// and is consumed before a confirmed attempt can change runtime.
+type instanceStopScope struct {
+	session         [32]byte
+	id, operationID string
+}
+
+type instanceStopChallenge struct {
+	token   string
+	expires time.Time
+}
+
+func (s *server) newInstanceStopChallenge(scope instanceStopScope) (string, error) {
+	var value [32]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(value[:])
+	now := time.Now()
+	s.instanceStopMu.Lock()
+	defer s.instanceStopMu.Unlock()
+	if s.instanceStopChallenges == nil {
+		s.instanceStopChallenges = make(map[instanceStopScope]instanceStopChallenge)
+	}
+	for key, challenge := range s.instanceStopChallenges {
+		if !now.Before(challenge.expires) {
+			delete(s.instanceStopChallenges, key)
+		}
+	}
+	s.instanceStopChallenges[scope] = instanceStopChallenge{token, now.Add(5 * time.Minute)}
+	return token, nil
+}
+
+func (s *server) consumeInstanceStopChallenge(scope instanceStopScope, token string) bool {
+	s.instanceStopMu.Lock()
+	defer s.instanceStopMu.Unlock()
+	challenge, ok := s.instanceStopChallenges[scope]
+	if !ok || !time.Now().Before(challenge.expires) || !hmac.Equal([]byte(challenge.token), []byte(token)) {
+		return false
+	}
+	delete(s.instanceStopChallenges, scope)
+	return true
+}
+
 func (s *server) instanceRuntimeAction(w http.ResponseWriter, r *http.Request, action string) {
 	var actor session
 	var ok bool
@@ -427,11 +532,34 @@ func (s *server) instanceRuntimeAction(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	var request struct {
-		ConfirmPlayers *bool `json:"confirm_players"`
+		ConfirmPlayers   *bool  `json:"confirm_players"`
+		ReviewStop       bool   `json:"review_stop,omitempty"`
+		StopConfirmation string `json:"stop_confirmation,omitempty"`
+		OperationID      string `json:"operation_id,omitempty"`
 	}
-	if !decodeJSON(w, r, &request) {
+	if action == "stop" {
+		if decodeContainerJSON(r.Body, &request) != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON request")
+			return
+		}
+	} else if !decodeJSON(w, r, &request) {
 		return
 	}
+	if (request.OperationID != "" && !validOperationID(request.OperationID)) ||
+		(action != "stop" && (request.ReviewStop || request.OperationID != "" || request.StopConfirmation != "")) ||
+		(!request.ReviewStop && (request.OperationID != "" || request.StopConfirmation != "")) {
+		writeError(w, http.StatusBadRequest, "Invalid server Stop recovery request.")
+		return
+	}
+	scope := instanceStopScope{sha256.Sum256([]byte(r.Header.Get("Authorization"))), id, request.OperationID}
+	allowUnknown := request.StopConfirmation != ""
+	checkStopChallenge := func() error {
+		if allowUnknown && !s.consumeInstanceStopChallenge(scope, request.StopConfirmation) {
+			return instanceRuntimeFailure("Server Stop confirmation expired or no longer matches. Review Stop again.")
+		}
+		return nil
+	}
+
 	// Reject stale identities before opening an allowance transaction.
 	if _, err := instanceRuntimes.readRecord(id); err != nil {
 		instanceRuntimeError(w, err, id)
@@ -451,29 +579,70 @@ func (s *server) instanceRuntimeAction(w http.ResponseWriter, r *http.Request, a
 		}
 		defer guard.cancel()
 	}
-	release, err := s.lockInstanceRuntime()
-	if err != nil {
-		if errors.Is(err, errInstanceBusy) && s.instanceLifecycleMaintenanceRefusal(w, r, id, actor) {
-			return
-		}
-		instanceRuntimeError(w, err, id)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
-	// Existing administrator lifecycle callers send an empty object and
-	// retain their graceful warning behavior. Interactive callers explicitly
-	// send false before asking for confirmation, then true on the same ID.
+	defer cancel()
 	warnings := actor.Role.isAdministratorLevel()
 	if request.ConfirmPlayers != nil {
 		warnings = *request.ConfirmPlayers
 	}
-	err = instanceRuntimes.publicActionWithWarnings(ctx, id, action, warnings)
-	cancel()
-	releaseErr := release()
+	stopOptions := instanceStopOptions{warnings: warnings, allowUnknown: allowUnknown}
+	var err, releaseErr error
+	if request.OperationID != "" {
+		err = s.withContainerUpdateRecovery(id, request.OperationID, func() error {
+			if err := checkStopChallenge(); err != nil {
+				return err
+			}
+			if err := recoverMinecraftContainerPublication(ctx, id); err != nil {
+				return errInstanceRecovery
+			}
+			return instanceRuntimes.stopInstance(ctx, id, stopOptions)
+		})
+	} else {
+		var release func() error
+		release, err = s.lockInstanceRuntime()
+		if err != nil {
+			if errors.Is(err, errInstanceBusy) && s.instanceLifecycleMaintenanceRefusal(w, r, id, actor) {
+				return
+			}
+			instanceRuntimeError(w, err, id)
+			return
+		}
+		if action == "stop" {
+			record, readErr := instanceRuntimes.readRecord(id)
+			network, networkErr := networkRead(instanceRuntimes)
+			err = errors.Join(readErr, networkErr, checkStopChallenge())
+			if err == nil {
+				stopOptions.protectNetwork = network.Config.Enabled && record.NetworkMember
+				err = instanceRuntimes.stopInstance(ctx, id, stopOptions)
+			}
+		} else {
+			err = instanceRuntimes.publicActionWithWarnings(ctx, id, action, warnings)
+		}
+		releaseErr = release()
+	}
+	if request.ReviewStop && errors.Is(err, errInstancePlayersUnknown) && releaseErr == nil {
+		challenge, signErr := s.newInstanceStopChallenge(scope)
+		if signErr != nil {
+			instanceRuntimeError(w, signErr, id)
+			return
+		}
+		writeJSON(w, http.StatusOK, minecraftActionResponse{ID: id, Action: action, ConfirmationRequired: true,
+			Reason: "players_unknown", StopConfirmation: challenge, OperationID: request.OperationID, Message: errInstancePlayersUnknown.Error()})
+		return
+	}
 	var confirmation *instancePlayersConfirmation
 	if errors.As(err, &confirmation) && releaseErr == nil {
+		var challenge string
+		if allowUnknown {
+			var challengeErr error
+			challenge, challengeErr = s.newInstanceStopChallenge(scope)
+			if challengeErr != nil {
+				instanceRuntimeError(w, challengeErr, id)
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, minecraftActionResponse{ID: id, Action: action, ConfirmationRequired: true,
-			Reason: "players_online", Online: confirmation.Players.Online, Players: confirmation.Names})
+			Reason: "players_online", OperationID: request.OperationID, StopConfirmation: challenge, Online: confirmation.Players.Online, Players: confirmation.Names})
 		return
 	}
 	// A failed action never consumes allowance. If systemd accepted the action,
@@ -488,7 +657,7 @@ func (s *server) instanceRuntimeAction(w http.ResponseWriter, r *http.Request, a
 		instanceRuntimeError(w, errors.Join(err, releaseErr), id)
 		return
 	}
-	result := minecraftActionResponse{ID: id, OK: true, Action: action}
+	result := minecraftActionResponse{ID: id, OK: true, Action: action, OperationID: request.OperationID}
 	if guard != nil {
 		used, accountingErr := guard.acceptTarget(actor, id)
 		if accountingErr != nil {

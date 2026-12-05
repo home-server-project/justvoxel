@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Impossibile verificare che il server sia arrestato.",
+  "runtime.stop_review_again": "La conferma è scaduta o non corrisponde più alla richiesta. Controlla nuovamente l’arresto.",
+  "runtime.stop_before_keep": "Impossibile verificare il container attuale. Arresta il server prima di mantenere la versione attuale.",
+  "runtime.restart_pending": "Riavvio in attesa",
+  "runtime.not_ready": "Server non ancora pronto",
+  "runtime.stop_unknown": "Impossibile verificare se ci sono giocatori su {name}. Arrestare il server potrebbe disconnettere i giocatori collegati.",
+  "runtime.network_stop": "Impossibile verificare se ci sono giocatori su {name}. Arresta il server, quindi seleziona di nuovo Applica.",
+  "runtime.network_retry": "Server arrestato. Seleziona di nuovo Applica.",
   "filebrowser.update.title": "Aggiornamenti del contenitore",
   "filebrowser.update.installed": "Versione installata:",
   "filebrowser.update.cached": "Versione dell’immagine in cache:",

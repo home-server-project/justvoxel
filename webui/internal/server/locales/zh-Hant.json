@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "無法確認伺服器已停止。",
+  "runtime.stop_review_again": "停止確認已過期或與目前的要求不符。請重新檢查停止操作。",
+  "runtime.stop_before_keep": "無法驗證目前的容器。保留目前版本前，請先停止伺服器。",
+  "runtime.restart_pending": "等待重新啟動",
+  "runtime.not_ready": "伺服器尚未就緒",
+  "runtime.stop_unknown": "無法確認 {name} 上是否有玩家在線。停止伺服器可能會中斷線上玩家的連線。",
+  "runtime.network_stop": "無法確認 {name} 上是否有玩家在線。請先停止此伺服器，再選擇「套用」。",
+  "runtime.network_retry": "伺服器已停止。請重新選擇「套用」。",
   "filebrowser.update.title": "容器更新",
   "filebrowser.update.installed": "已安裝版本：",
   "filebrowser.update.cached": "快取的映像版本：",

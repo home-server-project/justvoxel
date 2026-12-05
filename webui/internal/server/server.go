@@ -630,14 +630,18 @@ func (a *App) dashboardData(ctx context.Context, session, csrf string, selected 
 			runtime, runtimeErr := client.MinecraftInstanceStatus(ctx, session, selected.ID)
 			if runtimeErr == nil && runtime.ID == selected.ID {
 				summary := minecraftServerSummary{}
-				summary.setState(runtime.State)
+				status.Minecraft.RuntimeState = minecraftControlState(runtime)
+				summary.setState(status.Minecraft.RuntimeState)
 				status.Minecraft.State = summary.State
 			}
 			currentPlayers, playersErr := client.MinecraftInstancePlayers(ctx, session, selected.ID)
 			if playersErr == nil && currentPlayers.ID == selected.ID {
-				players.State, players.Online, players.Max = currentPlayers.State, currentPlayers.Online, currentPlayers.Maximum
-				players.Error = ""
-				status.Minecraft.Players = currentPlayers.Online
+				switch currentPlayers.State {
+				case "online", "offline", "running", "stopped":
+					players.State, players.Online, players.Max = currentPlayers.State, currentPlayers.Online, currentPlayers.Maximum
+					players.Error = ""
+					status.Minecraft.Players = currentPlayers.Online
+				}
 			}
 			for _, readErr := range []error{configErr, runtimeErr, playersErr} {
 				if errors.Is(readErr, api.ErrUnauthorized) || errors.Is(readErr, api.ErrPasswordChangeRequired) {

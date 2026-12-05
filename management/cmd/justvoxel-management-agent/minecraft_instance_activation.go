@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -66,6 +67,8 @@ type instanceActivationEvidence struct {
 }
 type instanceRuntimeBackend struct {
 	networkCompatibilityCache *networkCompatibilityCache
+	consoleReadinessMu        sync.Mutex
+	consoleReadiness          map[string]*instanceConsoleReadiness
 	root, quadlets, staging   string
 	networkRoot               string // tests may isolate private Minecraft Network state
 	store                     *minecraftInstanceStore
@@ -721,6 +724,9 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	}
 	containerOnly := len(imageOnly) == 1 && imageOnly[0]
 	if containerOnly {
+		if state.State != "running" && state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure {
+			return instanceRuntimeFailure("Runtime changed before selected image publication or stopped state could not be verified.")
+		}
 		before, after := previous.Runtime, next.Runtime
 		before.ImageDigest = after.ImageDigest
 		if !maintenance || !reflect.DeepEqual(before, after) || instanceHash(files.Environment) != previous.EnvironmentSHA256 {
@@ -1185,7 +1191,7 @@ func (b *instanceRuntimeBackend) recover(ctx context.Context, id string) error {
 	whitelistBefore.StartOnBoot = whitelistAfter.StartOnBoot
 	runningWhitelist := state.State == "running" && e.Previous.EnvironmentSHA256 != "" && e.Previous.Runtime.Whitelist != e.Target.Runtime.Whitelist && reflect.DeepEqual(whitelistBefore, whitelistAfter) && len(e.Changes) == 0
 	runningBootOnly := state.State == "running" && e.Previous.EnvironmentSHA256 != "" && reflect.DeepEqual(before, after) && len(e.Changes) == 0
-	if err != nil || (state.State != "stopped" && state.State != "failed" && state.State != "configured" && !runningBootOnly && !runningWhitelist) {
+	if err != nil || (state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure && state.State != "configured" && !runningBootOnly && !runningWhitelist) {
 		return errInstanceRecovery
 	}
 	if e.LiveDefinition && (!reflect.DeepEqual(before, after) || len(e.Changes) != 0 || e.Previous.Runtime.Software != e.Target.Runtime.Software) {

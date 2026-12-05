@@ -6,6 +6,31 @@ source /usr/libexec/justvoxel/mjust/operation-trace.sh
 source /usr/libexec/justvoxel/mjust/instance-context.sh
 source /usr/libexec/justvoxel/mjust/minecraft-container-plan.sh
 require_root
+container_failure() {
+    jv_trace_output "$1"
+    printf '%s\n' "$1" >&2
+    exit "${2:-1}"
+}
+load_container_instance() {
+    local pending
+    for pending in /etc/justvoxel/instances/"${id}"/pending.json /etc/justvoxel/minecraft-network/pending.json; do
+        [[ ! -e ${pending} && ! -L ${pending} ]] || container_failure 'Pending runtime publication requires recovery.'
+    done
+    jv_load_instance "${id}" || container_failure 'Committed instance definition could not be verified.'
+}
+verify_container_channel() {
+    local digest
+    [[ ${mode} != restore ]] || return 0
+    digest="$(jv_remote_platform_digest "${image}")" || container_failure 'Registry channel could not be verified.'
+    [[ ${digest} == "${remote}" ]] || container_failure 'The configured tag changed. Refresh and review again.'
+}
+verify_container_runtime_unchanged() {
+    jv_container_runtime || container_failure "${plan_error}"
+    [[ ${runtime} == "$(jq -c .runtime <<< "${initial_plan}")" ]] ||
+        container_failure 'Runtime changed during the update. Refresh and review again.'
+    [[ ${container_id} == "$(jq -r .container_id <<< "${initial_plan}")" && ${running} == "${old_running}" ]] ||
+        container_failure 'Container identity changed during the update. Refresh and review again.'
+}
 [[ $# -ge 3 && $1 == --instance && $2 =~ ^jv-[a-z0-9]{6,12}$ ]] || exit 2
 id="$2"; mode="$3"; shift 3
 case "${mode}" in
@@ -14,7 +39,7 @@ case "${mode}" in
         [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
         keep="$1"
         exec 9>"${JV_MAINTENANCE_LOCK}"
-        flock -n 9 || exit 1 ;;
+        flock -n 9 || container_failure 'Conflicting maintenance holds the container update lock.' ;;
     update|restore)
         restore_digest=''
         if [[ ${mode} == restore ]]; then
@@ -25,33 +50,24 @@ case "${mode}" in
         [[ $# == 4 && $1 =~ ^sha256:[a-f0-9]{64}$ && $2 =~ ^(true|false)$ && $3 =~ ^(true|false)$ && $4 =~ ^(true|false)$ ]] || exit 2
         reviewed="$1"; restart="$2"; backup="$3"; confirm_players="$4"
         [[ ${backup} != true || ${restart} == true ]] || exit 2
-        [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || exit 1
+        [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || container_failure 'Conflicting appliance setup is in progress.'
         exec 9>"${JV_MAINTENANCE_LOCK}"
-        flock -n 9 || exit 1 ;;
+        flock -n 9 || container_failure 'Conflicting maintenance holds the container update lock.' ;;
     *) exit 2 ;;
 esac
-jv_load_instance "${id}" || exit 1
+load_container_instance
 if [[ ${mode} == retention ]]; then
-    [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || exit 1
+    [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || container_failure 'Conflicting appliance setup is in progress.'
     exec /usr/libexec/justvoxel/management-agent instance-container-history retention "${id}" "${keep}"
 fi
 if [[ ${mode} == verify ]]; then
-    active="$(systemctl show --property=ActiveState --value "${JV_INSTANCE_UNIT}")"
-    live="$(podman ps --filter "name=^${JV_INSTANCE_CONTAINER}$" --format '{{.Names}}')"
-    case "${active}" in
-        active)
-            [[ ${live} == "${JV_INSTANCE_CONTAINER}" ]] || exit 1
-            # A verified pull-only operation can deliberately leave the previous
-            # image running. Verify its identity and stack without restarting it.
-            running="$(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}')"
-            [[ -n ${running} && $(podman image inspect "${running}" --format '{{.Digest}}') =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
-            JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${MINECRAFT_VERSION}" ;;
-        inactive|failed)
-            # A missing local image is a supported Download required state.
-            # Keep the verified stopped definition so a failed download can retry.
-            [[ -z ${live} ]] || exit 1 ;;
-        *) exit 1 ;;
-    esac
+    jv_container_runtime || container_failure "${plan_error}"
+    if [[ ${active} == active ]]; then
+        # A pull-only operation may deliberately leave the previous image running.
+        digest="$(podman image inspect "${running}" --format '{{.Digest}}')" || container_failure 'Running image could not be inspected.'
+        [[ ${digest} =~ ^sha256:[a-f0-9]{64}$ ]] || container_failure 'Running image identity could not be verified.'
+        JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${MINECRAFT_VERSION}"
+    fi
     exit 0
 fi
 history="$(/usr/libexec/justvoxel/management-agent instance-container-history status "${id}")" || exit 1
@@ -59,13 +75,17 @@ if [[ ${mode} == restore ]]; then
     jq -e --arg digest "${restore_digest}" '.previous_images[] | select(.digest == $digest)' <<<"${history}" >/dev/null || exit 1
 fi
 # Local-only review also permits restoring retained images while the registry is unavailable.
-jv_container_plan local || exit 1
-restore_fingerprint="${fingerprint}"
+restore_fingerprint=''
+if jv_container_plan local; then
+    restore_fingerprint="${fingerprint}"
+elif [[ ${mode} != status ]]; then
+    container_failure "${plan_error}"
+fi
 planner_args=()
 [[ ${mode} != restore ]] || planner_args=(local)
 if ! jv_container_plan "${planner_args[@]}"; then
-    [[ ${mode} == status ]] || { jv_trace_output 'Unable to check the selected image. Refresh and review again.'; exit 1; }
-    container_state=unavailable; fingerprint=''
+    [[ ${mode} == status ]] || container_failure "${plan_error}"
+    container_state=unavailable; fingerprint=''; container_running=false
 fi
 if [[ ${mode} == status ]]; then
     jq -cn --arg id "${id}" --arg image "${image}" --arg state "${container_state}" --arg fingerprint "${fingerprint}" --arg restore_fingerprint "${restore_fingerprint}" --argjson history "${history}" --argjson running "${container_running}" \
@@ -158,21 +178,35 @@ trap cleanup EXIT
 # All downloads precede disruption. No release metadata or plugin maintenance.
 if [[ ${mode} == update && -z $(jq -r .target_id <<< "${plan}") ]]; then
     jv_trace_stage 'Pulling image'
-    jv_trace_pull "${target}"
+    jv_trace_pull "${target}" || container_failure 'Image download failed.' "$?"
 fi
-new_id="$(podman image inspect "${target}" --format '{{.Id}}')"
-[[ -n ${new_id} && $(podman image inspect "${target}" --format '{{.Digest}}') == "${remote}" ]] || exit 1
-[[ ${mode} == restore || $(jv_remote_platform_digest "${image}") == "${remote}" ]] || { jv_trace_output 'The configured tag changed. Refresh and review again.'; exit 1; }
-# Downloading changes local image presence only. Revalidate record and running state.
-jv_load_instance "${id}" || exit 1
-jv_container_plan "${planner_args[@]}" || exit 1
-[[ $(jq -c 'del(.target_id,.local_id,.local_digest)' <<< "${plan}") == "$(jq -c 'del(.target_id,.local_id,.local_digest)' <<< "${initial_plan}")" ]] || { jv_trace_output 'Runtime changed. Refresh and review again.'; exit 1; }
+new_id="$(podman image inspect "${target}" --format '{{.Id}}')" || container_failure 'Downloaded image inspection failed.'
+new_digest="$(podman image inspect "${target}" --format '{{.Digest}}')" || container_failure 'Downloaded image inspection failed.'
+[[ -n ${new_id} && ${new_digest} == "${remote}" ]] || container_failure 'Downloaded image identity does not match the reviewed target.'
+reviewed_remote="${remote}"
+verify_container_channel
+# Downloading changes local image presence only. Revalidate the committed
+# instance, registry and runtime independently so the trace shows what changed.
+load_container_instance
+jv_container_plan "${planner_args[@]}" || container_failure "${plan_error}"
+if [[ ${mode} != restore ]]; then
+    [[ ${remote} == "${reviewed_remote}" ]] || container_failure 'The configured tag changed. Refresh and review again.'
+    [[ $(jq -r .target_id <<< "${plan}") == "${new_id}" ]] || container_failure 'Downloaded image identity changed after inspection.'
+fi
+[[ $(jq -c '{id, image, configured, record}' <<< "${plan}") == "$(jq -c '{id, image, configured, record}' <<< "${initial_plan}")" ]] ||
+    container_failure 'Committed instance definition changed after the image download.'
+[[ $(jq -c .runtime <<< "${plan}") == "$(jq -c .runtime <<< "${initial_plan}")" ]] ||
+    container_failure 'Runtime changed during the update. Refresh and review again.'
+[[ $(jq -r .container_id <<< "${plan}") == "$(jq -r .container_id <<< "${initial_plan}")" &&
+   $(jq -r .running <<< "${plan}") == "${old_running}" ]] ||
+    container_failure 'Container identity changed during the update. Refresh and review again.'
 if [[ -n $(jq -r .local_id <<< "${initial_plan}") ]]; then
-    [[ $(jq -r .local_id <<< "${plan}") == "$(jq -r .local_id <<< "${initial_plan}")" &&
-       $(jq -r .local_digest <<< "${plan}") == "$(jq -r .local_digest <<< "${initial_plan}")" ]] || { jv_trace_output 'Local image changed. Refresh and review again.'; exit 1; }
+    [[ $(jq -c '{local_id,local_digest}' <<< "${plan}") == "$(jq -c '{local_id,local_digest}' <<< "${initial_plan}")" ]] ||
+        container_failure 'Local image identity changed. Refresh and review again.'
 else
     [[ -z $(jq -r .local_id <<< "${plan}") ||
-       ( $(jq -r .local_id <<< "${plan}") == "${new_id}" && $(jq -r .local_digest <<< "${plan}") == "${remote}" ) ]] || exit 1
+       ( $(jq -r .local_id <<< "${plan}") == "${new_id}" && $(jq -r .local_digest <<< "${plan}") == "${new_digest}" ) ]] ||
+        container_failure 'Local image identity changed. Refresh and review again.'
 fi
 if [[ ${mode} == restore ]]; then
     remote="${restore_digest}"; target="${JV_MINECRAFT_IMAGE_REPO}@${remote}"
@@ -183,16 +217,23 @@ if [[ ${restart} == true ]]; then
     source /usr/libexec/justvoxel/mjust/interrupt-safety.sh
     source /usr/libexec/justvoxel/mjust/migration-instance.sh
     players="$(jv_migration_players_json)" || { jv_trace_output 'Player state is unknown. Server left untouched.'; exit 1; }
-    [[ $(jq -r .state <<< "${players}") == running ]] || exit 1
+    [[ $(jq -r .state <<< "${players}") == running ]] || container_failure 'Player status no longer reports a running server.'
     [[ $(jq -r .online <<< "${players}") == 0 || ${confirm_players} == true ]] || { jv_trace_output 'Online players require confirmation. Server left untouched.'; exit 1; }
     JV_INTERRUPT_CONFIRMATION_MODE=required
     [[ ${confirm_players} != true ]] || JV_INTERRUPT_CONFIRMATION_MODE=confirmed
 fi
 # Recheck the moving tag immediately before publishing while the old runtime serves.
-[[ ${mode} == restore || $(jv_remote_platform_digest "${image}") == "${remote}" ]] || { jv_trace_output 'The configured tag changed. Refresh and review again.'; exit 1; }
+verify_container_channel
+load_container_instance
+current_record_hash="$(sha256sum "/etc/justvoxel/instances/${id}/config.json")" ||
+    container_failure 'Committed instance configuration could not be verified.'
+[[ ${current_record_hash} == "$(jq -r .record <<< "${initial_plan}")" ]] ||
+    container_failure 'Committed instance definition changed before image publication.'
+verify_container_runtime_unchanged
 jv_trace_stage 'Publishing selected image'
 publication_attempted=true
-jv_trace_run /usr/libexec/justvoxel/management-agent instance-container-publish "${id}" "${remote}"
+jv_trace_run /usr/libexec/justvoxel/management-agent instance-container-publish "${id}" "${remote}" ||
+    container_failure 'Selected image publication could not be verified. Check the operation trace and recover the committed instance before retrying.' "$?"
 published=true
 if [[ ${restart} == true ]]; then
     # The shared exact-instance stop repeats player checks before shutdown.
@@ -212,10 +253,8 @@ if [[ ${restart} == true ]]; then
     JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 jv_trace_run /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${old_version}"
     jv_trace_output 'Selected server restarted and verified.'
 else
-    [[ $(systemctl show --property=ActiveState --value "${JV_INSTANCE_UNIT}") == "$(jq -r .active <<< "${initial_plan}")" ]] || exit 1
-    if [[ ${container_running} == true ]]; then
-        [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}') == "${old_running}" ]] || exit 1
-    fi
+    load_container_instance
+    verify_container_runtime_unchanged
     jv_trace_output 'Restart deferred. The new image will be used on the next server start.'
 fi
 publication_attempted=false

@@ -44,7 +44,8 @@ type Status struct {
 		ServerSoftware string `json:"server_software"`
 		Configured     bool   `json:"configured"`
 		State          string `json:"state"`
-		Players        int    `json:"players"`
+		RuntimeState   string `json:"runtime_state,omitempty"`
+		Players        int    `json:"players,omitempty"`
 		MaxPlayers     int    `json:"max_players"`
 		Version        string `json:"version"`
 		JavaPort       int    `json:"java_port"`
@@ -72,7 +73,22 @@ type Players struct {
 	Error      string   `json:"error,omitempty"`
 }
 
+func (p Players) MarshalJSON() ([]byte, error) {
+	type playerFields Players
+	var online *int
+	if p.State != "unavailable" && p.State != "unknown" {
+		online = &p.Online
+	}
+	return json.Marshal(struct {
+		playerFields
+		Online *int `json:"online,omitempty"`
+	}{playerFields(p), online})
+}
+
 type MinecraftActionResponse struct {
+	ID                         string   `json:"id,omitempty"`
+	StopConfirmation           string   `json:"stop_confirmation,omitempty"`
+	OperationID                string   `json:"operation_id,omitempty"`
 	OK                         bool     `json:"ok"`
 	Action                     string   `json:"action,omitempty"`
 	Message                    string   `json:"message,omitempty"`

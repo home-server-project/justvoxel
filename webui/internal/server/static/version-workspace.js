@@ -614,7 +614,27 @@ if (versionLauncher && versionDialog) {
               containerCompleted = null; containerSubmitted = null; await render();
             } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
           });
-          historyActions.replaceChildren(acknowledge);
+          const stop = document.createElement("button"); stop.type = "button";
+          stop.className = "secondary";
+          stop.textContent = jvT("ui.cae7d57bc067");
+          stop.addEventListener("click", async () => {
+            if (!current()) return;
+            stop.disabled = acknowledge.disabled = true;
+            try {
+              const result = await globalThis.justVoxelStopServer({
+                id: operation.instance_id, operationID: operation.operation_id, csrf, isCurrent: current,
+              });
+              if (result && current()) {
+                stop.remove();
+                acknowledge.focus();
+              }
+            } catch (failure) {
+              if (current()) jvNotify(state, "error", failure.message);
+            } finally {
+              stop.disabled = acknowledge.disabled = false;
+            }
+          });
+          historyActions.replaceChildren(...(operation.state === "needs_attention" ? [stop, acknowledge] : [acknowledge]));
         } else if (!["succeeded", "resolved"].includes(operation.state)) void watch(operation.operation_id);
       }
       const reviewedOperation = reviewedPending.operation || completedOperation;

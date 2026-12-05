@@ -65,7 +65,7 @@ func newFactoryResetFixture(t *testing.T, n int) *factoryResetFixture {
 		if command == "systemctl" && args[0] == "disable" {
 			return handled("")
 		}
-		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState" {
+		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState,Job" {
 			id := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], "minecraft-"), ".service")
 			_, _, q := x.b.paths(id)
 			if _, e := os.Stat(q); errors.Is(e, os.ErrNotExist) {

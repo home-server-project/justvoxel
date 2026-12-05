@@ -291,6 +291,13 @@ func (f *instanceActivationFixture) command(ctx context.Context, command string,
 			f.containers[id] = "exited"
 			return nil, nil
 		}
+		if reflect.DeepEqual(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}) {
+			if f.states[id] != "failed" || f.containers[id] == "running" {
+				f.t.Fatal("reset-failed without quiescent failed service", id)
+			}
+			f.states[id] = "inactive"
+			return nil, nil
+		}
 		if reflect.DeepEqual(args, []string{"--no-block", "start", "--", "minecraft-" + id + ".service"}) {
 			record, err := f.backend.readRecord(id)
 			if errors.Is(err, errInstanceNotFound) {
@@ -453,7 +460,10 @@ func TestInstanceActivationIndependentAndPersistent(t *testing.T) {
 			t.Fatal("unsafe runtime guard")
 		}
 	}
-	restarted := *f.backend
+	restarted := instanceRuntimeBackend{
+		root: f.backend.root, quadlets: f.backend.quadlets, staging: f.backend.staging,
+		store: f.backend.store, command: f.backend.command, snapshot: f.backend.snapshot, pause: f.backend.pause,
+	}
 	records, err := restarted.records()
 	if err != nil || len(records) != 2 {
 		t.Fatal("persistent configured set lost", err)

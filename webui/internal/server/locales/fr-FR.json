@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Impossible de vérifier que le serveur est arrêté.",
+  "runtime.stop_review_again": "La confirmation a expiré ou ne correspond plus à la demande. Vérifiez de nouveau l’arrêt.",
+  "runtime.stop_before_keep": "Impossible de vérifier le conteneur actuel. Arrêtez le serveur avant de conserver la version actuelle.",
+  "runtime.restart_pending": "Redémarrage en attente",
+  "runtime.not_ready": "Serveur pas encore prêt",
+  "runtime.stop_unknown": "Impossible de vérifier si des joueurs sont connectés à {name}. L’arrêt du serveur risque de déconnecter les joueurs présents.",
+  "runtime.network_stop": "Impossible de vérifier si des joueurs sont connectés à {name}. Arrêtez ce serveur, puis cliquez de nouveau sur Appliquer.",
+  "runtime.network_retry": "Serveur arrêté. Cliquez de nouveau sur Appliquer.",
   "filebrowser.update.title": "Mises à jour du conteneur",
   "filebrowser.update.installed": "Version installée :",
   "filebrowser.update.cached": "Version de l’image en cache :",

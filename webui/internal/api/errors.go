@@ -10,10 +10,11 @@ import (
 )
 
 type ResponseError struct {
-	StatusCode     int
-	Message        string
-	DiagnosticID   string
-	PluginRecovery *PluginRuntimeRecovery
+	StatusCode            int
+	Message               string
+	DiagnosticID          string
+	PluginRecovery        *PluginRuntimeRecovery
+	NetworkStopInstanceID string
 }
 
 func (e *ResponseError) Error() string {
@@ -49,15 +50,20 @@ func readResponseError(resp *http.Response) error {
 		}
 	}
 	var payload struct {
-		Error        string `json:"error"`
-		DiagnosticID string `json:"diagnostic_id"`
+		Error                 string `json:"error"`
+		DiagnosticID          string `json:"diagnostic_id"`
+		NetworkStopInstanceID string `json:"network_stop_instance_id"`
 	}
 	if json.Unmarshal(limited[:min(len(limited), errorLimit)], &payload) == nil && strings.TrimSpace(payload.Error) != "" {
 		id := ""
 		if persistentOperationIDPattern.MatchString(payload.DiagnosticID) {
 			id = payload.DiagnosticID
 		}
-		return &ResponseError{StatusCode: resp.StatusCode, Message: payload.Error, DiagnosticID: id}
+		stopID := ""
+		if resp.StatusCode == http.StatusConflict && minecraftSelectedIDPattern.MatchString(payload.NetworkStopInstanceID) {
+			stopID = payload.NetworkStopInstanceID
+		}
+		return &ResponseError{StatusCode: resp.StatusCode, Message: payload.Error, DiagnosticID: id, NetworkStopInstanceID: stopID}
 	}
 	return &ResponseError{StatusCode: resp.StatusCode}
 }

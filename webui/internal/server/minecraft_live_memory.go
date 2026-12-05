@@ -14,14 +14,18 @@ const minecraftContainersGlancesURL = "http://127.0.0.1:61208/api/4/containers"
 var minecraftContainerName = regexp.MustCompile(`^minecraft-(jv-[a-z0-9]{6,12})$`)
 
 type minecraftLiveMemory struct {
-	ID         string   `json:"id"`
-	State      string   `json:"state,omitempty"`
-	CardHealth string   `json:"card_health,omitempty"`
-	StateClass string   `json:"state_class,omitempty"`
-	Running    *bool    `json:"running,omitempty"`
-	CanSwitch  *bool    `json:"can_switch,omitempty"`
-	UsageBytes *float64 `json:"usage_bytes,omitempty"`
-	LimitBytes *float64 `json:"limit_bytes,omitempty"`
+	ID           string   `json:"id"`
+	State        string   `json:"state,omitempty"`
+	RuntimeState string   `json:"runtime_state,omitempty"`
+	CardHealth   string   `json:"card_health,omitempty"`
+	StateClass   string   `json:"state_class,omitempty"`
+	Running      *bool    `json:"running,omitempty"`
+	CanSwitch    *bool    `json:"can_switch,omitempty"`
+	CanStart     *bool    `json:"can_start,omitempty"`
+	CanRestart   *bool    `json:"can_restart,omitempty"`
+	RecoveryStop *bool    `json:"recovery_stop,omitempty"`
+	UsageBytes   *float64 `json:"usage_bytes,omitempty"`
+	LimitBytes   *float64 `json:"limit_bytes,omitempty"`
 }
 
 // Decode individual fields so one malformed container cannot poison other rows.
@@ -52,9 +56,11 @@ func (a *App) minecraftServersLiveMemory(w http.ResponseWriter, r *http.Request)
 				status, err := lifecycle.MinecraftInstanceStatus(r.Context(), session, instance.ID)
 				if err == nil && status.ID == instance.ID {
 					var summary minecraftServerSummary
-					summary.setState(status.State)
+					summary.setState(minecraftControlState(status))
 					row.State, row.StateClass, row.CardHealth = summary.State, summary.StateClass, summary.CardHealth
+					row.RuntimeState = summary.RuntimeState
 					row.Running, row.CanSwitch = &summary.Running, &summary.CanSwitch
+					row.CanStart, row.CanRestart, row.RecoveryStop = &summary.CanStart, &summary.CanRestart, &summary.RecoveryStop
 				}
 			}
 			byID[row.ID] = len(result)

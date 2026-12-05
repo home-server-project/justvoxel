@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Não foi possível confirmar que o servidor está parado.",
+  "runtime.stop_review_again": "A confirmação expirou ou não corresponde mais à solicitação. Revise a parada novamente.",
+  "runtime.stop_before_keep": "Não foi possível verificar o contêiner atual. Pare o servidor antes de manter a versão atual.",
+  "runtime.restart_pending": "Reinicialização pendente",
+  "runtime.not_ready": "Servidor ainda não está pronto",
+  "runtime.stop_unknown": "Não é possível verificar se há jogadores em {name}. Parar o servidor pode desconectar jogadores conectados.",
+  "runtime.network_stop": "Não é possível verificar se há jogadores em {name}. Pare este servidor e selecione Aplicar novamente.",
+  "runtime.network_retry": "Servidor parado. Selecione Aplicar novamente.",
   "filebrowser.update.title": "Atualizações do contêiner",
   "filebrowser.update.installed": "Versão instalada:",
   "filebrowser.update.cached": "Versão da imagem em cache:",

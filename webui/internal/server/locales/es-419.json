@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "No se pudo verificar que el servidor esté detenido.",
+  "runtime.stop_review_again": "La confirmación venció o ya no coincide. Vuelve a revisar la detención.",
+  "runtime.stop_before_keep": "No se pudo verificar el contenedor actual. Detén el servidor antes de conservar la versión actual.",
+  "runtime.restart_pending": "Reinicio pendiente",
+  "runtime.not_ready": "Servidor aún no disponible",
+  "runtime.stop_unknown": "No se puede verificar si hay jugadores en {name}. Detener el servidor puede desconectar a quienes estén jugando.",
+  "runtime.network_stop": "No se puede verificar si hay jugadores en {name}. Detén este servidor y vuelve a seleccionar Aplicar.",
+  "runtime.network_retry": "Servidor detenido. Vuelve a seleccionar Aplicar.",
   "filebrowser.update.title": "Actualizaciones del contenedor",
   "filebrowser.update.installed": "Versión instalada:",
   "filebrowser.update.cached": "Versión de la imagen en caché:",

@@ -1173,7 +1173,7 @@ func TestMinecraftNetworkIncompleteStopNeverStartsConflictingLifecycle(t *testin
 	}
 }
 
-func TestMinecraftNetworkPartialStopFailureRestoresSafePeer(t *testing.T) {
+func TestMinecraftNetworkPreflightPlayerFailureDoesNotInterrupt(t *testing.T) {
 	f, c := networkTransactionFixture(t, true)
 	c.Members = []string{f.configs[0].ID, f.configs[1].ID}
 	for _, id := range c.Members {
@@ -1187,11 +1187,42 @@ func TestMinecraftNetworkPartialStopFailureRestoresSafePeer(t *testing.T) {
 		}
 		return original(ctx, command, args...)
 	}
-	if networkApply(context.Background(), f.backend, c) == nil {
-		t.Fatal("failed stop wave published")
+	var needsStop *networkParticipantNeedsStop
+	if err := networkApply(context.Background(), f.backend, c); !errors.As(err, &needsStop) || needsStop.id != c.Members[1] {
+		t.Fatal("unverified preflight did not identify the affected peer", err)
+	}
+	if h.published || len(h.starts) != 0 || len(h.stops) != 0 || len(h.signaled) != 0 {
+		t.Fatal("preflight interrupted a server or published changes", h.stops, h.starts, h.signaled)
+	}
+}
+
+func TestMinecraftNetworkPartialStopFailureRestoresSafePeer(t *testing.T) {
+	f, c := networkTransactionFixture(t, true)
+	c.Members = []string{f.configs[0].ID, f.configs[1].ID}
+	for _, id := range c.Members {
+		f.states[id], f.containers[id] = "active", "running"
+	}
+	h := networkLifecycleControls(f)
+	original := f.backend.command
+	unhealthy := c.Members[1]
+	failedSignals := 0
+	f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if command == "podman" && slices.Equal(args, []string{"kill", "--signal", "SIGUSR1", "minecraft-" + unhealthy}) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			failedSignals++
+			return nil, errors.New("mock graceful signal failure")
+		}
+		return original(ctx, command, args...)
+	}
+	if err := networkApply(context.Background(), f.backend, c); err == nil || failedSignals != 1 {
+		t.Fatal("expected failure during the shutdown wave after preflight", err, failedSignals)
 	}
 	if h.published || !reflect.DeepEqual(h.starts, c.Members[:1]) || !reflect.DeepEqual(h.stops, c.Members[:1]) {
 		t.Fatal("safe stopped peer was not restored", h.stops, h.starts)
+	}
+	if f.states[unhealthy] != "active" || f.containers[unhealthy] != "running" {
+		t.Fatal("unverified peer was changed during restoration", f.states[unhealthy], f.containers[unhealthy])
 	}
 }
 
@@ -1263,7 +1294,7 @@ func TestMinecraftNetworkJavaStartupReadinessStopsBothMembers(t *testing.T) {
 		}
 		if command == "systemctl" && (args[0] == "stop" || args[0] == "--no-block") {
 			id := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], "minecraft-"), ".service")
-			if instanceIDPattern.MatchString(id) && (!networkContains(c.Members, id) || attempts[id] != 3) {
+			if instanceIDPattern.MatchString(id) && (!networkContains(c.Members, id) || attempts[id] != 4) {
 				t.Fatal("interruption without verified selected players", id, attempts)
 			}
 		}
@@ -1292,7 +1323,7 @@ func TestMinecraftNetworkJavaStartupReadinessStopsBothMembers(t *testing.T) {
 			}
 		}
 		r, err := f.backend.readRecord(id)
-		if stops != 1 || attempts[id] != 3 || f.states[id] != "active" || f.containers[id] != "running" || err != nil || !r.NetworkMember {
+		if stops != 1 || attempts[id] != 4 || f.states[id] != "active" || f.containers[id] != "running" || err != nil || !r.NetworkMember {
 			t.Fatal("member was not safely stopped, published and restarted", id, stops, attempts[id], err)
 		}
 	}

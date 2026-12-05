@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Server tidak dapat dipastikan sudah berhenti.",
+  "runtime.stop_review_again": "Konfirmasi kedaluwarsa atau sudah tidak sesuai. Tinjau kembali penghentian server.",
+  "runtime.stop_before_keep": "Kontainer saat ini tidak dapat diverifikasi. Hentikan server sebelum mempertahankan versi saat ini.",
+  "runtime.restart_pending": "Menunggu mulai ulang",
+  "runtime.not_ready": "Server belum siap",
+  "runtime.stop_unknown": "Kehadiran pemain di {name} tidak dapat dipastikan. Menghentikan server dapat memutus sambungan pemain.",
+  "runtime.network_stop": "Kehadiran pemain di {name} tidak dapat dipastikan. Hentikan server ini, lalu pilih Terapkan lagi.",
+  "runtime.network_retry": "Server telah dihentikan. Pilih Terapkan lagi.",
   "filebrowser.update.title": "Pembaruan kontainer",
   "filebrowser.update.installed": "Versi terpasang:",
   "filebrowser.update.cached": "Versi image yang tersimpan:",

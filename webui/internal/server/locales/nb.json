@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Det kunne ikke bekreftes at serveren har stoppet.",
+  "runtime.stop_review_again": "Bekreftelsen er utløpt eller samsvarer ikke lenger med forespørselen. Se gjennom stoppforespørselen på nytt.",
+  "runtime.stop_before_keep": "Gjeldende container kunne ikke verifiseres. Stopp serveren før du beholder gjeldende versjon.",
+  "runtime.restart_pending": "Venter på omstart",
+  "runtime.not_ready": "Serveren er ikke klar",
+  "runtime.stop_unknown": "Det er ikke mulig å bekrefte om spillere er tilkoblet {name}. Hvis du stopper serveren, kan tilkoblede spillere bli koblet fra.",
+  "runtime.network_stop": "Det er ikke mulig å bekrefte om spillere er tilkoblet {name}. Stopp serveren, og velg deretter Bruk på nytt.",
+  "runtime.network_retry": "Serveren er stoppet. Velg Bruk på nytt.",
   "filebrowser.update.title": "Containeroppdateringer",
   "filebrowser.update.installed": "Installert versjon:",
   "filebrowser.update.cached": "Versjon av lokalt lagret image:",

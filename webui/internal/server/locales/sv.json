@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Det gick inte att bekräfta att servern är stoppad.",
+  "runtime.stop_review_again": "Bekräftelsen har löpt ut eller motsvarar inte längre begäran. Granska stoppet igen.",
+  "runtime.stop_before_keep": "Den aktuella containern kunde inte verifieras. Stoppa servern innan du behåller den aktuella versionen.",
+  "runtime.restart_pending": "Väntar på omstart",
+  "runtime.not_ready": "Servern är inte redo",
+  "runtime.stop_unknown": "Det går inte att kontrollera om spelare är anslutna till {name}. Om du stoppar servern kan anslutna spelare kopplas från.",
+  "runtime.network_stop": "Det går inte att kontrollera om spelare är anslutna till {name}. Stoppa servern och välj sedan Verkställ igen.",
+  "runtime.network_retry": "Servern har stoppats. Välj Verkställ igen.",
   "filebrowser.update.title": "Containeruppdateringar",
   "filebrowser.update.installed": "Installerad version:",
   "filebrowser.update.cached": "Version av lokalt sparad avbildning:",

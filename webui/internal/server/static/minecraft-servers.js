@@ -321,20 +321,25 @@
   };
   globalThis.justVoxelPluginRuntimeRecovery = {matches: matchesRecovery, open: openRecovery};
 
+  const cardOperations = new WeakMap();
+
   function initializeLiveMemory(list, cards) {
     const history = new Map();
     const validBytes = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
     const format = bytes => bytes >= 1024 ** 3
       ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
       : `${Math.round(bytes / 1024 ** 2)} MB`;
-    const update = rows => {
+    const update = (rows, operations) => {
       const byID = new Map(rows.filter(row => row && /^jv-[a-z0-9]{6,12}$/.test(row.id)).map(row => [row.id, row]));
       const now = Date.now();
       for (const card of cards()) {
         const row = byID.get(card.dataset.serverId);
         const tile = card.querySelector('[data-server-ram]');
-        if (row && typeof row.state === 'string' && typeof row.state_class === 'string'
-            && typeof row.running === 'boolean' && typeof row.can_switch === 'boolean') {
+        const operation = cardOperations.get(card);
+        if (operations.has(card) && operations.get(card) === operation && !operation?.pending
+            && row && typeof row.state === 'string' && typeof row.runtime_state === 'string' && typeof row.state_class === 'string'
+            && typeof row.running === 'boolean' && typeof row.can_switch === 'boolean'
+            && typeof row.can_start === 'boolean' && typeof row.can_restart === 'boolean' && typeof row.recovery_stop === 'boolean') {
           if (['neutral', 'success', 'warning', 'error'].includes(row.card_health)) {
             for (const health of ['neutral', 'success', 'warning', 'error']) card.classList.toggle(`minecraft-server-health-${health}`, health === row.card_health);
           }
@@ -343,12 +348,24 @@
             status.textContent = jvS(row.state);
             status.className = `minecraft-server-state ${row.state_class}`;
           }
+          const configured = card.dataset.serverConfigured === 'true';
+          const recoveryStop = configured && row.recovery_stop;
           const running = card.querySelector('[data-server-running]');
           if (running) {
             running.checked = row.running;
-            running.disabled = !(row.can_switch || (card.dataset.networkMember === 'true' && row.state === 'Failed'));
+            running.disabled = !configured || !(row.can_switch || (card.dataset.networkMember === 'true' && row.can_start));
+            if (recoveryStop) running.dataset.recoveryStop = '';
+            else delete running.dataset.recoveryStop;
+            const stopSwitch = recoveryStop && row.running;
+            const label = card.querySelector('[data-server-running-label]');
+            if (label) label.textContent = stopSwitch ? jvT("ui.cae7d57bc067") : jvT("ui.06b0ab106202");
+            running.ariaLabel = stopSwitch ? jvT("ui.cae7d57bc067") : jvT("ui.17e2f3cb13b3", {name: card.dataset.serverName});
           }
-          if (tile) tile.dataset.serverState = row.state;
+          const stop = card.querySelector('[data-server-recovery-stop]');
+          if (stop) stop.hidden = !(recoveryStop && row.can_start);
+          const restart = card.querySelector('[data-server-restart]');
+          if (restart) restart.hidden = !(configured && row.can_restart);
+          if (tile) tile.dataset.serverState = row.runtime_state;
         }
         if (!tile) continue;
         const value = tile.querySelector('[data-server-ram-value]');
@@ -356,7 +373,7 @@
         const id = card.dataset.serverId;
         graph.replaceChildren();
         // Only authoritative lifecycle state can declare a stop.
-        if (tile.dataset.serverState === 'Stopped') {
+        if (tile.dataset.serverState === 'stopped') {
           value.textContent = '---';
           history.delete(id);
           continue;
@@ -386,6 +403,8 @@
       if (!list.isConnected) { clearInterval(timer); return; }
       if (pending) return;
       pending = true;
+      // A response can arrive after a control operation or a card replacement.
+      const operations = new Map(cards().map(card => [card, cardOperations.get(card)]));
       try {
         const response = await fetch('/api/minecraft/servers/live-memory', {
           credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'},
@@ -393,9 +412,9 @@
         if (!response.ok || response.redirected) throw new Error(jvT("ui.dbcb2af9750b"));
         const rows = await response.json();
         if (!Array.isArray(rows)) throw new Error(jvT("ui.a0910cc5d920"));
-        if (list.isConnected) update(rows);
+        if (list.isConnected) update(rows, operations);
       } catch (_) {
-        if (list.isConnected) update([]);
+        if (list.isConnected) update([], operations);
       } finally {
         pending = false;
         if (!list.isConnected) clearInterval(timer);
@@ -408,6 +427,7 @@
     const id = card.dataset.serverId;
     const inventory = root.querySelector('[data-server-csrf]');
     if (!inventory || !/^jv-[a-z0-9]{6,12}$/.test(id)) return;
+    const isCurrent = () => card.isConnected && card.dataset.serverId === id && !isArranging();
     const csrf = inventory.dataset.serverCsrf;
     const selected = path => path + (path.includes('?') ? '&' : '?') + new URLSearchParams({server: id});
     const settingsURL = selected('/?workspace=minecraft');
@@ -438,10 +458,11 @@
     };
     let pending = false;
     const controls = Array.from(card.querySelectorAll('input, button'));
-    const originalDisabled = new Map(controls.map(control => [control, control.disabled]));
     const operation = async (action, {connect = false} = {}) => {
       if (pending || isArranging()) return;
       pending = true;
+      cardOperations.set(card, {pending: true});
+      const originalDisabled = new Map(controls.map(control => [control, control.disabled]));
       controls.forEach(control => { control.disabled = true; });
       feedback(jvT("ui.3329a9bb48b9"), false, false, false, true);
       try { await action(); }
@@ -450,6 +471,7 @@
         const notice = root.querySelector('[data-server-feedback]');
         if (notice?.dataset?.notification === "busy") feedback('');
         pending = false;
+        cardOperations.set(card, {pending: false});
         controls.forEach(control => { control.disabled = originalDisabled.get(control); });
       }
     };
@@ -464,7 +486,9 @@
     running?.addEventListener('change', () => {
       const requested = running.checked;
       running.checked = !requested;
-      if (!requested && card.dataset.networkMember === 'true') {
+      if (running.disabled || !isCurrent()) return;
+      const recoveryStop = !requested && Object.hasOwn(running.dataset, 'recoveryStop');
+      if (!requested && card.dataset.networkMember === 'true' && !recoveryStop) {
         feedback(jvT("ui.ceadef34e4b9"), false, false, true);
         return;
       }
@@ -476,9 +500,12 @@
             status.textContent = requested ? jvT("ui.aeed4d26bb5f") : jvT("ui.a71ee1d4ac5c");
             status.className = 'minecraft-server-state warning';
           }
-          const result = await request('/api/minecraft/servers/lifecycle', {method: "POST", body: new URLSearchParams({csrf, action: requested ? 'start' : 'stop'})}, '');
-          if (result.recovery) recovery = result.recovery;
-          else if (!result.ok) throw new Error(jvT("ui.bd44764996e3"));
+          const lifecycle = body => request('/api/minecraft/servers/lifecycle', {method: "POST", body}, '');
+          const result = recoveryStop
+            ? await globalThis.justVoxelStopServer({id, csrf, isCurrent, request: lifecycle})
+            : await lifecycle(new URLSearchParams({csrf, action: requested ? 'start' : 'stop'}));
+          if (result?.recovery) recovery = result.recovery;
+          else if (result && !result.ok) throw new Error(jvT("ui.bd44764996e3"));
         });
         if (recovery) openRecovery({recovery, id, csrf, selected, request, refresh});
       });
@@ -502,6 +529,12 @@
         });
         if (review) feedback(jvT("ui.35de87951c7e"), false, true);
       });
+    });
+    const stop = card.querySelector('[data-server-recovery-stop]');
+    stop?.addEventListener('click', () => {
+      if (stop.hidden || stop.disabled || !isCurrent()) return;
+      closeMenu();
+      operation(() => mutate(() => globalThis.justVoxelStopServer({id, csrf, isCurrent})));
     });
     card.querySelector('[data-server-restart]')?.addEventListener('click', () => {
       closeMenu();

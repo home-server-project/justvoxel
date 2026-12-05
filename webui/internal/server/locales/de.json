@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Es konnte nicht bestätigt werden, dass der Server gestoppt ist.",
+  "runtime.stop_review_again": "Die Bestätigung ist abgelaufen oder gilt nicht mehr. Prüfe Stoppen erneut.",
+  "runtime.stop_before_keep": "Der aktuelle Container konnte nicht überprüft werden. Stoppe den Server, bevor du die aktuelle Version beibehältst.",
+  "runtime.restart_pending": "Neustart ausstehend",
+  "runtime.not_ready": "Server nicht bereit",
+  "runtime.stop_unknown": "Es lässt sich nicht prüfen, ob Spieler auf {name} verbunden sind. Beim Stoppen des Servers können Verbindungen getrennt werden.",
+  "runtime.network_stop": "Es lässt sich nicht prüfen, ob Spieler auf {name} verbunden sind. Stoppe diesen Server und wähle erneut Anwenden.",
+  "runtime.network_retry": "Der Server ist gestoppt. Wähle erneut Anwenden.",
   "filebrowser.update.title": "Container-Updates",
   "filebrowser.update.installed": "Installierte Version:",
   "filebrowser.update.cached": "Version des lokal gespeicherten Images:",

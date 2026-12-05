@@ -257,13 +257,14 @@ test('dynamic inventory initialization is idempotent', () => {
 });
 
 // Exercise the production card coordination without starting the whole dashboard.
-function cardHarness({member = false, responses = [], bootChecked = false, runningChecked = false, connected = true, helperAvailable = true, launcherAvailable = true} = {}) {
-  const card = new Element('card', {serverId: ids[1], serverName: 'Kids Creative', networkMember: String(member)});
+function cardHarness({member = false, responses = [], liveResponses = [], bootChecked = false, runningChecked = false, connected = true, helperAvailable = true, launcherAvailable = true} = {}) {
+  const card = new Element('card', {serverId: ids[1], serverName: 'Kids Creative', networkMember: String(member), serverConfigured: 'true'});
   card.isConnected = connected;
   const status = card.appendChild(new Element('.minecraft-server-state'));
   status.textContent = runningChecked ? 'Running' : 'Stopped';
   status.className = 'minecraft-server-state ' + (runningChecked ? 'success' : 'error');
   const running = card.appendChild(new Element('[data-server-running]')); running.checked = runningChecked;
+  const runningLabel = card.appendChild(new Element('[data-server-running-label]'));
   const boot = card.appendChild(new Element('[data-server-boot]')); boot.checked = bootChecked;
   const restart = card.appendChild(new Element('[data-server-restart]'));
   const remove = card.appendChild(new Element('[data-server-delete]'));
@@ -289,6 +290,7 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
   const selectionEvents = [];
   const location = {href: `https://justvoxel.test/?workspace=minecraft-servers&server=${ids[0]}&operation=stale`, origin: 'https://justvoxel.test', search: `?workspace=minecraft-servers&server=${ids[0]}&operation=stale`};
   let refreshes = 0;
+  let poll;
   const inventoryRoot = {
     querySelector: selector => selector === '[data-server-csrf]' ? {dataset: {serverCsrf: 'csrf-token'}} : feedback,
     justVoxelRefreshServers: async () => {
@@ -318,6 +320,7 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     return node;
   };
   const context = vm.createContext({URLSearchParams,
+    setInterval(callback) { poll = callback; return 1; }, clearInterval() {},
     location,
     URL,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
@@ -329,6 +332,11 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
         launcherAvailable ? {click() { assert.equal(menu.open, false); launches.push(selector); }} : null},
     justVoxelOpenDeleteServer: options => deletes.push(options),
     fetch: async (url, options) => {
+      if (url === '/api/minecraft/servers/live-memory') {
+        const response = liveResponses.shift();
+        const rows = await (typeof response === 'function' ? response() : response);
+        return {ok: true, redirected: false, json: async () => rows};
+      }
       calls.push({url, body: options.body});
       const response = responses.shift() ?? {ok: true};
       const result = await (typeof response === 'function' ? response() : response);
@@ -346,12 +354,11 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     selections.push(args);
     return selectServer(...args);
   } : undefined;
-  const start = source.indexOf('  function initializeCard(');
   const end = source.indexOf("  window.addEventListener?.('resize'");
   const recoveryStart = source.indexOf('  const matchesRecovery =');
-  const recoveryEnd = source.indexOf('  function initializeLiveMemory(');
-  vm.runInContext(source.slice(recoveryStart, recoveryEnd) + source.slice(start, end) +
-    '\nglobalThis.initialize = initializeCard;', context);
+  const stopStart = app.indexOf('globalThis.justVoxelStopServer =');
+  vm.runInContext(app.slice(stopStart, app.indexOf('document.addEventListener("submit"', stopStart)) +
+    source.slice(recoveryStart, end) + '\nglobalThis.initialize = initializeCard; globalThis.initializeLive = initializeLiveMemory;', context);
   let arranging = false;
   context.initialize(card, inventoryRoot, () => arranging);
   const fire = (control, type, fields = {}) => {
@@ -360,7 +367,9 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     for (const {handler} of control.listeners[type] || []) handler(event);
     return event;
   };
-  return {card, status, running, boot, restart, remove, invite, feedback, calls, deletes, dialogs, menu, links, guide, selections, launches, copied, context, location, dashboard, dropdowns, selectionEvents,
+  return {card, status, running, runningLabel, boot, restart, remove, invite, feedback, calls, deletes, dialogs, menu, links, guide, selections, launches, copied, context, location, dashboard, dropdowns, selectionEvents,
+    startLive: () => context.initializeLive({isConnected: true}, () => [card]),
+    poll: () => poll(),
     fire, arrange: () => { arranging = true; }, refreshes: () => refreshes,
     // operation() runs asynchronously from the native change/click handler.
     settle: async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); },
@@ -379,6 +388,7 @@ test('card running switch reverts until authoritative refresh, posts only start/
     assert.equal(f.calls[0].url, '/api/minecraft/servers/lifecycle?server=jv-kids001');
     assert.equal(f.calls[0].body.get('action'), current ? 'stop' : 'start');
     assert.equal(f.calls[0].body.get('csrf'), 'csrf-token');
+    assert.equal(f.calls[0].body.has('review_stop'), false);
     assert.equal(f.refreshes(), 1);
   }
 });
@@ -602,7 +612,7 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   for (const name of ['storage-action-menu', 'storage-action-menu-popover', 'storage-action-danger']) assert.ok(template.includes(name));
   assert.match(template, />⋯<\/summary>/);
   assert.doesNotMatch(template, />\.\.\.<\/summary>|<span>Server<\/span>|Enabled ·/);
-  assert.match(template, /<span>Server running<\/span>/);
+  assert.match(template, /<span data-server-running-label>{{if and \.RecoveryStop \.Running}}Stop{{else}}Server running{{end}}<\/span>/);
   assert.match(template, /<span>{{if \.NetworkMember}}Bedrock via Network{{else}}Bedrock port{{end}}<\/span><strong>{{if \.ConnectionAvailable}}{{if \.ConnectionBedrockEnabled}}{{\.ConnectionBedrockPort}}{{else}}Disabled{{end}}{{else}}Unavailable{{end}}<\/strong>/);
   for (const page of [template, header]) assert.ok(page.includes('href="/static/storage-browser.css"'));
   assert.doesNotMatch(css, /minecraft-server-more>summary/);
@@ -843,10 +853,16 @@ test('Minecraft menu scopes a full separator before the success/danger action gr
   const css = readFileSync(`${root}static/minecraft-servers.css`, 'utf8');
   const menu = template.slice(template.indexOf('class="storage-action-menu-popover'), template.indexOf('</details>'));
   let previous = -1;
-  for (const token of ['>Settings<', '>Backups<', '>Update<', '>Plugins &amp; Mods<', '>Invite friends<', '>How to connect<', '<hr>', '{{if .CanRestart}}', '>Restart<', '>Delete server<']) {
+  for (const token of ['>Settings<', '>Backups<', '>Update<', '>Plugins &amp; Mods<', '>Invite friends<', '>How to connect<', 'data-server-port-forwarding', '<hr>', '>Stop<', '>Restart<', '>Delete server<']) {
     const index = menu.indexOf(token);
     assert.ok(index > previous, token); previous = index;
   }
+  const actionGroup = menu.slice(menu.indexOf('<hr>')).split('\n').map(line => line.trim()).filter(Boolean);
+  assert.deepEqual(actionGroup.slice(0, 3), [
+    '<hr>',
+    '<button type="button" data-server-recovery-stop{{if not (and .RecoveryStop .CanStart)}} hidden{{end}}>Stop</button>',
+    '<button type="button" data-server-restart{{if not .CanRestart}} hidden{{end}}>Restart</button>',
+  ]);
   assert.match(css, /\.minecraft-server-more \.minecraft-server-more-items>hr \{[^}]*width: 100%;[^}]*height: 0;[^}]*border: 0;[^}]*border-top: 1px solid var\(--jv-border\)/);
   for (const [action, color] of [['restart', 'success'], ['delete', 'error']]) {
     assert.match(css, new RegExp(`\\.minecraft-server-more \\.minecraft-server-more-items>\\[data-server-${action}\\]\\s*\\{[^}]*\\bcolor:\\s*var\\(--jv-${color}\\);[^}]*\\}`));
@@ -872,13 +888,13 @@ test('Migration is scoped per server and the global Import launcher is removed',
 function liveMemoryHarness(states = ['Running', 'Running', 'Stopped', 'Starting']) {
   const list = {isConnected: true};
   const cards = states.map((state, index) => {
-    const card = new Element('card', {serverId: ids[index] || 'jv-start01'});
+    const card = new Element('card', {serverId: ids[index] || 'jv-start01', serverName: 'Test Server', serverConfigured: 'true'});
     const status = card.appendChild(new Element('.minecraft-server-state'));
     status.textContent = state;
     card.appendChild(new Element('[data-server-running]'));
     const menu = card.appendChild(new Element('details')); menu.open = true;
     const boot = card.appendChild(new Element('[data-server-boot]')); boot.checked = true;
-    const tile = card.appendChild(new Element('[data-server-ram]', {serverState: state}));
+    const tile = card.appendChild(new Element('[data-server-ram]', {serverState: state.toLowerCase()}));
     tile.appendChild(new Element('[data-server-ram-value]'));
     const graph = tile.appendChild(new Element('[data-server-ram-graph]'));
     graph.replaceChildren = () => { graph.children = []; };
@@ -906,7 +922,7 @@ function liveMemoryHarness(states = ['Running', 'Running', 'Stopped', 'Starting'
     clearInterval: id => cleared.push(id),
     list, cards: () => cards,
   });
-  const start = source.indexOf('  function initializeLiveMemory(');
+  const start = source.indexOf('  const cardOperations =');
   const end = source.indexOf('  function initializeCard(', start);
   vm.runInContext(source.slice(start, end) + '\nglobalThis.initialize = () => initializeLiveMemory(list, cards);', context);
   const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -940,7 +956,7 @@ test('one immediate authenticated RAM read serves all cards, then one 2000 ms ti
   assert.ok(f.points(3), 'transitional state may have live RAM');
   assert.equal(f.points(0), '112,3 116,3');
   assert.equal(f.points(1), '112,0 116,0', 'geometry clamps; displayed usage is measured');
-  f.cards[2].querySelector('[data-server-ram]').dataset.serverState = 'Running';
+  f.cards[2].querySelector('[data-server-ram]').dataset.serverState = 'running';
   f.responses.push(rows); await f.tick();
   assert.equal(f.points(2), undefined, 'stopped history must be empty when a new live run begins');
 });
@@ -1005,13 +1021,85 @@ test('disconnection stops the shared timer and outstanding reads never update re
   assert.equal(replacement.intervals.length, 1);
 });
 
-const stateRow = (id, state, state_class, running, can_switch, card_health) => ({id, state, state_class, running, can_switch, card_health});
+const stateRow = (id, state, state_class, running, can_switch, card_health, fields = {}) => ({
+  id, state, state_class, running, can_switch, card_health,
+  runtime_state: state.toLowerCase(), can_start: state === 'Stopped' || state === 'Failed',
+  can_restart: state === 'Running', recovery_stop: ['Starting', 'Restart pending', 'Failed'].includes(state),
+  ...fields,
+});
+
+for (const [display, runtimeState] of [['Starting', 'starting'], ['Restart pending', 'restart_pending']]) {
+  test(`an open Network server card offers reviewed Stop when it enters ${display}`, async () => {
+    const startup = stateRow(ids[1], display, 'warning', true, true, 'warning', {runtime_state: runtimeState});
+    const healthy = stateRow(ids[1], 'Running', 'success', true, true, 'success');
+    let finishStop, finishPoll;
+    const f = cardHarness({
+      member: true, runningChecked: true,
+      liveResponses: [[healthy], [startup], () => new Promise(resolve => { finishPoll = resolve; }), [healthy]],
+      responses: [() => new Promise(resolve => { finishStop = resolve; })],
+    });
+    f.startLive();
+    await f.settle();
+    assert.equal(f.runningLabel.textContent, 'Server running');
+    await f.poll();
+    assert.equal(f.status.textContent, display);
+    assert.equal(f.running.checked, true);
+    assert.equal(f.running.disabled, false);
+    assert.equal(f.runningLabel.textContent, 'Stop');
+    assert.equal(f.running.ariaLabel, 'Stop');
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), true);
+    assert.equal(f.restart.hidden, true);
+
+    const poll = f.poll();
+    f.running.checked = false;
+    f.fire(f.running, 'change');
+    assert.equal(f.running.disabled, true);
+    assert.equal(f.status.textContent, 'Stopping');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url, '/api/minecraft/servers/lifecycle?server=jv-kids001');
+    assert.equal(f.calls[0].body.get('review_stop'), 'yes');
+    assert.equal(f.calls[0].body.get('action'), 'stop');
+    assert.equal(f.calls[0].body.has('stop_confirmation'), false);
+    finishPoll([healthy]);
+    await poll;
+    assert.equal(f.status.textContent, 'Stopping');
+    assert.equal(f.running.disabled, true);
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), true);
+    finishStop({ok: true, id: ids[1], action: 'stop'});
+    await f.settle();
+
+    await f.poll();
+    assert.equal(f.status.textContent, 'Running');
+    assert.equal(f.runningLabel.textContent, 'Server running');
+    assert.equal(f.running.ariaLabel, 'Server running for Kids Creative');
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), false);
+    assert.equal(f.restart.hidden, false);
+    f.running.checked = false;
+    f.fire(f.running, 'change');
+    await f.settle();
+    assert.equal(f.running.checked, true);
+    assert.equal(f.calls.length, 1, 'healthy Network server refused an ordinary Stop');
+  });
+}
+
+test('live runtime evidence cannot enable controls for a card with unverified configuration', async () => {
+  const f = liveMemoryHarness(['Stopped']);
+  const card = f.cards[0];
+  card.dataset.serverConfigured = 'false';
+  f.responses.push([stateRow(ids[0], 'Starting', 'warning', true, true, 'warning')]);
+  f.start();
+  await f.settle();
+  const running = card.querySelector('[data-server-running]');
+  assert.equal(running.disabled, true);
+  assert.equal(Object.hasOwn(running.dataset, 'recoveryStop'), false);
+});
 
 for (const transition of [
   ['Starting', stateRow(ids[0], 'Running', 'success', true, true, 'success'), 'Unavailable'],
   ['Stopping', stateRow(ids[0], 'Stopped', 'error', false, true, 'neutral'), '---'],
   ['Running', stateRow(ids[0], 'Failed', 'error', false, false, 'error'), 'Unavailable'],
-  ['Stopped', stateRow(ids[0], 'Starting', 'warning', false, false, 'warning'), 'Unavailable'],
+  ['Stopped', stateRow(ids[0], 'Starting', 'warning', true, true, 'warning'), 'Unavailable'],
+  ['Stopped', stateRow(ids[0], 'Restart pending', 'warning', true, true, 'warning', {runtime_state: 'restart_pending'}), 'Unavailable'],
 ]) {
   test(`live lifecycle updates ${transition[0]} -> ${transition[1].state} in place without RAM`, async () => {
     const [initial, row, ram] = transition;
@@ -1030,7 +1118,8 @@ for (const transition of [
     assert.equal(status.className, `minecraft-server-state ${row.state_class}`);
     assert.equal(running.checked, row.running);
     assert.equal(running.disabled, !row.can_switch);
-    assert.equal(tile.dataset.serverState, row.state);
+    assert.equal(Object.hasOwn(running.dataset, 'recoveryStop'), row.recovery_stop);
+    assert.equal(tile.dataset.serverState, row.runtime_state);
     assert.equal(f.value(0), ram);
     assert.equal(f.points(0), undefined);
     assert.equal(card.querySelector('details').open, true);
@@ -1042,18 +1131,18 @@ for (const transition of [
 
 test('live lifecycle and RAM share one response and preserve graph history across Starting -> Running', async () => {
   const f = liveMemoryHarness(['Stopped']);
-  const row = (state, running, canSwitch, usage) => [{
-    ...stateRow(ids[0], state, running ? 'success' : 'warning', running, canSwitch),
+  const row = (state, stateClass, usage) => [{
+    ...stateRow(ids[0], state, stateClass, true, true, stateClass),
     ...memoryRow(ids[0], usage, 100),
   }];
-  f.responses.push(row('Starting', false, false, 25)); f.start(); await f.settle();
+  f.responses.push(row('Starting', 'warning', 25)); f.start(); await f.settle();
   assert.equal(f.value(0), '0 MB');
-  f.responses.push(row('Running', true, true, 50)); await f.tick();
+  f.responses.push(row('Running', 'success', 50)); await f.tick();
   assert.equal(f.points(0), '112,9 116,6');
   f.responses.push([stateRow(ids[0], 'Stopped', 'error', false, true, 'neutral')]); await f.tick();
   assert.equal(f.value(0), '---');
   assert.equal(f.points(0), undefined);
-  f.responses.push(row('Running', true, true, 50)); await f.tick();
+  f.responses.push(row('Running', 'success', 50)); await f.tick();
   assert.equal(f.points(0), undefined, 'stopped history is cleared');
 });
 
@@ -1065,7 +1154,7 @@ test('memory-only rows and poll failures never infer or overwrite lifecycle stat
     f.responses.push(response); await f.tick();
     assert.equal(f.cards[0].querySelector('.minecraft-server-state').textContent, 'Running');
     assert.equal(f.cards[0].querySelector('[data-server-running]').checked, true);
-    assert.equal(f.cards[0].querySelector('[data-server-ram]').dataset.serverState, 'Running');
+    assert.equal(f.cards[0].querySelector('[data-server-ram]').dataset.serverState, 'running');
   }
 });
 

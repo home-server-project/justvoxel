@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "서버가 중지되었는지 확인할 수 없습니다.",
+  "runtime.stop_review_again": "중지 확인이 만료되었거나 현재 요청과 일치하지 않습니다. 중지 작업을 다시 검토하세요.",
+  "runtime.stop_before_keep": "현재 컨테이너를 확인할 수 없습니다. 현재 버전을 유지하기 전에 서버를 중지하세요.",
+  "runtime.restart_pending": "다시 시작 대기 중",
+  "runtime.not_ready": "서버 준비 중",
+  "runtime.stop_unknown": "{name}에 접속 중인 플레이어가 있는지 확인할 수 없습니다. 서버를 중지하면 접속 중인 플레이어의 연결이 끊길 수 있습니다.",
+  "runtime.network_stop": "{name}에 접속 중인 플레이어가 있는지 확인할 수 없습니다. 이 서버를 중지한 다음 적용을 다시 선택하세요.",
+  "runtime.network_retry": "서버가 중지되었습니다. 적용을 다시 선택하세요.",
   "filebrowser.update.title": "컨테이너 업데이트",
   "filebrowser.update.installed": "설치된 버전:",
   "filebrowser.update.cached": "캐시된 이미지 버전:",

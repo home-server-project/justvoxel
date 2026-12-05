@@ -121,7 +121,7 @@ func newFailedUpdateSafetyFixture(t *testing.T, scenario string) *failedUpdateSa
 			t.Fatalf("proof inherited expired update context: %v", err)
 		}
 		switch {
-		case executable == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState", "--", "minecraft-" + id + ".service"}):
+		case executable == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-" + id + ".service"}):
 			if scenario == "unavailable" {
 				return nil, errors.New("systemd unavailable")
 			}

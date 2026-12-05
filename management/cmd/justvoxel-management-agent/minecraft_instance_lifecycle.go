@@ -19,15 +19,27 @@ var instanceFirewallZonePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var instancePlayerListPattern = regexp.MustCompile(`^There are ([0-9]+) of a max of ([0-9]+) players online:?[ \t]*([^\r\n]*)$`)
 
 type instanceRuntimeStatus struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	StartOnBoot bool   `json:"start_on_boot"`
-	Message     string `json:"message,omitempty"`
+	ID                 string `json:"id"`
+	State              string `json:"state"`
+	StartOnBoot        bool   `json:"start_on_boot"`
+	Message            string `json:"message,omitempty"`
+	ConsoleUnavailable bool   `json:"console_unavailable,omitempty"`
 
-	// State can also be "failed" for a service that systemd still considers active.
+	// Only a failed unit with a quiescent container and no job is resettable.
 	resettableFailure bool
+	inactiveFailure   bool
+	containerRunning  bool
 	// Separate systemd, podman ps and inspect calls can straddle container exit.
 	shutdownObservationTransient bool
+}
+
+func instanceRestartPending(substate string) bool {
+	switch substate {
+	case "dead-before-auto-restart", "failed-before-auto-restart", "auto-restart", "auto-restart-queued":
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (instanceRuntimeStatus, error) {
@@ -35,7 +47,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 	if !instanceIDPattern.MatchString(id) {
 		return result, errInstanceID
 	}
-	output, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState", "--", "minecraft-"+id+".service")
+	output, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-"+id+".service")
 	if err != nil {
 		return result, instanceRuntimeFailure("Systemd instance state is unavailable.")
 	}
@@ -55,15 +67,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 		return result, instanceRuntimeFailure("Generated instance unit is unavailable or invalid.")
 	}
 	switch props["ActiveState"] {
-	case "activating":
-		result.State = "starting"
-		return result, nil
-	case "deactivating":
-		result.State = "stopping"
-		return result, nil
-	case "failed":
-		// Confirm the container is not still running before permitting recovery.
-	case "active", "inactive":
+	case "activating", "deactivating", "failed", "active", "inactive":
 	default:
 		return result, instanceRuntimeFailure("Instance service state is unavailable.")
 	}
@@ -102,43 +106,53 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 			return result, instanceRuntimeFailure("Instance container inspection is invalid.")
 		}
 	}
+	idle := systemdJobIdle([]byte(props["Job"]), nil)
 	if props["LoadState"] == "not-found" {
-		if containerState != "absent" {
-			return result, instanceRuntimeFailure("Container exists without its configured service.")
+		if containerState != "absent" || !idle {
+			return result, instanceRuntimeFailure("Container or queued job exists without its configured service.")
 		}
 		result.State = "configured"
 		return result, nil
 	}
 	result.shutdownObservationTransient = containerState == "stopping" || containerState == "removing"
-	if props["ActiveState"] == "failed" {
-		if containerState == "running" || containerState == "paused" || containerState == "stopping" {
-			return result, instanceRuntimeFailure("Failed service still has a live container.")
+	result.containerRunning = containerState == "running"
+	quiescent := containerState == "absent" || containerState == "exited" || containerState == "stopped" || containerState == "created"
+	if !quiescent && containerState != "running" && containerState != "paused" && containerState != "starting" && containerState != "stopping" && containerState != "removing" && containerState != "restarting" {
+		return result, instanceRuntimeFailure("Instance container state is invalid.")
+	}
+	switch {
+	case props["ActiveState"] == "deactivating":
+		result.State = "stopping"
+	case instanceRestartPending(props["SubState"]):
+		result.State = "restart_pending"
+	case props["ActiveState"] == "activating":
+		result.State = "starting"
+	case !idle:
+		result.State = "transitioning"
+	case props["ActiveState"] == "failed":
+		if !quiescent {
+			return result, instanceRuntimeFailure("Failed service still has a live or transitioning container.")
 		}
 		result.State = "failed"
-		switch containerState {
-		case "absent", "exited", "stopped", "created":
-			result.resettableFailure = true
-		}
-		return result, nil
-	}
-	if props["ActiveState"] == "active" {
-		if containerState != "running" {
+		result.resettableFailure = true
+	case props["ActiveState"] == "active" && !quiescent && containerState != "running":
+		result.State = "transitioning"
+	case props["ActiveState"] == "active":
+		if containerState == "running" {
+			result.State = "running"
+		} else {
 			result.State = "failed"
 			result.shutdownObservationTransient = result.shutdownObservationTransient ||
 				containerState == "absent" || containerState == "exited" || containerState == "stopped"
-		} else {
-			result.State = "running"
 		}
-	} else {
-		switch containerState {
-		case "absent", "exited", "stopped", "created":
-			result.State = "stopped"
-			if containerState == "exited" && containerExit != 0 {
-				result.State = "failed"
-				result.shutdownObservationTransient = true
-			}
-		default:
-			return result, instanceRuntimeFailure("Container state disagrees with the stopped service.")
+	case !quiescent:
+		return result, instanceRuntimeFailure("Container state disagrees with the stopped service.")
+	default:
+		result.State = "stopped"
+		if containerState == "exited" && containerExit != 0 {
+			result.State = "failed"
+			result.inactiveFailure = true
+			result.shutdownObservationTransient = true
 		}
 	}
 	return result, nil
@@ -404,7 +418,7 @@ func (b *instanceRuntimeBackend) actionWithObservedRecordShutdown(ctx context.Co
 		}
 	} else if state.State == "running" {
 		return nil
-	} else if state.State != "stopped" && state.State != "failed" {
+	} else if state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure {
 		return instanceRuntimeFailure("Instance cannot be started in its current state.")
 	}
 	if record.Runtime.Software == "bedrock" {

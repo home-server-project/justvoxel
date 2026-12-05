@@ -18,6 +18,8 @@ type minecraftActionResponse struct {
 	Message              string                    `json:"message,omitempty"`
 	ConfirmationRequired bool                      `json:"confirmation_required,omitempty"`
 	Reason               string                    `json:"reason,omitempty"`
+	StopConfirmation     string                    `json:"stop_confirmation,omitempty"`
+	OperationID          string                    `json:"operation_id,omitempty"`
 	Players              []string                  `json:"players,omitempty"`
 	Online               int                       `json:"online,omitempty"`
 	OperatorUsage        *operatorRestartUsageView `json:"operator_usage,omitempty"`

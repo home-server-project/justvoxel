@@ -701,13 +701,13 @@ func TestLocalizedServerPresentationKeepsOpaqueValuesAndCanonicalState(t *testin
 	response := httptest.NewRecorder()
 	writer := &localeWriter{ResponseWriter: response, locale: "fr-CA"}
 	data := minecraftServersPageData{Configured: true, Servers: []minecraftServerSummary{{
-		Name: "Plugins", ContextID: "jv-example1", Software: "Close", Version: "Delete", State: "Stopped", StateClass: "danger",
+		Name: "Plugins", ContextID: "jv-example1", Software: "Close", Version: "Delete", State: "Stopped", RuntimeState: "stopped", StateClass: "danger",
 	}}}
 	if err := app.executeTemplate(writer, "minecraft_servers.html", data); err != nil {
 		t.Fatal(err)
 	}
 	body := response.Body.String()
-	for _, want := range []string{`data-server-name="Plugins"`, `<h2>Plugins</h2>`, `<span>Close · Delete</span>`, `data-server-id="jv-example1"`, `data-server-state="Stopped"`, `>` + translate("fr-CA", sourceKeys["Stopped"]) + `</strong>`} {
+	for _, want := range []string{`data-server-name="Plugins"`, `<h2>Plugins</h2>`, `<span>Close · Delete</span>`, `data-server-id="jv-example1"`, `data-server-state="stopped"`, `>` + translate("fr-CA", sourceKeys["Stopped"]) + `</strong>`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("lost external value or canonical state: %s", want)
 		}

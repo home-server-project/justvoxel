@@ -256,7 +256,7 @@ func newPluginInstallFixtureFor(t *testing.T, software, version string) *pluginI
 	}
 	verifyStopped := func(ctx context.Context) {
 		warnings, countdown = nil, 0
-		state, stateErr := instanceRuntimes.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState", unit)
+		state, stateErr := instanceRuntimes.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState,Job", unit)
 		container, containerErr := instanceRuntimes.command(ctx, "podman", "inspect", "--type", "container", "--format", "{{.State.Status}} {{.State.ExitCode}}", containerName)
 		if f.active || stateErr != nil || !strings.Contains(string(state), "ActiveState=inactive\n") || containerErr != nil || string(container) != "exited 0" {
 			t.Fatalf("Java shutdown did not leave the selected runtime inactive/exited: active=%t service=%q (%v) container=%q (%v)", f.active, state, stateErr, container, containerErr)
@@ -288,7 +288,7 @@ func newPluginInstallFixtureFor(t *testing.T, software, version string) *pluginI
 			return nil, err
 		}
 		if command == "systemctl" && len(args) > 0 && args[len(args)-1] == unit {
-			if args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState" {
+			if args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState,Job" {
 				state := "inactive"
 				if f.active {
 					state = "active"

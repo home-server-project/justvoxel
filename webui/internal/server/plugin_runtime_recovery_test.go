@@ -137,7 +137,7 @@ const fetch = async (url, options) => { requests.push([url, Object.fromEntries(o
       "[data-server-running]": running, ".minecraft-server-state": status,
       "[data-server-move-earlier]": new Node("button"), "[data-server-move-later]": new Node("button"),
     };
-    const card = {dataset: {serverId: id}, querySelectorAll: selector => selector === "input, button" ? [running] : [],
+    const card = {isConnected: true, dataset: {serverId: id}, querySelectorAll: selector => selector === "input, button" ? [running] : [],
                   querySelector: selector => selectors[selector] || null};
     const nodes = {
       ".minecraft-server-entries": {isConnected: false, querySelectorAll: () => [card]},

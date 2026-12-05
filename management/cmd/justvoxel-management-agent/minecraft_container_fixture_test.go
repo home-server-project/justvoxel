@@ -52,7 +52,17 @@ flock(){
 systemctl(){
  printf 'systemctl %s\n' "$*" >> "$FIXTURE_ROOT/calls"
  case "$1" in
- show) cat "$FIXTURE_ROOT/active";;
+ show)
+  active=$(cat "$FIXTURE_ROOT/active")
+  if [[ $2 == --all ]]; then
+   case "$active" in
+    active) sub=running; job=;;
+    activating) sub=auto-restart; job=23;;
+    failed) sub=failed; job=;;
+    *) sub=dead; job=;;
+   esac
+   printf 'LoadState=loaded\nActiveState=%s\nSubState=%s\nJob=%s\n' "$active" "$sub" "$job"
+  else cat "$FIXTURE_ROOT/active"; fi;;
  is-active) [[ $(cat "$FIXTURE_ROOT/active") == active ]];;
  --no-block)
   [[ $# == 3 && $2 == stop && $3 == minecraft-jv-a1b2c3.service ]] || return 93
@@ -80,9 +90,22 @@ systemctl(){
 podman(){
  printf 'podman %s\n' "$*" >> "$FIXTURE_ROOT/calls"
  case "$1" in
- pull) [[ ! -f $FIXTURE_ROOT/pull-fail ]] || return 17; printf 'Copying blob fixture\nCopying config fixture\nWriting manifest fixture\n'; touch "$FIXTURE_ROOT/downloaded"; if [[ -f $FIXTURE_ROOT/move-remote ]]; then cat "$FIXTURE_ROOT/move-remote" > "$FIXTURE_ROOT/remote"; fi;;
+ pull)
+  [[ ! -f $FIXTURE_ROOT/pull-fail ]] || return 17
+  printf 'Copying blob fixture\nCopying config fixture\nWriting manifest fixture\n'
+  touch "$FIXTURE_ROOT/downloaded"
+  if [[ -f $FIXTURE_ROOT/move-remote ]]; then cat "$FIXTURE_ROOT/move-remote" > "$FIXTURE_ROOT/remote"; fi
+  if [[ -f $FIXTURE_ROOT/restart-during-pull ]]; then
+   printf activating > "$FIXTURE_ROOT/active"
+   printf '' > "$FIXTURE_ROOT/running"
+  fi;;
  ps) [[ $(cat "$FIXTURE_ROOT/active") != active ]] || printf minecraft-jv-a1b2c3;;
  image)
+  if [[ $2 == exists ]]; then
+   [[ $# == 3 ]] || return 94
+   if [[ $3 == *"$FIXTURE_REMOTE" ]]; then [[ -f $FIXTURE_ROOT/downloaded ]]; else [[ ! -f $FIXTURE_ROOT/missing ]]; fi
+   return $?
+  fi
   [[ $# == 5 && $2 == inspect && $4 == --format ]] || return 94
   if [[ $3 == *"$FIXTURE_REMOTE" || $3 == new-id ]];then
    [[ -f $FIXTURE_ROOT/downloaded ]] || return 1
@@ -100,6 +123,7 @@ podman(){
    '{{.State.Running}}') [[ -n $(cat "$FIXTURE_ROOT/running") ]] && printf true || printf false;;
    '{{.State.Status}}') [[ -n $(cat "$FIXTURE_ROOT/running") ]] && printf running || printf exited;;
    '{{.Image}}') [[ -n $(cat "$FIXTURE_ROOT/running") ]] || return 1; cat "$FIXTURE_ROOT/running";;
+   '{{.Id}}') printf fixture-container-id;;
    *) return 94;;esac;;
  exec) [[ $2 == minecraft-jv-a1b2c3 && $3 == rcon-cli && -n $(cat "$FIXTURE_ROOT/running") ]] || return 1; cat "$FIXTURE_ROOT/players";;
  kill) return 0;;
@@ -131,6 +155,7 @@ podman(){
 		text := strings.ReplaceAll(string(data), "/usr/libexec/justvoxel/mjust/", f.root+"/")
 		text = strings.ReplaceAll(text, "/usr/libexec/justvoxel/management-agent", f.root+"/management-agent")
 		text = strings.ReplaceAll(text, "/etc/justvoxel/instances", f.root+"/instances")
+		text = strings.ReplaceAll(text, "/etc/justvoxel/minecraft-network", f.root+"/network")
 		f.write(name, text)
 	}
 	f.write("validate-instance-runtime-commit", "#!/bin/bash\n[[ $1 == jv-a1b2c3 ]]\n")

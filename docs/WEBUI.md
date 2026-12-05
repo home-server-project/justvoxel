@@ -14,6 +14,8 @@ If remote access is required, place JustVoxel behind a properly secured solution
 
 In the Minecraft Servers dashboard workspace, **Add Minecraft Server** opens the maintained first-run Setup flow (`/setup`) until appliance configuration is complete. After configuration it opens Add Server (`/minecraft/servers/add`). A bookmarked Add Server GET also redirects to Setup on an unconfigured appliance; stale Add Server POST requests are refused without starting first-run mutations.
 
+An open Minecraft Servers card offers **Stop** when its server is starting, waiting to restart automatically, or unable to report player status. The card returns to its normal controls when the server is ready. If JustVoxel cannot verify player presence, confirm the Stop for the named server to continue.
+
 ## Administrator account
 
 The default authentication mode is **System account**.
@@ -162,6 +164,13 @@ successful. A later previous-image history problem appears as a warning on that
 successful result; it does not roll back the verified runtime or report that the
 current version was kept. The operation output includes the final history stage
 and command result.
+
+If a container update requires attention while a server is stuck starting, use
+**Stop** in that server's Container tab. When player presence is unknown, review
+the separate interruption warning. After shutdown is verified, **Keep current
+version** releases the update reservation and preserves the failed operation's
+trace. Review the container update again to reuse a verified downloaded image,
+then use the normal **Start** control when ready.
 
 The Minecraft Version tab shows the installed and available versions, configured
 policy, server software, container channel, and applicable managed component

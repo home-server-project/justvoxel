@@ -250,20 +250,41 @@ interrupted mkdir/chown; missing or invalid evidence fails closed.
 | `POST /v1/minecraft/instances/{id}/recover` | Administrator; retry verified rollback from private activation evidence; body `{}` |
 | `GET /v1/minecraft/instances/{id}/status` | Authenticated read; actual unit/container evidence and storage availability |
 | `POST /v1/minecraft/instances/{id}/start` | Administrator or operator; request startup of the selected committed runtime; body `{}` |
-| `POST /v1/minecraft/instances/{id}/stop` | Administrator; player-aware warning/countdown and ordinary graceful shutdown; body `{}` |
+| `POST /v1/minecraft/instances/{id}/stop` | Administrator; player-aware graceful shutdown or reviewed startup cancellation for the exact instance |
 | `POST /v1/minecraft/instances/{id}/restart` | Administrator or operator; verified graceful stop followed by startup; body `{}` |
 
 Operators retain the existing shared restart allowance and cooldown; independent
 instance restarts consume that allowance and audit the internally derived
 service. All mutation requests use the existing authenticated API and strict
-JSON decoder. Selected-instance Stop and Restart refuse failed/unparseable
-RCON responses or uncertain service/container evidence. Phase 3B administrators
-may interrupt online players with a mandatory warning/countdown; operators
-continue to require an empty server. There is no force stop. JustVoxel owns
-player-warning timing. Most Java servers use itzg's graceful SIGUSR1 delay
+JSON decoder. Restart requires verified player presence when the server is
+running. An administrator can use **Stop** during startup, while an automatic
+restart is pending, or when the running container's player status is unavailable.
+The Stop review warns that connected players may be interrupted. Its short-lived,
+single-use confirmation is bound to the administrator session, server ID and
+Stop action. Online-player confirmation has a separate scope. If player status
+returns before interruption, JustVoxel uses the normal player-aware shutdown and
+warning countdown. Operators continue to require an empty server for Restart.
+An approved unknown-player Stop uses the normal systemd Stop request. JustVoxel
+owns player-warning timing. Most Java servers use itzg's graceful SIGUSR1 delay
 bypass afterward. Leaf uses the service's graceful shutdown, and native
 Bedrock uses its console `stop` command.
 Podman StopTimeout=180 and systemd TimeoutStopSec=240 remain unchanged.
+
+Stop succeeds after checking committed identity and storage, the unit's active
+state, substate and queued job, and the selected container's state. An inactive
+unit must be free of queued jobs and live or transitioning containers. A failed
+unit can be normalized only when the same shutdown evidence has been established.
+An active container with an unavailable player query is surfaced as unready.
+
+A failed container update can keep the appliance maintenance reservation. Its
+recovery Stop names both the immutable server ID and the current container update
+operation ID. The agent holds operation and maintenance locks and checks pending
+runtime publication through the normal recovery mechanism. **Keep current
+version** can then resolve the failed operation from verified stopped state,
+without waiting for the game console or starting the previously selected image.
+The resolved operation and its failure trace remain available. A later reviewed
+update can reuse the downloaded image after checking the registry channel and
+local image identity again.
 
 Full settings applies require the selected instance to be stopped, or failed
 with actual evidence that no live container remains. Changing
@@ -735,8 +756,8 @@ server. Player counts are omitted.
 
 `/minecraft/servers/view/{id}` provides a read-only overview using the existing
 Minecraft workspace styles. Its authenticated, CSRF-protected lifecycle forms
-call the selected instance's existing Start/Stop/Restart APIs with no override
-arguments or automatic retry. The `original` route uses legacy discovery,
+call the selected instance's Start, Stop and Restart APIs. Reviewed Stop uses
+the shared interruption confirmation and keeps the immutable selection. The `original` route uses legacy discovery,
 status, and lifecycle contracts only. The legacy discovery contract does not
 provide Start on Boot, so that summary is shown only for independent servers.
 Settings editing, rename, deletion, and instance-aware How to Connect remain

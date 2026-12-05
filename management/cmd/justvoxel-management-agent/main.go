@@ -65,19 +65,21 @@ type server struct {
 	store      *webUIStore
 	operations *operationStore
 
-	telegramMu          sync.Mutex
-	discordMu           sync.Mutex
-	discordRuntime      *discordRuntime
-	discordWake         chan struct{}
-	discordUnavailable  bool
-	discordNewGateway   discordGatewayFactory
-	discordNewREST      func(string) discordREST
-	telegramExecutionMu sync.RWMutex
-	telegramPollCancel  context.CancelFunc
-	gatewayMu           sync.RWMutex
-	systemUpdateMu      sync.Mutex
-	fileBrowserMu       sync.Mutex
-	terminalMu          sync.Mutex
+	telegramMu             sync.Mutex
+	discordMu              sync.Mutex
+	discordRuntime         *discordRuntime
+	discordWake            chan struct{}
+	discordUnavailable     bool
+	discordNewGateway      discordGatewayFactory
+	discordNewREST         func(string) discordREST
+	telegramExecutionMu    sync.RWMutex
+	telegramPollCancel     context.CancelFunc
+	gatewayMu              sync.RWMutex
+	systemUpdateMu         sync.Mutex
+	instanceStopMu         sync.Mutex
+	instanceStopChallenges map[instanceStopScope]instanceStopChallenge
+	fileBrowserMu          sync.Mutex
+	terminalMu             sync.Mutex
 
 	discordRebootReconciling bool
 	discordRebootAfter       time.Time

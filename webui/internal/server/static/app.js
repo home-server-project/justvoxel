@@ -383,9 +383,75 @@ new MutationObserver((mutations) => {
   }));
 }).observe(document.documentElement, { childList: true, subtree: true });
 
+const minecraftRecoveryStopState = value => ["starting", "restart_pending", "unready", "failed"].includes(value);
+const minecraftPlayerCount = players => ["online", "running", "offline", "stopped"].includes(players.state) ? players.online : "—";
+
+globalThis.justVoxelStopServer = async ({id, csrf, operationID = "", isCurrent = () => true, request}) => {
+  if (!validServerID(id) || !isCurrent()) return null;
+  const path = "/api/minecraft/servers/lifecycle";
+  const send = request || (async body => {
+    const response = await fetch(path + "?" + new URLSearchParams({server: id}), {
+      method: "POST", credentials: "same-origin", cache: "no-store", body,
+    });
+    const result = await response.json();
+    if (!response.ok || response.redirected) throw new Error(jvS(result.error) || jvT("ui.4d5161e70e99"));
+    return result;
+  });
+  const body = new URLSearchParams({csrf, action: "stop", review_stop: "yes", confirm_players: "yes"});
+  if (operationID) body.set("operation_id", operationID);
+  let result = await send(body);
+  if (!isCurrent()) return null;
+  if (result?.recovery) return result;
+  const matches = value => value?.id === id && value.action === "stop" && (value.operation_id || "") === operationID;
+  if (matches(result) && result.confirmation_required && result.reason === "players_unknown" &&
+      /^[a-f0-9]{64}$/.test(result.stop_confirmation)) {
+    const stop = jvT("ui.cae7d57bc067");
+    const message = jvT("runtime.stop_unknown", {name: result.server_name || id});
+    const accepted = await jvConfirmPopup(jvT("ui.3744cc428389"), stop, message, stop);
+    if (!accepted || !isCurrent()) return null;
+    body.set("stop_confirmation", result.stop_confirmation);
+    result = await send(body);
+    if (!isCurrent()) return null;
+  }
+  if (!matches(result) || !result.ok) throw new Error(jvT("ui.4d5161e70e99"));
+  return result;
+};
+
+document.addEventListener("submit", async event => {
+  const form = event.target.closest("form[data-reviewed-stop]");
+  if (!form) return;
+  event.preventDefault();
+  const serverForStop = () => form.dataset.reviewedStop ||
+    new URL(globalThis.justVoxelSelectedURL(form.action, "minecraft"), location.origin).searchParams.get("server");
+  const id = serverForStop();
+  if (!validServerID(id)) return;
+  const control = form.querySelector("button[type=submit]");
+  if (!control || form.dataset.stopInProgress === "true") return;
+  form.dataset.stopInProgress = "true";
+  control.disabled = true;
+  const selection = globalThis.justVoxelSelectionGeneration.minecraft;
+  const isCurrent = () => form.isConnected && serverForStop() === id &&
+    (Boolean(form.dataset.reviewedStop) || selection === globalThis.justVoxelSelectionGeneration.minecraft);
+  try {
+    const result = await globalThis.justVoxelStopServer({id, csrf: form.elements.csrf.value, isCurrent});
+    if (result && isCurrent()) window.location.reload();
+  } catch (failure) {
+    if (isCurrent()) {
+      const notice = document.querySelector("[data-selected-action-status], [data-stop-recovery-status]");
+      if (notice) {
+        notice.hidden = false;
+        jvNotify(notice, "error", failure.message);
+      }
+    }
+  } finally {
+    delete form.dataset.stopInProgress;
+    control.disabled = false;
+  }
+}, true);
+
 document.addEventListener("submit", (event) => {
   const form = event.target.closest(".action-form");
-  if (!form) return;
+  if (!form || event.defaultPrevented) return;
 
   if (form.dataset.minecraftAction) form.action = globalThis.justVoxelSelectedURL(form.action, "minecraft");
   const submitted = form.querySelector('button[type="submit"]');
@@ -503,20 +569,17 @@ if (dashboard) {
   };
 
   const setButtons = (status) => {
-    const running = status.minecraft.state === "Running";
-    document.querySelectorAll("[data-minecraft-action]").forEach((form) => {
+    const state = status.minecraft.runtime_state || String(status.minecraft.state || "").toLowerCase();
+    document.querySelectorAll("[data-minecraft-action]").forEach(form => {
       const button = form.querySelector('button[type="submit"]');
-      if (!button) return;
-      if (pendingAction) {
-        button.disabled = true;
-        return;
-      }
+      if (!button || form.dataset.stopInProgress === "true") return;
       const action = form.dataset.minecraftAction;
-      if (action === "start") {
-        button.disabled = !status.minecraft.configured || running;
-      } else {
-        button.disabled = !running;
-      }
+      const recoveryStop = action === "stop" && minecraftRecoveryStopState(state);
+      if (recoveryStop) form.dataset.reviewedStop = "";
+      else delete form.dataset.reviewedStop;
+      button.disabled = (Boolean(pendingAction) && !(pendingAction === "start" && recoveryStop)) ||
+        !status.minecraft.configured ||
+        (action === "start" ? !["stopped", "failed"].includes(state) : state !== "running" && !recoveryStop);
     });
   };
 
@@ -755,14 +818,17 @@ if (quickLook && quickLookToggle) {
   });
 
   const setActionAvailability = (status) => {
-    const running = status?.minecraft?.state === "Running";
-    quickLook.querySelectorAll("[data-minecraft-action]").forEach((form) => {
+    const minecraft = status?.minecraft || {};
+    const state = minecraft.runtime_state || String(minecraft.state || "").toLowerCase();
+    quickLook.querySelectorAll("[data-minecraft-action]").forEach(form => {
       const button = form.querySelector('button[type="submit"]');
-      if (!button) return;
+      if (!button || form.dataset.stopInProgress === "true") return;
       const action = form.dataset.minecraftAction;
-      button.disabled = action === "start"
-        ? !status.minecraft.configured || running
-        : !running;
+      const recoveryStop = action === "stop" && minecraftRecoveryStopState(state);
+      if (recoveryStop) form.dataset.reviewedStop = "";
+      else delete form.dataset.reviewedStop;
+      button.disabled = !minecraft.configured ||
+        (action === "start" ? !["stopped", "failed"].includes(state) : state !== "running" && !recoveryStop);
     });
   };
 
@@ -777,7 +843,7 @@ if (quickLook && quickLookToggle) {
     setValue("[data-quick-look-version]", minecraft.version);
     setValue(
       "[data-quick-look-players]",
-      minecraft.configured ? `${players.online ?? 0} / ${players.max ?? minecraft.max_players ?? "—"}` : jvT("ui.dd1841d29502"),
+      minecraft.configured ? `${minecraftPlayerCount(players)} / ${players.max ?? minecraft.max_players ?? "—"}` : jvT("ui.dd1841d29502"),
     );
     setValue("[data-quick-look-system]", jvS(system.health));
     setValue("[data-quick-look-ipv4]", system.ipv4);
@@ -4012,7 +4078,7 @@ if (minecraftOpen && minecraftDialog) {
       [jvT("ui.920e413c7d41"), minecraft.state || "—"],
       [jvT("ui.dd167905de0d"), minecraft.version || "—"],
       [jvT("ui.84e12ac655dd"), minecraft.configured ? (players.max ?? minecraft.max_players ?? "—") : jvT("ui.dd1841d29502")],
-      [jvT("ui.0d21bd52022c"), minecraft.configured ? (players.online ?? 0) : "—"],
+      [jvT("ui.0d21bd52022c"), minecraft.configured ? minecraftPlayerCount(players) : "—"],
     ].forEach(([label, value]) => {
       const card = document.createElement("article");
       card.className = "minecraft-overview-card";
@@ -4062,9 +4128,11 @@ if (minecraftOpen && minecraftDialog) {
       lane.innerHTML = `<label class="minecraft-overview-boot-card"><span>${jvH("ui.06b0ab106202")}</span><input class="date-time-switch" type="checkbox" role="switch" name="server_running"></label><label class="minecraft-overview-boot-card"><span>${jvH("ui.7f369a5b5b05")}</span><input class="date-time-switch" type="checkbox" role="switch" name="start_on_boot"></label>`;
       const running = lane.querySelector('[name="server_running"]');
       const boot = lane.querySelector('[name="start_on_boot"]');
-      const runtimeState = String(minecraft.state || "").toLowerCase();
-      running.checked = runtimeState === "running";
-      running.disabled = !minecraft.configured || !["running", "stopped"].includes(runtimeState);
+      const runtimeState = minecraft.runtime_state || String(minecraft.state || "").toLowerCase();
+      const recoveryStop = minecraftRecoveryStopState(runtimeState);
+      running.checked = runtimeState === "running" || recoveryStop;
+      running.disabled = !minecraft.configured || !["running", "stopped"].includes(runtimeState) && !recoveryStop;
+      if (recoveryStop) running.closest("label").querySelector("span").textContent = jvT("ui.cae7d57bc067");
       boot.checked = Boolean(settings.network_member || settings.start_on_boot);
       if (settings.network_member) boot.closest('label').querySelector('span').textContent = jvT("ui.be81bb8c89a0");
       boot.disabled = Boolean(settings.network_member) || !payload.configured || !["running", "stopped"].includes(runtimeState);
@@ -4104,7 +4172,10 @@ if (minecraftOpen && minecraftDialog) {
         });
       };
       running.addEventListener("change", () => change(running, async requested => {
-        const result = await selectedRequest("/api/minecraft/servers/lifecycle", new URLSearchParams({csrf, action: requested ? "start" : "stop"}), "");
+        const lifecycle = body => selectedRequest("/api/minecraft/servers/lifecycle", body, "");
+        const result = !requested && recoveryStop
+          ? await globalThis.justVoxelStopServer({id: selectedID, csrf, isCurrent: () => isCurrent(sequence), request: lifecycle})
+          : await lifecycle(new URLSearchParams({csrf, action: requested ? "start" : "stop"}));
         if (result?.recovery) return result.recovery;
         if (result && !result.ok) throw new Error(result.error || jvT("ui.bd44764996e3"));
       }));
@@ -4632,7 +4703,7 @@ if (minecraftOpen && minecraftDialog) {
     const players = snapshot?.players || {};
     const controls = document.createElement("section");
     controls.className = "minecraft-player-controls";
-    controls.appendChild(messageNode(jvT("ui.40c1289fadcd", {v0: (players.online ?? 0), v1: (players.max ?? minecraft.max_players ?? "—")})));
+    controls.appendChild(messageNode(jvT("ui.40c1289fadcd", {v0: minecraftPlayerCount(players), v1: (players.max ?? minecraft.max_players ?? "—")})));
     if (!minecraft.configured || players.state === "not_configured") controls.appendChild(messageNode(jvT("ui.bd7bbac1db61")));
     else if (players.state === "unavailable") controls.appendChild(messageNode(players.error || jvT("ui.7dfac59b23ae")));
     const form = document.createElement("form");
@@ -8927,6 +8998,7 @@ if (minecraftNetworkDialog) {
     const states = {
       running: [jvT("ui.f4ccae29e1bb"), "good"], stopped: [jvT("ui.1a4f630ac1b6"), "danger"],
       failed: [jvT("ui.031a8f0f659d"), "danger"], starting: [jvT("ui.aeed4d26bb5f"), "warning"],
+      restart_pending: [jvT("runtime.restart_pending"), "warning"],
       stopping: [jvT("ui.a71ee1d4ac5c"), "warning"],
     };
     return Object.hasOwn(states, value) ? states[value] : [jvT("ui.ca1844969742"), "muted"];
@@ -9021,7 +9093,26 @@ if (minecraftNetworkDialog) {
     event.preventDefault();
     discardDraft();
   });
-  content.addEventListener("click", (event) => {
+  content.addEventListener("click", async (event) => {
+    const stop = event.target.closest("[data-network-recovery-stop]");
+    if (stop) {
+      if (saving || stop.disabled) return;
+      stop.disabled = true;
+      const isCurrent = () => stop.isConnected && minecraftNetworkDialog.open;
+      try {
+        const result = await globalThis.justVoxelStopServer({id: stop.dataset.networkRecoveryStop, csrf: stop.dataset.csrf, isCurrent});
+        if (result && isCurrent()) {
+          stop.closest(".notice")?.remove();
+          jvNotify(state, "success", jvT("runtime.network_retry"));
+          void pollRuntime();
+        }
+      } catch (failure) {
+        if (isCurrent()) jvNotify(state, "error", failure.message);
+      } finally {
+        stop.disabled = false;
+      }
+      return;
+    }
     if (event.target.closest("[data-minecraft-network-cancel]")) discardDraft();
     if (event.target.closest("[data-network-whitelist-switch]") && configureForm) {
       const input = configureForm.elements.namedItem("whitelist_enforced");
@@ -9051,6 +9142,16 @@ if (minecraftNetworkDialog) {
       range.selectNodeContents(content);
       content.replaceChildren(range.createContextualFragment(html));
       establishBaseline();
+      if (body?.get("action") === "configure" && content.querySelector("[data-network-recovery-stop]") && configureForm) {
+        for (const field of configureForm.elements) {
+          if (field.name === "members") field.checked = body.getAll("members").includes(field.value);
+          else if (field.name === "enabled") field.checked = body.get("enabled") === "on";
+          else if (["java_port", "bedrock_port", "welcome_message", "whitelist_enforced"].includes(field.name) && body.has(field.name)) {
+            field.value = body.get(field.name);
+          }
+        }
+        syncDraft();
+      }
       jvNotify(state);
       if (body && ["configure", "recover"].includes(body.get("action")) && content.querySelector(".notice.success")) {
         const servers = document.querySelector("[data-minecraft-servers-workspace-dialog]");

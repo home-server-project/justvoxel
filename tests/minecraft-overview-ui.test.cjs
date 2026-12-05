@@ -11,6 +11,8 @@ const between = (start, end) => source.slice(source.indexOf(start), source.index
 const overview = between('  const renderOverview =', '  const formatRemainingMemory =');
 const deletion = between('  const openDeleteDialog =', '  const renderOverview =');
 const workspaceRequests = between('  const requestWorkspaceJSON =', '  const openDeleteDialog =');
+const stopHelpers = between('const validServerID =', '\n\nlet serverSelectionInventoryLoading') + '\n' +
+  between('const minecraftRecoveryStopState =', 'document.addEventListener("submit", async event =>');
 const workspaceReload = between('  async function loadCurrentTab', '  const selectTab =');
 const servers = read('static/minecraft-servers.js');
 const gameplay = between('    } else if (tab === "gameplay")', '    } else if (tab === "crossplay")');
@@ -174,7 +176,7 @@ function harness({
       calls.push({url, body: options.body, method: options.method});
       const path = url.split('?')[0];
       let status = 200, payload;
-      if (path.endsWith('/snapshot')) payload = {status: {minecraft: {configured: true, state: runtimeState}}, players: {online: 0}};
+      if (path.endsWith('/snapshot')) payload = {status: {minecraft: {configured: true, state: runtimeState}}, players: {state: 'online', online: 0}};
       else if (path.endsWith('/selection')) payload = {selected: {id: selectedID, name: 'Family'}, servers: [{id: selectedID, name: 'Family'}]};
       else if (path.endsWith('/settings')) payload = {configured: true, minecraft: {motd, max_players: 23, game_mode: 'creative', start_on_boot: savedStartOnBoot, network_member: networkMember}};
       else if (path.endsWith('/lifecycle')) {
@@ -197,7 +199,7 @@ function harness({
   });
   const shared = between('const initDestructiveConfirmations =', 'const initializeSharedWebUIControls =');
   const sharedDelete = between('globalThis.justVoxelOpenDeleteServer =', 'const minecraftDialog =');
-  vm.runInContext(servers + shared + sharedDelete + workspaceRequests + deletion + overview +
+  vm.runInContext(servers + stopHelpers + shared + sharedDelete + workspaceRequests + deletion + overview +
     '\nglobalThis.render = renderOverview; globalThis.openDelete = (name, description, sequence) => openDeleteDialog(name, description, sequence, "jv-family1", 0); globalThis.init = initDestructiveConfirmations;' +
     `\nglobalThis.reloadOverview = (${workspaceReload});`, context);
   return {context, body, content, state, calls, reviews, redirects,
@@ -473,21 +475,26 @@ test('Missing fingerprint and transport errors reload without applying', async (
   }
 });
 
-for (const runtimeState of ['running', 'stopped', 'starting', 'stopping', 'unavailable', 'failed', 'recovery_required', 'unknown']) {
+for (const runtimeState of ['running', 'stopped', 'starting', 'restart_pending', 'unready', 'stopping', 'unavailable', 'failed', 'recovery_required', 'unknown']) {
   test(`Overview running switch follows authoritative ${runtimeState}`, async () => {
-    const r = harness({runtimeState}); await r.context.render(1);
+    const recoveryStop = ['starting', 'restart_pending', 'unready', 'failed'].includes(runtimeState);
+    const ordinary = ['running', 'stopped'].includes(runtimeState);
+    const r = harness({runtimeState, lifecycle: recoveryStop ? {ok: true, id: 'jv-family1', action: 'stop'} : {ok: true}});
+    await r.context.render(1);
     const running = r.content.querySelector('[name="server_running"]');
-    assert.equal(running.checked, runtimeState === 'running');
-    assert.equal(running.disabled, !['running', 'stopped'].includes(runtimeState));
-    assert.equal(r.content.querySelector('[name="start_on_boot"]').disabled, !['running', 'stopped'].includes(runtimeState));
+    assert.equal(running.checked, runtimeState === 'running' || recoveryStop);
+    assert.equal(running.disabled, !(ordinary || recoveryStop));
+    assert.equal(r.content.querySelector('[name="start_on_boot"]').disabled, !ordinary);
     running.checked = !running.checked;
     await running.events.change();
     const mutations = r.calls.filter(call => call.body);
-    if (['running', 'stopped'].includes(runtimeState)) {
+    if (ordinary || recoveryStop) {
       assert.equal(mutations.length, 1);
       assert.equal(mutations[0].url, '/api/minecraft/servers/lifecycle?server=jv-family1');
-      assert.equal(mutations[0].body.get('action'), runtimeState === 'running' ? 'stop' : 'start');
+      assert.equal(mutations[0].body.get('action'), runtimeState === 'stopped' ? 'start' : 'stop');
       assert.equal(mutations[0].body.get('csrf'), 'csrf-token');
+      assert.equal(mutations[0].body.get('review_stop'), recoveryStop ? 'yes' : null);
+      assert.equal(mutations[0].body.has('stop_confirmation'), false);
       assert.equal(r.refreshes, 1);
     } else assert.equal(mutations.length, 0);
     const lifecycle = overview.slice(overview.indexOf('const lane ='), overview.indexOf('const details ='));

@@ -16,7 +16,7 @@
       <div class="action-row">
       {{if .CanStart}}<form method="post" action="{{.URL}}/start"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">{{t "ui.e4bb9f1ece9a"}}</button></form>{{end}}
       {{if .CanRestart}}<form method="post" action="{{.URL}}/restart"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">{{t "ui.6b983a81e5e8"}}</button></form>{{end}}
-      {{if .CanStop}}<form method="post" action="{{.URL}}/stop"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="secondary" type="submit">{{t "ui.cae7d57bc067"}}</button></form>{{end}}
+      {{if .CanStop}}<form method="post" action="{{.URL}}/stop" data-reviewed-stop="{{.ContextID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="secondary" type="submit">{{t "ui.cae7d57bc067"}}</button></form>{{end}}
       {{if not (or .CanStart .CanRestart .CanStop)}}<p class="muted">{{t "ui.b7ebdce4d223"}}</p>{{end}}
       </div>
     </section>

@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Nie można potwierdzić, że serwer został zatrzymany.",
+  "runtime.stop_review_again": "Potwierdzenie wygasło lub nie dotyczy już tego żądania. Sprawdź ponownie zatrzymanie serwera.",
+  "runtime.stop_before_keep": "Nie można zweryfikować bieżącego kontenera. Zatrzymaj serwer przed zachowaniem bieżącej wersji.",
+  "runtime.restart_pending": "Oczekiwanie na ponowne uruchomienie",
+  "runtime.not_ready": "Serwer nie jest gotowy",
+  "runtime.stop_unknown": "Nie można sprawdzić, czy gracze są połączeni z serwerem {name}. Zatrzymanie serwera może rozłączyć graczy.",
+  "runtime.network_stop": "Nie można sprawdzić, czy gracze są połączeni z serwerem {name}. Zatrzymaj ten serwer, a następnie ponownie wybierz Zastosuj.",
+  "runtime.network_retry": "Serwer zatrzymany. Wybierz ponownie Zastosuj.",
   "filebrowser.update.title": "Aktualizacje kontenera",
   "filebrowser.update.installed": "Zainstalowana wersja:",
   "filebrowser.update.cached": "Wersja lokalnie zapisanego obrazu:",

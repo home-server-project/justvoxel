@@ -1,4 +1,12 @@
 {
+  "runtime.stop_unverified": "Sunucunun durduğu doğrulanamadı.",
+  "runtime.stop_review_again": "Durdurma onayının süresi doldu veya onay artık istekle eşleşmiyor. Durdurma işlemini yeniden inceleyin.",
+  "runtime.stop_before_keep": "Mevcut kapsayıcı doğrulanamadı. Geçerli sürümü korumadan önce sunucuyu durdurun.",
+  "runtime.restart_pending": "Yeniden başlatma bekleniyor",
+  "runtime.not_ready": "Sunucu henüz hazır değil",
+  "runtime.stop_unknown": "{name} sunucusunda oyuncu olup olmadığı doğrulanamıyor. Sunucuyu durdurmak bağlı oyuncuların bağlantısını kesebilir.",
+  "runtime.network_stop": "{name} sunucusunda oyuncu olup olmadığı doğrulanamıyor. Bu sunucuyu durdurun ve tekrar Uygula’yı seçin.",
+  "runtime.network_retry": "Sunucu durduruldu. Tekrar Uygula’yı seçin.",
   "filebrowser.update.title": "Kapsayıcı güncellemeleri",
   "filebrowser.update.installed": "Yüklü sürüm:",
   "filebrowser.update.cached": "Önbellekteki imajın sürümü:",

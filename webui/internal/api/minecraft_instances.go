@@ -45,14 +45,36 @@ type RegisteredMinecraftInstance struct {
 }
 
 type MinecraftInstanceStatus struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	StartOnBoot bool   `json:"start_on_boot"`
+	ID                 string `json:"id"`
+	State              string `json:"state"`
+	StartOnBoot        bool   `json:"start_on_boot"`
+	ConsoleUnavailable bool   `json:"console_unavailable,omitempty"`
 }
 
 func (c *Client) MinecraftInstanceStatus(ctx context.Context, session, id string) (MinecraftInstanceStatus, error) {
 	var out MinecraftInstanceStatus
 	err := c.do(ctx, http.MethodGet, "/v1/minecraft/instances/"+url.PathEscape(id)+"/status", session, nil, &out)
+	return out, err
+}
+
+func (c *Client) MinecraftInstanceStopReviewed(ctx context.Context, session, id, operationID, confirmation string, confirmPlayers bool) (MinecraftActionResponse, error) {
+	var out MinecraftActionResponse
+	if !minecraftSelectedIDPattern.MatchString(id) || (operationID != "" && !persistentOperationIDPattern.MatchString(operationID)) {
+		return out, fmt.Errorf("invalid Minecraft server Stop selection")
+	}
+	client := *c.http
+	client.Timeout = 310 * time.Second
+	caller := &Client{http: &client}
+	body := struct {
+		ReviewStop       bool   `json:"review_stop"`
+		ConfirmPlayers   bool   `json:"confirm_players"`
+		StopConfirmation string `json:"stop_confirmation,omitempty"`
+		OperationID      string `json:"operation_id,omitempty"`
+	}{true, confirmPlayers, confirmation, operationID}
+	err := caller.do(ctx, http.MethodPost, "/v1/minecraft/instances/"+url.PathEscape(id)+"/stop", session, body, &out)
+	if err == nil && (out.ID != id || out.Action != "stop" || out.OperationID != operationID) {
+		return MinecraftActionResponse{}, fmt.Errorf("invalid Minecraft server Stop response")
+	}
 	return out, err
 }
 
