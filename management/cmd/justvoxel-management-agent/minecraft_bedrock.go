@@ -13,8 +13,12 @@ import (
 
 var bedrockVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$`)
 
+func nativeBedrockVersionValid(c minecraftInstanceRuntimeConfig) bool {
+	return c.VersionPolicy == "pinned" && bedrockVersionPattern.MatchString(c.Version)
+}
+
 func nativeBedrockValid(c minecraftInstanceRuntimeConfig) bool {
-	return c.Software == "bedrock" && !c.Whitelist && !c.EnforceWhitelist && !c.BedrockEnabled && c.BedrockPort == 0 && c.JavaPort == 0 && c.JavaMemory == "" && c.LoaderVersion == "" && c.ImageTag == "stable" && c.VersionPolicy == "pinned" && bedrockVersionPattern.MatchString(c.Version) && c.GameMode != "spectator" && c.BedrockTCPPort > 0 && c.BedrockTCPPort <= 65535 && c.BedrockUDPStart > 0 && c.BedrockUDPEnd <= 65535 && c.MaxPlayers >= 1 && c.MaxPlayers <= 1000 && c.BedrockUDPEnd-c.BedrockUDPStart+1 >= c.MaxPlayers && c.BedrockUDPEnd-c.BedrockUDPStart+1 <= 1000 && !(c.BedrockTCPPort >= c.BedrockUDPStart && c.BedrockTCPPort <= c.BedrockUDPEnd)
+	return c.Software == "bedrock" && !c.Whitelist && !c.EnforceWhitelist && !c.BedrockEnabled && c.BedrockPort == 0 && c.JavaPort == 0 && c.JavaMemory == "" && c.LoaderVersion == "" && c.ImageTag == "stable" && nativeBedrockVersionValid(c) && c.GameMode != "spectator" && c.BedrockTCPPort > 0 && c.BedrockTCPPort <= 65535 && c.BedrockUDPStart > 0 && c.BedrockUDPEnd <= 65535 && c.MaxPlayers >= 1 && c.MaxPlayers <= 1000 && c.BedrockUDPEnd-c.BedrockUDPStart+1 >= c.MaxPlayers && c.BedrockUDPEnd-c.BedrockUDPStart+1 <= 1000 && !(c.BedrockTCPPort >= c.BedrockUDPStart && c.BedrockTCPPort <= c.BedrockUDPEnd)
 }
 func instanceSignalingPort(c minecraftInstanceRuntimeConfig) int {
 	if c.Software == "bedrock" {

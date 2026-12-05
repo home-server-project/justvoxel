@@ -56,14 +56,14 @@ jv_container_local_image() {
 # Image-only planning. Caller has loaded and verified the exact instance record.
 jv_container_plan() {
     local configured_id configured_digest target_id target_digest record_hash state
-    image="${JV_MINECRAFT_IMAGE_REPO}:${MINECRAFT_IMAGE_TAG}"
+    image="${JV_INSTANCE_IMAGE_REPO}:${MINECRAFT_IMAGE_TAG}"
     remote=""
     plan_error='Registry channel could not be verified.'
     if [[ ${1:-} != local ]]; then
         remote="$(jv_remote_platform_digest "${image}")" || return 1
         [[ ${remote} =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
     fi
-    target="${JV_MINECRAFT_IMAGE_REPO}@${remote}"
+    target="${JV_INSTANCE_IMAGE_REPO}@${remote}"
     jv_container_runtime || return 1
     plan_error='Local image identity could not be verified.'
     jv_container_local_image "${JV_INSTANCE_IMAGE_REF}" || return 1

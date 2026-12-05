@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(path.join(__dirname, '../webui/internal/server/static/version-workspace.js'), 'utf8');
+const operationFrameSource = source.slice(source.indexOf('  const operationFrame ='), source.indexOf('  const watchUpdate ='));
 // Exercise the production review and Apply handler with DOM/API boundaries replaced.
 const reviewSource = source.slice(source.indexOf('  const requiresRuntimeUpdate ='), source.indexOf('  const wireForm ='));
 class Element {
@@ -192,6 +193,7 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
   assert.equal(content.all().filter(node => node.textContent === 'Creating cold backup.').length, 1);
   assert.equal(context.updateOperation, 'operation-1');
   assert.match(content.children[0].className, /is-running/);
+  assertOperationNotice(content.children[0], 'busy');
   assert.equal(context.operationFrame(result.operation).children[0].textContent, 'Server update in progress');
   result = { operation: { operation_id: 'operation-1', state: 'succeeded', status: 'Server update completed.' } };
   await nextPoll();
@@ -199,6 +201,7 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
   assert.equal(messages[0].message, '');
   assert.equal(messages[0].operation, result.operation);
   assert.match(content.children[0].className, /is-succeeded/);
+  assertOperationNotice(content.children[0], 'success');
   assert.equal(content.children[0].children[0].textContent, 'Server update succeeded');
   context.operationKinds.set('operation-1', 'container');
   assert.equal(context.operationFrame(result.operation).children[0].textContent, 'Container update succeeded.');
@@ -216,13 +219,23 @@ function operationPresentation(operationKinds = new Map()) {
     operationKinds, document: { createElement: tag => new Element(tag) },
     card: title => {
       const panel = new Element('section');
+      panel.className = 'panel details';
       if (title) panel.append(Object.assign(new Element('h2'), { textContent: title }));
       return panel;
     },
   });
-  vm.runInContext(source.slice(source.indexOf('  const operationFrame ='), source.indexOf('  const watchUpdate ='))
-    + '\nglobalThis.operationFrame = operationFrame;', context);
+  vm.runInContext(operationFrameSource + '\nglobalThis.operationFrame = operationFrame;', context);
   return context;
+}
+function assertOperationNotice(frame, variant) {
+  assert.ok(frame, 'operation status frame is present');
+  assert.ok('versionOperation' in frame.dataset);
+  assert.equal(frame.role, 'status');
+  assert.doesNotMatch(frame.className, /\b(?:notice|warning|workspace-notification)\b/);
+  const notices = frame.all().filter(node => (node.className || '').split(/\s+/).includes('workspace-notification'));
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].dataset.notification, variant);
+  return notices[0];
 }
 test('unknown operation after reconnect uses generic success without inferring its kind', () => {
   // Even a remembered kind for a different operation is not evidence for this one.
@@ -294,10 +307,28 @@ test('Minecraft overview keeps game status separate and gives the waiting versio
   assert.ok(!context.grid.all().some(node=>['button','input','select'].includes(node.tag)));
 
 });
-test('operation framing and state accents are scoped to Version Workspace', () => {
-  assert.match(cssRule('.version-workspace-body .version-operation-status'), /border:1px solid var\(--version-operation-accent\);border-left-width:4px/);
-  for (const [state,color] of [['running','warning'],['succeeded','success'],['failed','error']]) {
-    assert.equal(cssRule('.version-workspace-body .version-operation-status.is-'+state), '--version-operation-accent:var(--jv-'+color+')');
+test('Minecraft Update uses the shared green and yellow notices in dark and light themes', () => {
+  assert.equal(cssRule('.version-workspace-body .version-operation-status'), 'border:0;background:none;box-shadow:none');
+  assert.doesNotMatch(css, /--version-operation-accent|\.version-operation-status\.(?:notice|is-)/);
+  const green = '.workspace-notification:is([data-notification="busy"],[data-notification="success"])';
+  const yellow = '.workspace-notification:is([data-notification="error"],[data-notification="warning"])';
+  const spinner = '.workspace-notification[data-notification="busy"]::before';
+  assert.match(cssRule(green), /border-color:#4f8b69;background:#22382c/);
+  assert.match(cssRule(yellow), /border-color:#ab873e;background:#4a3b22/);
+  assert.match(cssRule(spinner), /content:"".*animation:migration-spin/);
+  // Both palettes and the spinner use the same top-level rules under either
+  // color scheme, with no theme-specific notification selectors or overrides.
+  const notificationStyles = [...css.matchAll(/([^{}]*\.workspace-notification[^{}]*)\{/g)]
+    .map(match => match[1].trim());
+  assert.deepEqual(notificationStyles, [
+    '.migration-workspace-state:empty,.workspace-notification:empty',
+    '.workspace-notification[data-notification]',
+    green, yellow, spinner,
+  ]);
+  for (const selector of ['.version-workspace-body .version-operation-status', green, yellow, spinner]) {
+    const precedingCSS = css.slice(0, css.indexOf(selector + '{'))
+      .replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+    assert.equal(precedingCSS.split('{').length, precedingCSS.split('}').length, selector);
   }
   assert.ok(!source.includes('state.textContent = operation?.status'));
   assert.ok(source.includes('const progress = operationFrame(operation)'));
@@ -390,9 +421,12 @@ function containerWorkspace({status = 'up_to_date', running = true, pending, sta
     justVoxelStaleSelection: () => Object.assign(new Error('Stale selection'), {staleSelection:true}),
     versionDialog: {querySelector: () => ({selectedOptions:[{textContent:'22222'}]})},
     document: {createElement: tag => new ContainerElement(tag), createElementNS: (_, tag) => new ContainerElement(tag)},
-    card: title => {const panel=new ContainerElement('section');panel.append(Object.assign(new ContainerElement('h2'),{textContent:title}));return panel;},
+    card: title => {
+      const panel=new ContainerElement('section');panel.className='panel details';
+      if (title) panel.append(Object.assign(new ContainerElement('h2'),{textContent:title}));
+      return panel;
+    },
     line: (label,value) => {const row=new ContainerElement('div');row.append(Object.assign(new ContainerElement('span'),{textContent:label}),Object.assign(new ContainerElement('strong'),{textContent:value||'Unavailable'}));return row;},
-    operationFrame: operation => Object.assign(new ContainerElement('section'),{textContent:operation.status||operation.state}),
     window: {confirm: () => true},
     request: async (url,options) => {
       calls.push({url,body:options?.body});
@@ -421,7 +455,7 @@ function containerWorkspace({status = 'up_to_date', running = true, pending, sta
   });
   const start=source.indexOf('  let containerCompleted =');
   const end=source.indexOf('  const render = async',start);
-  vm.runInContext(reviewSource + source.slice(start,end)+'\nglobalThis.mount = renderContainer;',context);
+  vm.runInContext(operationFrameSource + reviewSource + source.slice(start,end)+'\nglobalThis.mount = renderContainer;',context);
   return {context,content,calls,timers,renders,mount:()=>context.mount(context.sequence,context.justVoxelSelectionGeneration.version,''),
     toggles:()=>content.all().filter(node=>node.tag==='input'&&node.type==='checkbox'),
     update:()=>content.all().find(node=>node.tag==='button'&&node.textContent==='Update'),
@@ -461,10 +495,12 @@ test('Container polling replaces real trace text and refreshes on completion',as
   const op={operation_id:'container-1',state:'running'};
   const page=containerWorkspace({pending:op,traceReply:()=>trace});await page.mount();
   await new Promise(resolve=>setImmediate(resolve));
+  assertOperationNotice(page.content.querySelector('[data-version-operation]'), 'busy');
   assert.equal(page.terminal().textContent,trace);
   assert.ok(page.calls.some(call=>call.trace==='/api/operations/container-1/trace'));
   trace='Copying blob first\nCopying config final\nWriting manifest final';
   op.state='succeeded';await page.timers.shift()();
+  assertOperationNotice(page.content.querySelector('[data-version-operation]'), 'success');
   assert.equal(page.terminal().textContent,trace);
   assert.equal(page.renders.length,1);
 });
@@ -784,32 +820,58 @@ test('Container submitted switches clear on success, resolution, fresh state and
 });
 
 test('Container operation results use one semantic line and warning styling', () => {
- assert.match(cssRule('.version-container-workspace .version-operation-status.notice.warning'),/--version-operation-accent:var\(--jv-warning\)/);
- const operationKinds = new Map([['container-1','container']]);
- const context = vm.createContext({
-  operationKinds,
-  document: {createElement:tag=>new ContainerElement(tag)},
-  card: title => {
-   const panel=new ContainerElement('section');panel.className='panel details';
-   if(title) panel.append(Object.assign(new ContainerElement('h2'),{textContent:title}));
-   return panel;
-  },
- });
- vm.runInContext(source.slice(source.indexOf('  const operationFrame ='),source.indexOf('  const watchUpdate ='))+'\nglobalThis.frame=operationFrame;',context);
- for(const [state,status,text,warning] of [
-  ['succeeded','Container update succeeded.','Container update succeeded.',false],
-  ['succeeded','Container updated successfully — previous-image history needs attention.','Container updated successfully — previous-image history needs attention.',true],
-  ['resolved','Already-running committed runtime independently verified.','Container update stopped — current runtime kept.',false],
-  ['needs_attention','Update stopped.','Container update needs attention — check the details below.',false],
-  ['failed','Update stopped.','Container update needs attention — check the details below.',false],
+ const context = operationPresentation(new Map([['container-1','container']]));
+ for(const [state,status,text,variant] of [
+  ['succeeded','Container update succeeded.','Container update succeeded.','success'],
+  ['succeeded','Container updated successfully — previous-image history needs attention.','Container updated successfully — previous-image history needs attention.','warning'],
+  ['resolved','Already-running committed runtime independently verified.','Container update stopped — current runtime kept.','success'],
+  ['needs_attention','Update stopped.','Container update needs attention — check the details below.','error'],
+  ['failed','Update stopped.','Container update needs attention — check the details below.','error'],
  ]) {
-  const frame=context.frame({operation_id:'container-1',state,status});
+  const frame=context.operationFrame({operation_id:'container-1',state,status});
+  const notice=assertOperationNotice(frame,variant);
   assert.equal(frame.children.length,1);
-  assert.equal(frame.children[0].tag,'p');assert.equal(frame.textContent,text);
-  assert.equal(frame.className.includes('notice warning'),warning);
-  assert.equal(frame.role,'status');
-  if(state==='succeeded') assert.doesNotMatch(frame.textContent,/Current version kept|update stopped|rolled back/i);
+  assert.equal(notice.tag,'p');assert.equal(notice.textContent,text);
+  if(state==='succeeded') assert.doesNotMatch(notice.textContent,/Current version kept|update stopped|rolled back/i);
  }
+});
+test('Version and Switch operation states share the same notification variants', () => {
+ for (const kind of ['version', 'switch']) {
+  const context = operationPresentation(new Map([['update-1', kind]]));
+  for (const [state, variant] of [
+   ['running', 'busy'], ['succeeded', 'success'], ['running', 'busy'],
+   ['needs_attention', 'error'], ['running', 'busy'], ['failed', 'error'], ['resolved', 'success'],
+  ]) {
+   const status = 'Recorded operation status.';
+   const frame = context.operationFrame({operation_id:'update-1', state, status});
+   assert.equal(assertOperationNotice(frame, variant).textContent, status);
+  }
+ }
+});
+test('Container polling shows needs attention and a reviewed retry shows busy again', async () => {
+ let op = {operation_id:'previous-op',state:'running'};
+ const page = containerWorkspace({status:'update_available', operationReply:()=>op});
+ const frame = () => page.content.querySelector('[data-version-operation]');
+ await page.mount();
+ await new Promise(resolve=>setImmediate(resolve));
+ assertOperationNotice(frame(), 'busy');
+ op.state='needs_attention';
+ await page.timers.shift()();
+ assertOperationNotice(frame(), 'error');
+ await page.mount();
+ const keep = page.content.all().find(node=>node.tag==='button'&&node.textContent==='Keep current version');
+ assert.ok(keep);
+ await keep.listeners.click();
+ op=undefined;
+ await page.mount();
+ op={operation_id:'container-1',state:'running'};
+ await page.update().listeners.click();
+ assertOperationNotice(frame(), 'busy');
+ await new Promise(resolve=>setImmediate(resolve));
+ op.state='succeeded';
+ op.status='Container updated successfully — previous-image history needs attention.';
+ await page.timers.shift()();
+ assertOperationNotice(frame(), 'warning');
 });
 test('Container retained cards reuse backup selection and icon patterns and restore the chosen image',async()=>{
  const first=retainedImage('sha256:'+'a'.repeat(64));

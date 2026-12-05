@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +15,17 @@ import (
 type containerFixture struct {
 	t                         *testing.T
 	root, helper, remote, old string
+	repository, channel       string
 }
 
 func newContainerFixture(t *testing.T) *containerFixture {
 	t.Helper()
-	f := &containerFixture{t: t, root: t.TempDir(), remote: "sha256:" + strings.Repeat("2", 64), old: "sha256:" + strings.Repeat("1", 64)}
+	return newContainerImageFixture(t, "docker.io/itzg/minecraft-server", "stable", "paper", "26.2", true)
+}
+
+func newContainerImageFixture(t *testing.T, repository, channel, software, version string, pinned bool) *containerFixture {
+	t.Helper()
+	f := &containerFixture{t: t, root: t.TempDir(), remote: "sha256:" + strings.Repeat("2", 64), old: "sha256:" + strings.Repeat("1", 64), repository: repository, channel: channel}
 	f.helper = filepath.Join(f.root, "minecraft-container-update")
 	for _, name := range []string{"instances/jv-a1b2c3", "instances/jv-sibling", "bin"} {
 		if err := os.MkdirAll(filepath.Join(f.root, name), 0700); err != nil {
@@ -30,7 +37,15 @@ func newContainerFixture(t *testing.T) *containerFixture {
 	f.write("players", "There are 0 of a max of 20 players online:")
 	f.write("remote", f.remote)
 	f.write("calls", "")
-	record := `{"schema_version":1,"runtime":{"id":"jv-a1b2c3","software":"paper","image_tag":"stable","image_digest":"` + f.old + `","version":"26.2","version_policy":"recommended","uid":1000,"gid":1000,"bedrock_enabled":true},"storage":{"root":"/fixture","data_path":"/fixture/minecraft-instances/jv-a1b2c3/data"}}`
+	imageDigest := ""
+	if pinned {
+		imageDigest = f.old
+	}
+	policy, crossplay := "recommended", "true"
+	if software == "bedrock" {
+		policy, crossplay = "pinned", "false"
+	}
+	record := `{"schema_version":1,"runtime":{"id":"jv-a1b2c3","software":"` + software + `","image_tag":"` + channel + `","image_digest":"` + imageDigest + `","version":"` + version + `","version_policy":"` + policy + `","uid":1000,"gid":1000,"bedrock_enabled":` + crossplay + `},"storage":{"root":"/fixture","data_path":"/fixture/minecraft-instances/jv-a1b2c3/data"}}`
 	f.write("instances/jv-a1b2c3/config.json", record)
 	f.write("instances/jv-sibling/config.json", "sibling must remain identical")
 	common := `sleep(){
@@ -87,10 +102,20 @@ systemctl(){
   if [[ $(jq -r .runtime.image_digest "$FIXTURE_ROOT/instances/jv-a1b2c3/config.json") == "$FIXTURE_REMOTE" ]];then if [[ -f $FIXTURE_ROOT/wrong-new-id ]]; then printf wrong-id > "$FIXTURE_ROOT/running"; else printf new-id > "$FIXTURE_ROOT/running"; fi;else printf old-id > "$FIXTURE_ROOT/running";fi;;
  *) return 93;;esac
 }
+skopeo(){
+ printf 'skopeo %s\n' "$*" >> "$FIXTURE_ROOT/calls"
+ [[ $1 == inspect && ${*: -1} == "docker://$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" ]] || return 94
+ case "$2" in
+ --raw) printf '{}' ;;
+ --format) [[ $3 == '{{.Digest}}' ]] && cat "$FIXTURE_ROOT/remote" ;;
+ *) return 94 ;;
+ esac
+}
 podman(){
  printf 'podman %s\n' "$*" >> "$FIXTURE_ROOT/calls"
  case "$1" in
  pull)
+  [[ $# == 2 && $2 == "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE" ]] || return 94
   [[ ! -f $FIXTURE_ROOT/pull-fail ]] || return 17
   printf 'Copying blob fixture\nCopying config fixture\nWriting manifest fixture\n'
   touch "$FIXTURE_ROOT/downloaded"
@@ -103,15 +128,18 @@ podman(){
  image)
   if [[ $2 == exists ]]; then
    [[ $# == 3 ]] || return 94
-   if [[ $3 == *"$FIXTURE_REMOTE" ]]; then [[ -f $FIXTURE_ROOT/downloaded ]]; else [[ ! -f $FIXTURE_ROOT/missing ]]; fi
-   return $?
+   case "$3" in
+   "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE") [[ -f $FIXTURE_ROOT/downloaded ]]; return $? ;;
+   "$FIXTURE_REPOSITORY@$FIXTURE_OLD"|"$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL") [[ ! -f $FIXTURE_ROOT/missing ]]; return $? ;;
+   *) return 94 ;;
+   esac
   fi
   [[ $# == 5 && $2 == inspect && $4 == --format ]] || return 94
-  if [[ $3 == *"$FIXTURE_REMOTE" || $3 == new-id ]];then
+  if [[ $3 == "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE" || $3 == new-id ]];then
    [[ -f $FIXTURE_ROOT/downloaded ]] || return 1
    if [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_REMOTE";else printf new-id;fi
   else
-   [[ $3 == old-id || $3 == *"$FIXTURE_OLD" || $3 == docker.io/itzg/minecraft-server:stable ]] || return 94
+   [[ $3 == old-id || $3 == "$FIXTURE_REPOSITORY@$FIXTURE_OLD" || $3 == "$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" ]] || return 94
    [[ ! -f $FIXTURE_ROOT/missing ]] || return 1
    if [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_OLD";else printf old-id;fi
   fi;;
@@ -146,8 +174,7 @@ podman(){
 		t.Fatal("common.sh is missing the end of wait_for_rcon")
 	}
 	f.write("common.sh", common+readinessStart+readiness+functionEnd)
-	f.write("update-policy.sh", `jv_remote_platform_digest(){ cat "$FIXTURE_ROOT/remote"; }`)
-	for _, name := range []string{"minecraft-container-update", "minecraft-container-plan.sh", "instance-context.sh", "migration-instance.sh", "interrupt-safety.sh", "operation-trace.sh"} {
+	for _, name := range []string{"minecraft-container-update", "minecraft-container-plan.sh", "instance-context.sh", "migration-instance.sh", "interrupt-safety.sh", "operation-trace.sh", "update-policy.sh"} {
 		data, err := os.ReadFile(filepath.Join("../../../mjust/libexec", name))
 		if err != nil {
 			t.Fatal(err)
@@ -170,7 +197,7 @@ if [[ $1 == instance-container-history ]]; then
  status) jq --arg selected "$(jq -r .runtime.image_digest "$FIXTURE_ROOT/instances/$3/config.json")" '.previous_images |= map(select(.digest != $selected))' "$history";;
  record)
   [[ ! -f $FIXTURE_ROOT/history-fail ]] || exit 24
-  jq --arg old "$4" --arg selected "$5" '.previous_images=([if $old!="" and $old!=$selected then {digest:$old,image:"docker.io/itzg/minecraft-server:stable",retained_at:"2026-10-27T00:00:00Z",size:1024} else empty end]+[.previous_images[]|select(.digest!=$old and .digest!=$selected)]) | .previous_images=.previous_images[:.keep_previous_images]' "$history" > "$history.tmp"
+  jq --arg old "$4" --arg selected "$5" --arg image "$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" '.previous_images=([if $old!="" and $old!=$selected then {digest:$old,image:$image,retained_at:"2026-10-27T00:00:00Z",size:1024} else empty end]+[.previous_images[]|select(.digest!=$old and .digest!=$selected)]) | .previous_images=.previous_images[:.keep_previous_images]' "$history" > "$history.tmp"
   mv "$history.tmp" "$history";;
  retention) jq --argjson n "$4" '.keep_previous_images=$n | .previous_images=.previous_images[:$n]' "$history" > "$history.tmp"; mv "$history.tmp" "$history";;
  *) exit 96;;esac
@@ -206,19 +233,36 @@ func (f *containerFixture) write(name, text string) {
 }
 func (f *containerFixture) command(args ...string) *exec.Cmd {
 	cmd := exec.Command("bash", append([]string{f.helper, "--instance", "jv-a1b2c3"}, args...)...)
-	cmd.Env = append(os.Environ(), "FIXTURE_ROOT="+f.root, "FIXTURE_REMOTE="+f.remote, "FIXTURE_OLD="+f.old)
+	cmd.Env = append(os.Environ(), "FIXTURE_ROOT="+f.root, "FIXTURE_REMOTE="+f.remote, "FIXTURE_OLD="+f.old,
+		"FIXTURE_REPOSITORY="+f.repository, "FIXTURE_CHANNEL="+f.channel)
 	return cmd
 }
 func (f *containerFixture) run(args ...string) ([]byte, error) {
+	f.t.Helper()
 	cmd := f.command(args...)
 	trace, err := os.OpenFile(filepath.Join(f.root, "trace"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer trace.Close()
-	cmd.ExtraFiles = []*os.File{trace}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	cmd.ExtraFiles = []*os.File{writer}
 	cmd.Env = append(cmd.Env, "JV_OPERATION_TRACE_FD=3")
-	return cmd.CombinedOutput()
+	done := make(chan error)
+	go func() {
+		_, err := io.Copy(trace, reader)
+		reader.Close()
+		done <- err
+	}()
+	output, runErr := cmd.CombinedOutput()
+	writer.Close()
+	if err := <-done; err != nil {
+		f.t.Fatalf("capture fixture trace: %v", err)
+	}
+	return output, runErr
 }
 func (f *containerFixture) status() minecraftContainerStatus {
 	f.t.Helper()
@@ -242,6 +286,105 @@ func (f *containerFixture) text(name string) string {
 }
 func (f *containerFixture) apply(plan minecraftContainerStatus, restart, backup, players bool) ([]byte, error) {
 	return f.run("update", plan.PlanFingerprint, boolText(restart), boolText(backup), boolText(players))
+}
+
+func TestContainerHelperUsesCommittedSoftwareRepository(t *testing.T) {
+	const javaRepo = "docker.io/itzg/minecraft-server"
+	const bedrockRepo = "docker.io/itzg/minecraft-bedrock-server"
+	for _, tt := range []struct {
+		name, repository, software, version string
+		pinned, failPublication             bool
+	}{
+		{"Java with cross-play", javaRepo, "paper", "26.2", true, false},
+		{"Bedrock pinned image", bedrockRepo, "bedrock", "1.26.66.1", true, false},
+		{"Bedrock previously unpinned image", bedrockRepo, "bedrock", "1.26.66.1", false, false},
+		{"Bedrock failed publication rollback", bedrockRepo, "bedrock", "1.26.66.1", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newContainerImageFixture(t, tt.repository, "stable", tt.software, tt.version, tt.pinned)
+			if !tt.failPublication {
+				f.write("active", "inactive")
+				f.write("running", "")
+			}
+			const config = "instances/jv-a1b2c3/config.json"
+			const publish = "agent instance-container-publish jv-a1b2c3 "
+			channel := tt.repository + ":stable"
+			oldRef := channel
+			if tt.pinned {
+				oldRef = tt.repository + "@" + f.old
+			}
+			newRef := tt.repository + "@" + f.remote
+			registry := "skopeo inspect --raw docker://" + channel
+			assertCalls := func(wants ...string) string {
+				t.Helper()
+				calls := f.text("calls")
+				unexpected := javaRepo
+				if tt.repository == javaRepo {
+					unexpected = bedrockRepo
+				}
+				if strings.Contains(calls, unexpected) {
+					t.Fatalf("used unexpected repository %s in:\n%s", unexpected, calls)
+				}
+				for _, want := range wants {
+					if !strings.Contains(calls, want+"\n") {
+						t.Fatalf("missing call %q in:\n%s", want, calls)
+					}
+				}
+				return calls
+			}
+			plan := f.status()
+			if plan.Image != channel || plan.State != "update_available" || plan.PlanFingerprint == "" || plan.RestoreFingerprint == "" {
+				t.Fatalf("wrong update plan: %+v", plan)
+			}
+			assertCalls(registry, "skopeo inspect --format {{.Digest}} docker://"+channel,
+				"podman image inspect "+oldRef+" --format {{.Digest}}", "podman image exists "+newRef)
+
+			history := f.text("history.json")
+			f.write("calls", "")
+			if tt.failPublication {
+				f.write("publish-partial", "")
+			}
+			data, err := f.apply(plan, false, false, false)
+			calls := assertCalls("podman pull "+newRef, "podman image inspect "+newRef+" --format {{.Digest}}", publish+f.remote)
+			// Initial planning, post-pull check, replanning and pre-publication check.
+			if strings.Count(calls, registry+"\n") != 4 || !strings.Contains(f.text("trace"), "Checking "+channel+"...\n") {
+				t.Fatalf("update did not recheck the reviewed channel:\n%s", calls)
+			}
+			if tt.failPublication {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 21 {
+					t.Fatalf("partial publication failure was lost: %v %s", err, data)
+				}
+				assertCalls(publish+f.old, "recover pending")
+				if f.text("history.json") != history || f.text("running") != "old-id" || strings.Contains(f.text("trace"), "requires attention") {
+					t.Fatal("failed publication did not preserve history and serving image")
+				}
+			} else {
+				if err != nil || !strings.Contains(f.text(config), f.remote) {
+					t.Fatalf("publication did not select the downloaded digest: %v %s", err, data)
+				}
+				// Restore the retained image without accessing the registry.
+				f.write("remote", "offline")
+				retained := f.status()
+				if retained.State != "unavailable" || len(retained.PreviousImages) != 1 || retained.PreviousImages[0].Digest != f.old {
+					t.Fatalf("previous image was not retained: %+v", retained)
+				}
+				f.write("calls", "")
+				if data, err := f.run("restore", retained.RestoreFingerprint, "false", "false", "false", f.old); err != nil {
+					t.Fatalf("restore: %v %s", err, data)
+				}
+				calls = assertCalls("podman image inspect "+tt.repository+"@"+f.old+" --format {{.Digest}}", publish+f.old)
+				if strings.Contains(calls, "skopeo ") || strings.Contains(calls, "podman pull ") {
+					t.Fatalf("restore accessed the registry:\n%s", calls)
+				}
+			}
+			if !strings.Contains(f.text(config), f.old) {
+				t.Fatal("previous digest was not restored")
+			}
+			f.write("calls", "")
+			f.status()
+			assertCalls("podman image inspect " + tt.repository + "@" + f.old + " --format {{.Digest}}")
+		})
+	}
 }
 
 func TestContainerHelperImageMatrixAndNoReleaseMetadata(t *testing.T) {

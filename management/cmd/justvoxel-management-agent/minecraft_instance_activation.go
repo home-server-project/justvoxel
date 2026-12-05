@@ -83,6 +83,7 @@ var instanceRuntimes = &instanceRuntimeBackend{
 }
 var errInstanceRecovery = instanceRuntimeFailure("Instance runtime recovery is required. Retry the instance recovery operation.")
 var errInstanceBusy = instanceRuntimeFailure("Another appliance operation is active.")
+var errInstanceNativeBedrockVersion = instanceRuntimeFailure("Invalid ID-to-runtime mapping.")
 
 // systemd 257 prints an empty Job value when no job is queued.
 // A failed query never establishes idleness.
@@ -333,7 +334,13 @@ func (b *instanceRuntimeBackend) readRuntimeConfig(id string) (instanceRuntimeRe
 	if err = instanceDecode(data, &record); err != nil {
 		return record, err
 	}
-	if record.SchemaVersion != 1 || record.Runtime.ID != id || (record.Runtime.ImageDigest != "" && !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest)) || !validSetupServerType(record.Runtime.Software) || !instanceCrossplayValid(record.Runtime) || !instanceRuntimeSecretPattern.MatchString(record.Runtime.RCONPassword) || record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
+	if record.SchemaVersion != 1 || record.Runtime.ID != id || (record.Runtime.ImageDigest != "" && !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest)) || !validSetupServerType(record.Runtime.Software) || !instanceRuntimeSecretPattern.MatchString(record.Runtime.RCONPassword) || record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
+		return record, instanceRuntimeFailure("Invalid ID-to-runtime mapping.")
+	}
+	if !instanceCrossplayValid(record.Runtime) {
+		if record.Runtime.Software == "bedrock" && !nativeBedrockVersionValid(record.Runtime) {
+			return record, errInstanceNativeBedrockVersion
+		}
 		return record, instanceRuntimeFailure("Invalid ID-to-runtime mapping.")
 	}
 	for _, p := range []string{record.Storage.Root, record.Storage.DataPath} {
@@ -654,6 +661,7 @@ func (b *instanceRuntimeBackend) apply(ctx context.Context, previous instanceRun
 // Ordinary configuration callers retain their existing stopped-only rules.
 func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance bool, imageOnly ...bool) (result error) {
 	id := previous.Runtime.ID
+	containerOnly := len(imageOnly) == 1 && imageOnly[0]
 	stage := matrixFixturePublication
 	if previous.Runtime.MatrixFixture && previous.EnvironmentSHA256 == "" {
 		defer func() { result = wrapSwitchMatrixFixtureError(stage, result) }()
@@ -714,6 +722,9 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	// Full configuration changes are stopped-only; boot preference is independent.
 	state, err := b.observe(ctx, id)
 	if err != nil {
+		if containerOnly {
+			return errContainerPublishRuntime
+		}
 		return err
 	}
 	if previous.EnvironmentSHA256 == "" {
@@ -722,20 +733,19 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 			return err
 		}
 	}
-	containerOnly := len(imageOnly) == 1 && imageOnly[0]
 	if containerOnly {
 		if state.State != "running" && state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure {
-			return instanceRuntimeFailure("Runtime changed before selected image publication or stopped state could not be verified.")
+			return errContainerPublishRuntime
 		}
 		before, after := previous.Runtime, next.Runtime
 		before.ImageDigest = after.ImageDigest
 		if !maintenance || !reflect.DeepEqual(before, after) || instanceHash(files.Environment) != previous.EnvironmentSHA256 {
-			return errInstanceRecovery
+			return errContainerPublishRuntime
 		}
 		if next.Runtime.ImageDigest != "" {
 			digest, e := b.command(ctx, "podman", "image", "inspect", instanceRuntimeImage(next.Runtime), "--format", "{{.Digest}}")
 			if e != nil || strings.TrimSpace(string(digest)) != next.Runtime.ImageDigest {
-				return errInstanceRecovery
+				return errContainerPublishImage
 			}
 		}
 	}
@@ -922,6 +932,9 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 	dir, env, quadlet := b.paths(id)
 	if previous.EnvironmentSHA256 != "" {
 		if err = b.verifyLive(previous); err != nil {
+			if containerOnly {
+				return errContainerPublishRuntime
+			}
 			return err
 		}
 		evidence.Environment, err = b.readPrivate(env)

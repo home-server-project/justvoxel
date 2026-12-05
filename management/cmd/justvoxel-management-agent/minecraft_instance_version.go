@@ -19,6 +19,15 @@ type reviewedMigrationInstance struct {
 type instanceVersionKey struct{}
 type instanceVersionSelectionKey struct{}
 
+var (
+	errContainerPublishArguments = instanceRuntimeFailure("Invalid container image publication arguments.")
+	errContainerPublishRecovery  = instanceRuntimeFailure("Pending runtime publication could not be recovered.")
+	errContainerPublishRuntime   = instanceRuntimeFailure("Committed runtime could not be verified for image publication.")
+	errContainerPublishVersion   = instanceRuntimeFailure("Committed Minecraft version selection is invalid for container image publication.")
+	errContainerPublishImage     = instanceRuntimeFailure("Selected local image digest could not be verified for publication.")
+	errContainerPublishApply     = instanceRuntimeFailure("Selected image could not be published and verified in the committed runtime.")
+)
+
 func validatedVersionInstance(w http.ResponseWriter, r *http.Request, live ...bool) (string, bool) {
 	id, ok := instanceRequestID(w, r)
 	if !ok {
@@ -39,26 +48,18 @@ func validatedVersionInstance(w http.ResponseWriter, r *http.Request, live ...bo
 // it holds appliance maintenance. They expose no generic shell/container action.
 func instanceVersionCommand(ctx context.Context, args []string) error {
 	if os.Geteuid() != 0 || len(args) < 2 || !instanceIDPattern.MatchString(args[1]) {
+		if len(args) > 0 && args[0] == "instance-container-publish" {
+			return errContainerPublishArguments
+		}
 		return errInstanceID
 	}
 	b := instanceRuntimes
 	id := args[1]
-	containerOnly := args[0] == "instance-container-publish"
-	if containerOnly {
+	if args[0] == "instance-container-publish" {
 		if len(args) != 3 || (args[2] != "" && !operationFingerprintPattern.MatchString(args[2])) {
-			return errInstanceID
+			return errContainerPublishArguments
 		}
-		pending, err := b.pending(id)
-		if err != nil {
-			return err
-		}
-		if pending {
-			recoveryCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-			defer cancel()
-			if err := b.recover(recoveryCtx, id); err != nil {
-				return err
-			}
-		}
+		return b.publishContainerImage(ctx, id, args[2])
 	}
 	previous, err := b.readRecord(id)
 	if err != nil {
@@ -66,9 +67,6 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 	}
 	if err = b.verifyLive(previous); err != nil {
 		return err
-	}
-	if containerOnly {
-		args = []string{"instance-version-publish", id, previous.Runtime.Software, previous.Runtime.ImageTag, previous.Runtime.Version, previous.Runtime.VersionPolicy, args[2]}
 	}
 	switch args[0] {
 	case "instance-switch-content-verify":
@@ -87,13 +85,13 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		if preflight && !migration {
 			return errInstanceID
 		}
-		if (len(args) != 7 && !migration) || (args[6] != "" && !operationFingerprintPattern.MatchString(args[6])) || !validSetupServerType(args[2]) || !imageTagInputPattern.MatchString(args[3]) || !(instanceRuntimeVersionPattern.MatchString(args[4]) || migration && args[2] == "bedrock" && bedrockVersionPattern.MatchString(args[4])) || (!containerOnly && args[5] != "recommended" && args[5] != "latest" && args[5] != "pinned") {
+		if (len(args) != 7 && !migration) || (args[6] != "" && !operationFingerprintPattern.MatchString(args[6])) || !validSetupServerType(args[2]) || !imageTagInputPattern.MatchString(args[3]) || !(instanceRuntimeVersionPattern.MatchString(args[4]) || migration && args[2] == "bedrock" && bedrockVersionPattern.MatchString(args[4])) || (args[5] != "recommended" && args[5] != "latest" && args[5] != "pinned") {
 			return errInstanceID
 		}
 		if !javaServerAllowsSwitch(previous.Runtime.Software, args[2]) {
 			return instanceRuntimeFailure("Software conversion requires a separate supported operation.")
 		}
-		if !migration && !containerOnly && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" && (args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
+		if !migration && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" && (args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
 			return instanceRuntimeFailure("Version updates for this server software require separate compatibility support.")
 		}
 		snapshot, _, _, err := b.snapshot(ctx)
@@ -114,7 +112,7 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 				return errInstanceRecovery
 			}
 			ctx = context.WithValue(ctx, reviewedMigrationInstanceKey{}, reviewedMigrationInstance{id: id, preflight: preflight})
-		} else if !containerOnly {
+		} else {
 			next.Runtime.PreserveContent = previous.Runtime.SwitchCloneExclusions || os.Getenv("JUSTVOXEL_SWITCH_PRESERVE_CONTENT") == "yes"
 		}
 		if args[2] != "pufferfish" {
@@ -142,9 +140,59 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		if next.Runtime.VersionPolicy != "pinned" {
 			next.Runtime.SwitchPublisherBuild = ""
 		}
-		return b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true, containerOnly)
+		return b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true)
 	}
 	return errInstanceID
+}
+
+// Only the digest is supplied by the worker. Reuse the committed selection and
+// the same transaction for publication and restoration.
+func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, digest string) error {
+	pending, err := b.pending(id)
+	if err != nil {
+		return errContainerPublishRecovery
+	}
+	if pending {
+		recoveryCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		if err := b.recover(recoveryCtx, id); err != nil {
+			return errContainerPublishRecovery
+		}
+	}
+	previous, err := b.readRecord(id)
+	if err == errInstanceNativeBedrockVersion {
+		return errContainerPublishVersion
+	}
+	if err != nil || b.verifyLive(previous) != nil {
+		return errContainerPublishRuntime
+	}
+	runtime := previous.Runtime
+	validVersion := instanceRuntimeVersionPattern.MatchString(runtime.Version)
+	if runtime.Software == "bedrock" {
+		validVersion = nativeBedrockVersionValid(runtime)
+	}
+	if !validVersion {
+		return errContainerPublishVersion
+	}
+	if !imageTagInputPattern.MatchString(runtime.ImageTag) {
+		return errContainerPublishRuntime
+	}
+	snapshot, _, _, err := b.snapshot(ctx)
+	if err != nil {
+		return errContainerPublishRuntime
+	}
+	records, err := b.records()
+	if err != nil {
+		return errContainerPublishRuntime
+	}
+	next := previous
+	next.Runtime.ImageDigest = digest
+	switch err := b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true, true); err {
+	case nil, errContainerPublishRuntime, errContainerPublishImage:
+		return err
+	default:
+		return errContainerPublishApply
+	}
 }
 
 // instanceMaintenanceColdBackup leaves only the selected instance stopped for maintenance.

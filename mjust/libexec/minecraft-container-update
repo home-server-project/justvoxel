@@ -94,7 +94,7 @@ if [[ ${mode} == status ]]; then
 fi
 if [[ ${mode} == restore ]]; then
     remote="${restore_digest}"
-    target="${JV_MINECRAFT_IMAGE_REPO}@${remote}"
+    target="${JV_INSTANCE_IMAGE_REPO}@${remote}"
     [[ ${restart} == "${container_running}" ]] || exit 1
 fi
 jv_trace_output "Checking ${image}..."
@@ -209,7 +209,7 @@ else
         container_failure 'Local image identity changed. Refresh and review again.'
 fi
 if [[ ${mode} == restore ]]; then
-    remote="${restore_digest}"; target="${JV_MINECRAFT_IMAGE_REPO}@${remote}"
+    remote="${restore_digest}"; target="${JV_INSTANCE_IMAGE_REPO}@${remote}"
 fi
 jv_trace_output 'Image downloaded and verified.'
 if [[ ${restart} == true ]]; then
@@ -233,7 +233,7 @@ verify_container_runtime_unchanged
 jv_trace_stage 'Publishing selected image'
 publication_attempted=true
 jv_trace_run /usr/libexec/justvoxel/management-agent instance-container-publish "${id}" "${remote}" ||
-    container_failure 'Selected image publication could not be verified. Check the operation trace and recover the committed instance before retrying.' "$?"
+    exit "$?"
 published=true
 if [[ ${restart} == true ]]; then
     # The shared exact-instance stop repeats player checks before shutdown.

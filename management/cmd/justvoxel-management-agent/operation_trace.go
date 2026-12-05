@@ -285,6 +285,18 @@ func attachOperationTrace(ctx context.Context, cmd *exec.Cmd) (func(error), erro
 		_ = trace.store.appendTrace(trace.id, fmt.Sprintf("[exit %d]", code), trace.secrets)
 	}, nil
 }
+
+// The worker owns FD 3. Only send fixed diagnostics from bounded CLI commands.
+func traceInheritedOperationMessage(message string) {
+	if os.Getenv("JV_OPERATION_TRACE_FD") != "3" {
+		return
+	}
+	if trace := os.NewFile(3, "operation trace"); trace != nil {
+		defer trace.Close()
+		_, _ = trace.WriteString(message + "\n")
+	}
+}
+
 func traceStage(ctx context.Context, stage string) {
 	if trace, ok := ctx.Value(operationTraceKey{}).(operationTraceContext); ok {
 		_ = trace.store.appendTrace(trace.id, "STAGE "+stage, trace.secrets)

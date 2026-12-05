@@ -55,32 +55,23 @@ if (versionLauncher && versionDialog) {
     const failed = ["failed", "needs_attention"].includes(operation.state);
     const resolved = operation.state === "resolved";
     const kind = operationKinds.get(operation.operation_id);
-    if (kind === "container") {
-      const warning = succeeded && operation.status?.includes("previous-image history needs attention");
-      const text = succeeded ? warning ? jvT("ui.bc08501e054c") : jvT("ui.d5573785cee5")
-        : resolved ? jvT("ui.d2b9b8d0885a")
-        : failed ? jvT("ui.cad0261e7933") : operation.status || jvT("ui.d17ed1a46e05");
-      const progress = card("");
-      progress.className += " version-operation-status " + (warning ? "notice warning" : succeeded || resolved ? "is-succeeded" : failed ? "is-failed" : "is-running");
-      progress.dataset.versionOperation = "";
-      progress.setAttribute("role", "status");
-      const notice = document.createElement("p");
-      if (failed) jvNotify(notice, "error", text);
-      else if (!succeeded && !resolved) jvNotify(notice, "busy", text);
-      else notice.textContent = text;
-      progress.appendChild(notice);
-      return progress;
+    const container = kind === "container";
+    const warning = container && succeeded && operation.status?.includes("previous-image history needs attention");
+    const variant = warning ? "warning" : failed ? "error" : succeeded || resolved ? "success" : "busy";
+    const heading = container ? "" : succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : jvT("ui.20aaf566fb86")
+      : failed ? jvT("ui.6f8f3eb32fa4") : resolved ? jvT("ui.9ca3ce3d4866") : jvT("ui.b852972dcfed");
+    let text = operation.status || (failed ? jvT("ui.797a6281f280") : variant === "busy" ? jvT("ui.d17ed1a46e05") : "");
+    if (container) {
+      if (succeeded) text = warning ? jvT("ui.bc08501e054c") : jvT("ui.d5573785cee5");
+      else if (resolved) text = jvT("ui.d2b9b8d0885a");
+      else if (failed) text = jvT("ui.cad0261e7933");
     }
-    const heading = succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : kind === "container" ? jvT("ui.2dfed4440124") : jvT("ui.20aaf566fb86")
-      : failed ? kind === "container" ? jvT("ui.6e9be83ab512") : jvT("ui.6f8f3eb32fa4") : resolved ? jvT("ui.9ca3ce3d4866") : jvT("ui.b852972dcfed");
-    const progress = card(heading);
+    const progress = card(text ? heading : "");
     progress.className += " version-operation-status " + (succeeded || resolved ? "is-succeeded" : failed ? "is-failed" : "is-running");
     progress.dataset.versionOperation = "";
     progress.setAttribute("role", "status");
     const notice = document.createElement("p");
-    if (failed) jvNotify(notice, "error", operation.status || jvT("ui.797a6281f280"));
-    else if (!succeeded && !resolved) jvNotify(notice, "busy", operation.status || jvT("ui.d17ed1a46e05"));
-    else notice.textContent = operation.status;
+    jvNotify(notice, variant, text || heading);
     progress.appendChild(notice);
     return progress;
   };

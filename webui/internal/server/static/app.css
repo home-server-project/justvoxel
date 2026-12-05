@@ -1647,10 +1647,7 @@ label.server-software-card>input[type=radio]{position:absolute;width:1px;min-wid
 .version-workspace-body [data-version-compatibility]{margin:var(--jv-space-md) 0 0}
 .version-workspace-body .version-status-grid>.version-new-minecraft{grid-column:1 / -1;border-bottom:0}
 .version-workspace-body .version-new-minecraft strong{white-space:nowrap;overflow-wrap:normal}
-.version-workspace-body .version-operation-status{border:1px solid var(--version-operation-accent);border-left-width:4px;border-radius:var(--jv-radius);background:color-mix(in srgb,var(--version-operation-accent) 12%,var(--jv-surface-sunken))}
-.version-workspace-body .version-operation-status.is-running{--version-operation-accent:var(--jv-warning)}
-.version-workspace-body .version-operation-status.is-succeeded{--version-operation-accent:var(--jv-success)}
-.version-workspace-body .version-operation-status.is-failed{--version-operation-accent:var(--jv-error)}
+.version-workspace-body .version-operation-status{border:0;background:none;box-shadow:none}
 @media(max-width:700px){.version-workspace-body .version-container-status{flex-wrap:wrap}.version-workspace-body .version-channel-row{grid-template-columns:repeat(2,minmax(0,1fr))}.version-workspace-body .version-new-minecraft strong{white-space:normal;overflow-wrap:anywhere}}
 @media(max-width:430px){.version-workspace-body .version-channel-row{grid-template-columns:minmax(0,1fr)}}
 
@@ -1793,7 +1790,6 @@ label.server-software-card>input[type=radio]{position:absolute;width:1px;min-wid
 .version-container-workspace>.panel,.version-container-workspace>[data-version-operation]{flex:none}
 .version-workspace-body .version-container-workspace .version-operation-status{padding:.45rem .65rem;margin:0}
 .version-container-workspace .version-operation-status>p{margin:0;line-height:1.35}
-.version-container-workspace .version-operation-status.notice.warning{--version-operation-accent:var(--jv-warning)}
 
 /* Approved Minecraft Overview controls and destructive review. */
 .minecraft-overview-playerline>.minecraft-summary-label{color:var(--jv-muted);font-size:.72rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase}

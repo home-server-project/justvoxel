@@ -211,13 +211,13 @@ func TestReviewedStopOnlyNormalizesQuiescentFailure(t *testing.T) {
 func TestContainerUpdateRecoveryFromLeafRestartLoop(t *testing.T) {
 	ctx := context.Background()
 	f := newInstanceActivationFixture(t)
-	image := newContainerFixture(t)
 	id := f.configs[0].ID
 	record, err := f.backend.readRecord(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	record.Runtime.Software, record.Runtime.Version, record.Runtime.ImageTag = "leaf", "26.3", "java25"
+	image := newContainerImageFixture(t, "docker.io/itzg/minecraft-server", record.Runtime.ImageTag, record.Runtime.Software, record.Runtime.Version, true)
 	record.Runtime.VersionPolicy, record.Runtime.ImageDigest = "pinned", image.old
 	if err = f.backend.writeJSON(filepath.Join(f.backend.root, id, "config.json"), record, true); err != nil {
 		t.Fatal(err)

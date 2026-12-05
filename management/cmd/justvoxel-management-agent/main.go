@@ -172,6 +172,9 @@ func main() {
 
 	case "instance-version-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
+			if args[0] == "instance-container-publish" {
+				traceInheritedOperationMessage(err.Error())
+			}
 			fatal("instance version operation: %v", err)
 		}
 	case "version":
