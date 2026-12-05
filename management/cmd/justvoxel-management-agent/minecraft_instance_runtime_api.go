@@ -217,6 +217,7 @@ func (s *server) instanceRuntimeConfigure(w http.ResponseWriter, r *http.Request
 		next := old
 		next.Runtime = request.Runtime.runtime(id, old.Runtime.UID, old.Runtime.GID, old.Runtime.RCONPassword)
 		next.Runtime.ImageDigest = old.Runtime.ImageDigest
+		next.Runtime.BedrockOfficialDownload = old.Runtime.BedrockOfficialDownload
 		records, err := instanceRuntimes.records()
 		if err != nil {
 			return err

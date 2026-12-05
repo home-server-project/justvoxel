@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "详细结果位于系统设置 → 日志 → 迁移。",
   "switch_matrix.development_recovery": "切换测试的清理仍未解决，维护锁定继续保留。请切回 JustVoxel 开发镜像来恢复测试。",
   "switch_matrix.status_failed": "无法读取切换测试状态。",
-  "switch_matrix.action_failed": "无法确认切换测试操作。",
-  "version.bedrock_update_unavailable": "Bedrock 服务器暂不支持更新 Minecraft 版本。"
+  "switch_matrix.action_failed": "无法确认切换测试操作。"
 }

@@ -83,7 +83,13 @@ instance_args=()
 if [[ ${1:-} == --instance ]]; then
     [[ $# -ge 2 ]] || exit 1
     source /usr/libexec/justvoxel/mjust/instance-context.sh
-    jv_load_instance "$2" || exit 1
+    if [[ ${3:-} == --bedrock-running-version && $# == 3 ]]; then
+        [[ $2 =~ ^jv-[a-z0-9]{6,12}$ ]] || exit 1
+        JV_INSTANCE_CONTAINER="minecraft-$2"
+        JV_INSTANCE_UNIT="${JV_INSTANCE_CONTAINER}.service"
+    else
+        jv_load_instance "$2" || exit 1
+    fi
     instance_args=(--instance "$2")
     shift 2
 fi
@@ -104,13 +110,15 @@ fi
 
 installed_from_container() {
     local marker="$1" version_group="${2:-1}" container_id entry started journal_start
+    local date_format="+%Y-%m-%d %H:%M:%S UTC"
+    [[ ${3:-} != precise ]] || date_format="+%Y-%m-%d %H:%M:%S.%6N UTC"
     local journal_time=()
     local matches=("CONTAINER_NAME=${JV_INSTANCE_CONTAINER}" "_UID=0")
     if container_id="$(podman inspect --type container --format '{{.Id}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null)"; then
         [[ ${container_id} =~ ^[0-9a-f]{64}$ ]] || return 1
         started="$(podman inspect --type container --format '{{.State.StartedAt}}' "${container_id}" 2>/dev/null)" || return 1
         [[ ${started} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$ && ${started} != 0001-* ]] || return 1
-        journal_start="$(LC_ALL=C date -u --date="${started}" '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)" || return 1
+        journal_start="$(LC_ALL=C date -u --date="${started}" "${date_format}" 2>/dev/null)" || return 1
         journal_time=(--since "${journal_start}")
         matches+=("CONTAINER_ID_FULL=${container_id}")
     else
@@ -154,34 +162,34 @@ quilt_installed_version() {
     installed_from_container "${marker}" 3 || installed_from_container "${java_marker}" 2
 }
 
+bedrock_banner='^\[[0-9 :.-]+ INFO\] Version: ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$'
+if [[ ${1:-} == --bedrock-running-version ]]; then
+    [[ ${#instance_args[@]} == 2 && $# == 1 ]] || exit 1
+    before="$(podman inspect --type container --format '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "${JV_INSTANCE_CONTAINER}")" || exit 1
+    [[ ${before} == *' true' ]] || exit 1
+    version="$(installed_from_container "${bedrock_banner}" 1 precise)" || exit 1
+    [[ $(podman inspect --type container --format '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "${JV_INSTANCE_CONTAINER}") == "${before}" ]] || exit 1
+    printf '%s\n' "${version}"
+    exit
+fi
+
 native_bedrock_version_status() {
-    local installed release state=unavailable overall=unavailable channel=''
-    installed="$(installed_from_container '^\[[0-9 :.-]+ INFO\] Version: ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$' || true)"
+    local installed release candidate='' evidence='null' policy="${1:-pinned}" requested="${2:-}"
+    installed="$(installed_from_container "${bedrock_banner}" || true)"
     release="$(resolve_bedrock_release)" || release=''
-    if [[ -n ${release} ]]; then
-        channel=RELEASE
-        if [[ -n ${installed} ]]; then
-            # Compare numeric components because the startup banner can pad
-            # the fourth component, and releases can omit a zero component.
-            state="$(awk -v installed="${installed}" -v release="${release}" 'BEGIN {
-                split(installed, have, ".")
-                split(release, official, ".")
-                for (i = 1; i <= 4; i++) {
-                    if (official[i] + 0 > have[i] + 0) { print "updates_available"; exit }
-                    if (official[i] + 0 < have[i] + 0) { print "up_to_date"; exit }
-                }
-                print "up_to_date"
-            }')"
-        fi
+    case "${policy}" in
+        recommended|latest) [[ -z ${requested} ]] && candidate="${release}" ;;
+        pinned) candidate="${requested:-${MINECRAFT_VERSION}}" ;;
+    esac
+    if [[ -n ${candidate} ]]; then
+        evidence="$(verify_bedrock_release_artifact "${candidate}")" || { evidence=null; candidate=''; }
     fi
-    [[ ${state} != up_to_date ]] || overall=up_to_date
-    jq -n --arg installed "${installed}" --arg release "${release}" --arg state "${state}" --arg channel "${channel}" \
-        --arg overall "${overall}" \
-        --arg configured "${MINECRAFT_VERSION}" --arg policy "${MINECRAFT_VERSION_MODE}" --arg tag "${MINECRAFT_IMAGE_TAG}" \
+    jq -n --arg installed "${installed}" --arg release "${release}" --arg candidate "${candidate}" \
+        --argjson evidence "${evidence}" --arg configured "${MINECRAFT_VERSION}" --arg policy "${policy}" --arg tag "${MINECRAFT_IMAGE_TAG}" \
         '{server_type:"bedrock",configured_server_type:"bedrock",server_software:"Bedrock",
           installed:$installed,configured_version:$configured,policy:$policy,
-          recommended:$release,available:$release,available_channel:$channel,
-          minecraft_state:$state,stack_state:$overall,server_supported:false,update_available:false,
+          recommended:$release,available:$release,available_channel:(if $release == "" then "" else "RELEASE" end),
+          selected_candidate:$candidate,candidate_channel:(if $candidate == "" then "" else "RELEASE" end),bedrock_release:$evidence,
           geyser_state:"not_applicable",floodgate_state:"not_applicable",viaversion_state:"not_applicable",
           image_tag:$tag,configured_image_tag:$tag}'
 }
@@ -217,7 +225,7 @@ if (( $# != 3 && ${#instance_args[@]} == 0 )); then
 fi
 if (( $# != 3 )) && [[ ${configured_type} == bedrock && ${switch_preview} == no ]]; then
     [[ ${target_type} == bedrock && ${target_image_tag} == "${configured_image_tag}" ]] || exit 1
-    native_bedrock_version_status
+    native_bedrock_version_status "$@"
     exit
 fi
 [[ ${target_image_tag} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || exit 1

@@ -132,8 +132,18 @@ are refused. An unavailable or changed release requires reviewing setup again.
 Restarting a Bedrock container keeps the selected game version.
 In Minecraft Update → Version, native Bedrock shows the installed version when
 startup evidence is available and compares it with the official release. Geyser,
-Floodgate, and ViaVersion are marked Not applicable. Applying a Bedrock game
-version update is the next development step and remains unavailable in this release.
+Floodgate, and ViaVersion are marked Not applicable. Recommended and Latest select
+the official stable Bedrock release. Specific version checks for that exact
+artifact at the official Linux release URL. Preview releases, unavailable artifacts,
+and downgrades are refused. The selected preference is stored separately from the
+exact game pin, and applying it leaves the stable container channel and committed
+image selection in place.
+
+Before activation, JustVoxel completes a cold backup and stages a copy using
+the independent restore transaction. The new runtime opens the staged data while
+the original directory is held for recovery. A failed activation restores the
+original data and runtime together. An update succeeds only after Bedrock is
+ready and its startup banner confirms the selected release.
 
 An administrator can use the existing Management API configuration Apply
 (`POST /v1/minecraft/instances/{id}/activate`) to correct the two legacy

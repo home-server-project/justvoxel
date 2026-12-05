@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "Os resultados detalhados estão em Configurações do sistema → Logs → Migração.",
   "switch_matrix.development_recovery": "A limpeza do teste de troca continua pendente. A manutenção permanece reservada. Volte para uma imagem de desenvolvimento do JustVoxel para recuperar o teste.",
   "switch_matrix.status_failed": "Não foi possível ler o status do teste de troca.",
-  "switch_matrix.action_failed": "Não foi possível confirmar a ação do teste de troca.",
-  "version.bedrock_update_unavailable": "As atualizações da versão do Minecraft ainda não estão disponíveis para servidores Bedrock."
+  "switch_matrix.action_failed": "Não foi possível confirmar a ação do teste de troca."
 }

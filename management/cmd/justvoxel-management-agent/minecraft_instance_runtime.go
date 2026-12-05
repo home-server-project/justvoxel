@@ -45,6 +45,8 @@ type minecraftInstanceRuntimeConfig struct {
 	SwitchPublisherBuild string `json:"switch_publisher_build,omitempty"`
 	// Internal Switch startup guard; never accepted from public settings.
 	PreserveContent bool `json:"preserve_content,omitempty"`
+	// Only a reviewed Bedrock game update enables direct publisher downloads.
+	BedrockOfficialDownload bool `json:"bedrock_official_download,omitempty"`
 	// A reviewed Clone exclusion also suppresses automatic content after later Version updates.
 	SwitchCloneExclusions bool   `json:"switch_clone_exclusions,omitempty"`
 	ID                    string `json:"id"`

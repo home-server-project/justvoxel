@@ -1527,3 +1527,23 @@ resolve_bedrock_release() {
         capture("^https://www[.]minecraft[.]net/bedrockdedicatedserver/bin-linux/bedrock-server-(?<version>[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?)[.]zip$").version] |
         unique | select(length == 1) | .[0]'
 }
+
+# Verify the exact stable Linux ZIP at the publisher's fixed URL. The bounded
+# range request checks the ZIP signature and binds the publisher's artifact
+# identity without downloading the server during each review.
+verify_bedrock_release_artifact() (
+    local version="$1" url dir artifact
+    [[ ${version} =~ ^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}(\.[0-9]{1,8})?$ ]] || return 1
+    url="https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-${version}.zip"
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir}"' EXIT
+    [[ $(curl --proto '=https' --connect-timeout 3 --max-time 12 --max-filesize 4 -fsS \
+        --range 0-3 -D "${dir}/headers" -o "${dir}/magic" -w '%{http_code}' "${url}") == 206 ]] || return 1
+    [[ $(od -An -tx1 "${dir}/magic" | tr -d '[:space:]') == 504b0304 ]] || return 1
+    artifact="$(awk '{
+        sub(/\r$/, "")
+        if (tolower($1) == "etag:" && NF == 2 && $2 ~ /^"[[:alnum:].:_-]+"$/) etag = $2
+        if (tolower($1) == "content-range:" && NF == 3 && $2 == "bytes" && $3 ~ /^0-3\/[1-9][0-9]+$/) size = $3
+    } END {if (etag != "" && size != "") print etag " " size; else exit 1}' "${dir}/headers")" || return 1
+    jq -cn --arg url "${url}" --arg identity "${artifact}" '{url:$url,identity:$identity}'
+)

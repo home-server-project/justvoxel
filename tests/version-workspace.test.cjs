@@ -35,6 +35,7 @@ class Element {
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   querySelector(selector) {
+    if (selector === '[data-version-specific]') return this.specific;
     if (selector === '[data-version-custom]') return this.custom;
     if (selector === '.version-channel-row') return this.channelRow;
     if (selector === '[data-version-operation]') return this.all().find(node => 'versionOperation' in node.dataset) || null;
@@ -42,6 +43,14 @@ class Element {
   }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   set innerHTML(value) {
+    if (value.includes('select name="policy"')) {
+      this.html = value;
+      this.elements = { policy: new Element('select'), version: new Element('input') };
+      this.specific = new Element('label');
+      this.specific.append(this.elements.version);
+      this.append(this.elements.policy, this.specific);
+      return;
+    }
     assert.match(value, /select name="channel"/);
     this.html = value;
     this.elements = { channel: new Element('select'), custom_tag: new Element('input') };
@@ -177,15 +186,15 @@ test('a saved preference initializes Version without changing the configured run
   assert.match(source, /policyLabel\(preferredPolicy\)/);
 });
 
-test('native Bedrock uses the shared status grid and keeps the official release read-only', async () => {
+test('native Bedrock uses the shared status grid and Version form', async () => {
   const renderSource = source.slice(source.indexOf('  const render = async'), source.indexOf('  window.addEventListener("justvoxel:server-selection-changed"'));
   const content = new Element('div');
   const status = {
     server_type: 'bedrock', server_software: 'Bedrock', installed: '1.26.50',
     configured_version: '1.26.48.1', available: '1.26.51.1', recommended: '1.26.51.1',
-    available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'unavailable',
+    available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'updates_available',
     geyser_state: 'not_applicable', floodgate_state: 'not_applicable', viaversion_state: 'not_applicable',
-    image_tag: 'stable', policy: 'pinned', server_supported: false,
+    image_tag: 'stable', policy: 'pinned', preferred_version_policy: 'latest', server_supported: true,
   };
   const context = vm.createContext({
     sequence: 0, currentTab: 'minecraft', completedOperation: null, content, state: {},
@@ -194,7 +203,8 @@ test('native Bedrock uses the shared status grid and keeps the official release 
     card: title => Object.assign(new Element('section'), { textContent: title }),
     line: (label, value) => Object.assign(new Element('div'), { textContent: label + ': ' + value }),
     policyLabel: () => 'Specific version', releaseLabel: () => 'Release',
-    stackLabel: value => ({unavailable: 'Unavailable', not_applicable: 'Not applicable'})[value],
+    stackLabel: value => ({updates_available: 'Updates available', not_applicable: 'Not applicable'})[value],
+    wireForm: () => {},
     statusURL: () => '/status', settleSelectChange: async () => {},
     request: async url => url === '/status' ? status : {},
   });
@@ -206,15 +216,43 @@ test('native Bedrock uses the shared status grid and keeps the official release 
   assert.match(labels, /Installed: 1\.26\.50/);
   assert.match(labels, /Recommended: 1\.26\.51\.1/);
   assert.match(labels, /Minecraft update: Update available/);
-  assert.match(labels, /Minecraft version updates are not yet available for Bedrock servers/);
   const grid = nodes.find(node => node.className === 'version-status-grid');
   assert.equal(grid.children.length, 12);
   assert.deepEqual(grid.children.slice(7).map(node => node.textContent), [
-    'Overall: Unavailable', 'Minecraft update: Update available', 'Geyser: Not applicable',
+    'Overall: Updates available', 'Minecraft update: Update available', 'Geyser: Not applicable',
     'Floodgate: Not applicable', 'ViaVersion: Not applicable',
   ]);
   assert.doesNotMatch(labels, /Paper|Apply/);
-  assert.ok(!nodes.some(node => node.tag === 'form'));
+  const form = nodes.find(node => node.tag === 'form');
+  assert.ok(form);
+  assert.equal(form.elements.policy.value, 'latest');
+  assert.match(form.html, /Review changes/);
+  assert.match(form.html, /value="recommended"/);
+  assert.match(form.html, /value="pinned"/);
+});
+
+test('Bedrock Apply uses the matching review and asks for interruption only for runtime changes', async () => {
+  const candidate = statusFor('1.26.70.2', {server_type: 'bedrock', server_supported: true,
+    installed: '1.26.66.1', runtime_update_required: true});
+  const stale = review(candidate, {planExtra: {review: 'stale'}});
+  assert.equal(stale.apply, undefined);
+
+  const cancelled = review(candidate, {online: 1, planExtra: {review: candidate.plan_fingerprint}});
+  const cancel = cancelled.root.all().find(node => node.tag === 'button' && node.textContent === 'Cancel review');
+  cancel.listeners.click();
+  assert.equal(cancelled.calls.length, 0);
+
+  const confirmed = review(candidate, {online: 1, planExtra: {review: candidate.plan_fingerprint}});
+  assert.equal(confirmed.apply.disabled, true);
+  confirmed.consent.checked = true;
+  confirmed.consent.listeners.change();
+  await confirmed.apply.listeners.click();
+  assert.equal(confirmed.calls.find(call => call.url?.endsWith('/update')).body.get('confirm_players'), 'yes');
+
+  const preference = review({...candidate, selected_candidate: '1.26.66.1', installed: '1.26.66.01',
+    runtime_update_required: false}, {online: 1, planExtra: {review: candidate.plan_fingerprint}});
+  assert.ok(preference.apply);
+  assert.equal(preference.consent, undefined);
 });
 
 test('Version status warns when unverified and keeps successful notices unchanged', () => {
@@ -418,7 +456,7 @@ test('Minecraft Update uses the shared green and yellow notices in dark and ligh
 test('failed operation keeps recovery acknowledgement and reconnect polling stays intact', async () => {
   const start = source.indexOf('      const operation = pending.operation || confirmedOperation;');
   const end = source.indexOf('      {\n        const panel = card("Minecraft Version");', start);
-  for (const failure of [false, true]) {
+  for (const outcome of ['resolved', 'rolling_back', 'error']) {
     const calls = [];
     const root = new Element('div');
     const context = vm.createContext({
@@ -426,7 +464,11 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       confirmedOperation:null,completedOperation:null,updateOperation:'',csrf:'csrf',URLSearchParams,state:{},
       document:{createElement:tag=>new Element(tag)},
       operationFrame:operation => { const panel=new Element('section'); panel.textContent=operation.status; return panel; },
-      request:async (url,options)=>{ calls.push({url,body:options.body}); if(failure) throw new Error('Verification failed.'); },
+      request: async (url, options) => {
+        calls.push({url, body: options.body});
+        if (outcome === 'error') throw new Error('Verification failed.');
+        return {operation: {operation_id: 'persisted', state: outcome}};
+      },
       render:async message=>calls.push({message}),
       watchUpdate:id=>calls.push({watch:id}),
     });
@@ -438,10 +480,12 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
     assert.equal(calls[0].body.get('operation_id'),'persisted');
     assert.equal(calls[0].body.get('acknowledge'),'yes');
     assert.equal(calls[0].body.has('plan_fingerprint'),false);
-    if(failure) {
+    if (outcome === 'error') {
       assert.equal(context.state.textContent,'Verification failed.');
       assert.equal(acknowledge.disabled,false);
       assert.equal(calls.length,1);
+    } else if (outcome === 'rolling_back') {
+      assert.deepEqual(calls.slice(1), [{message: ''}]);
     } else {
       assert.equal(calls[1].message,'Current version kept. Review changes again when ready.');
       assert.doesNotMatch(calls[1].message,/verified/i);

@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "Detailed results are available in System Settings → Logs → Migration.",
   "switch_matrix.development_recovery": "Switch test cleanup remains unresolved. Maintenance stays reserved. Return to a JustVoxel development image to recover the test.",
   "switch_matrix.status_failed": "Switch matrix status could not be read.",
-  "switch_matrix.action_failed": "The Switch matrix action could not be confirmed.",
-  "version.bedrock_update_unavailable": "Minecraft version updates are not yet available for Bedrock servers."
+  "switch_matrix.action_failed": "The Switch matrix action could not be confirmed."
 }

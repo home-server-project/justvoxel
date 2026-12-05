@@ -25,3 +25,34 @@ fixture='{"result":{"links":[]}}'
 reject
 offline=yes
 reject
+
+# Exact release verification accepts a stable publisher ZIP range only.
+curl() {
+    [[ ${*: -1} == https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.26.50.1.zip ]] || return 22
+    while (( $# > 1 )); do
+        case $1 in
+            -D)
+                printf 'Content-Range: bytes 0-3/1000\r\n' > "$2"
+                if [[ ${missing_etag:-no} == no ]]; then printf 'ETag: "artifact-etag"\r\n' >> "$2"; fi
+                shift ;;
+            -o) printf '%b' "${magic:-PK\\003\\004}" > "$2"; shift ;;
+        esac
+        shift
+    done
+    printf '%s' "${http_status:-206}"
+}
+artifact="$(verify_bedrock_release_artifact 1.26.50.1)"
+jq -e '.url | endswith("/bin-linux/bedrock-server-1.26.50.1.zip")' <<< "${artifact}" >/dev/null
+jq -e '.identity == "\"artifact-etag\" 0-3/1000"' <<< "${artifact}" >/dev/null
+reject_artifact() {
+    if verify_bedrock_release_artifact "$@"; then
+        echo 'Unverified Bedrock artifact accepted' >&2
+        exit 1
+    fi
+}
+reject_artifact 1.26.50.2
+reject_artifact 1.26.50.1-preview
+reject_artifact 1.26.50.1.1
+http_status=301 reject_artifact 1.26.50.1
+magic=html reject_artifact 1.26.50.1
+missing_etag=yes reject_artifact 1.26.50.1

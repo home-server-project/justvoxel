@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "Detaillierte Ergebnisse stehen unter Systemeinstellungen → Protokolle → Migration.",
   "switch_matrix.development_recovery": "Die Bereinigung des Wechseltests ist offen. Die Wartung bleibt reserviert. Kehren Sie zur Wiederherstellung zu einem JustVoxel-Entwicklungsimage zurück.",
   "switch_matrix.status_failed": "Der Status des Wechseltests konnte nicht gelesen werden.",
-  "switch_matrix.action_failed": "Die Aktion für den Wechseltest konnte nicht bestätigt werden.",
-  "version.bedrock_update_unavailable": "Aktualisierungen der Minecraft-Version sind für Bedrock-Server noch nicht verfügbar."
+  "switch_matrix.action_failed": "Die Aktion für den Wechseltest konnte nicht bestätigt werden."
 }

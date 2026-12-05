@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "Hasil terperinci tersedia di Pengaturan Sistem → Log → Migrasi.",
   "switch_matrix.development_recovery": "Pembersihan uji peralihan belum selesai. Pemeliharaan masih dicadangkan. Kembali ke image pengembangan JustVoxel untuk memulihkan uji.",
   "switch_matrix.status_failed": "Status uji peralihan tidak dapat dibaca.",
-  "switch_matrix.action_failed": "Tindakan uji peralihan tidak dapat dikonfirmasi.",
-  "version.bedrock_update_unavailable": "Pembaruan versi Minecraft belum tersedia untuk server Bedrock."
+  "switch_matrix.action_failed": "Tindakan uji peralihan tidak dapat dikonfirmasi."
 }

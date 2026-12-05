@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "Detaljerade resultat finns i Systeminställningar → Loggar → Migrering.",
   "switch_matrix.development_recovery": "Rensningen efter bytestestet är inte klar. Underhållet förblir reserverat. Återgå till en JustVoxel-utvecklingsavbildning för att återställa testet.",
   "switch_matrix.status_failed": "Bytestestets status kunde inte läsas.",
-  "switch_matrix.action_failed": "Åtgärden för bytestestet kunde inte bekräftas.",
-  "version.bedrock_update_unavailable": "Uppdatering av Minecraft-versionen är ännu inte tillgänglig för Bedrock-servrar."
+  "switch_matrix.action_failed": "Åtgärden för bytestestet kunde inte bekräftas."
 }

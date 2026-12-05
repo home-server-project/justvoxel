@@ -675,7 +675,8 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 
 func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance, containerOnly, legacyBedrock bool) (result error) {
 	id := previous.Runtime.ID
-	committedOnly := containerOnly || legacyBedrock
+	bedrockVersion, _ := ctx.Value(bedrockVersionPublicationKey{}).(bool)
+	committedOnly := containerOnly || legacyBedrock || bedrockVersion
 	diagnostic := errContainerPublishRecovery
 	if containerOnly {
 		defer func() {
@@ -717,6 +718,11 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		if containerOnly {
 			expected.Runtime.ImageDigest = next.Runtime.ImageDigest
 		}
+		if bedrockVersion {
+			expected.Runtime.Version = next.Runtime.Version
+			expected.Runtime.BedrockOfficialDownload = next.Runtime.BedrockOfficialDownload
+			expected.PreferredVersionPolicy = next.PreferredVersionPolicy
+		}
 		if readErr != nil || !reflect.DeepEqual(current, previous) || !reflect.DeepEqual(expected, next) ||
 			(containerOnly && !maintenance) || (legacyBedrock && (maintenance || previous.Runtime.Software != "bedrock")) {
 			return errInstanceRecovery
@@ -744,6 +750,11 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		if containerOnly {
 			diagnostic = errContainerPublishDirective
 			files.Quadlet, err = replaceCommittedImage(oldQuadlet, instanceRuntimeImage(previous.Runtime), instanceRuntimeImage(next.Runtime))
+		} else if bedrockVersion {
+			if !maintenance || previous.Runtime.Software != "bedrock" || !nativeBedrockValid(next.Runtime) {
+				return errInstanceRecovery
+			}
+			files.Environment, err = replaceBedrockVersion(oldEnv, previous.Runtime, next.Runtime)
 		} else {
 			files.Environment, migrated, err = migrateLegacyBedrockBooleans(oldEnv)
 		}
@@ -779,7 +790,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	stage = matrixFixturePublication
 	migration, _ := ctx.Value(reviewedMigrationInstanceKey{}).(reviewedMigrationInstance)
 	reviewedMigration := maintenance && migration.id == id && previous.Runtime.Software == next.Runtime.Software
-	if !reviewedMigration && (previous.Runtime.Software == "bedrock" || next.Runtime.Software == "bedrock") && (previous.Runtime.Software != next.Runtime.Software || previous.Runtime.Version != next.Runtime.Version) {
+	if !reviewedMigration && !bedrockVersion && (previous.Runtime.Software == "bedrock" || next.Runtime.Software == "bedrock") && (previous.Runtime.Software != next.Runtime.Software || previous.Runtime.Version != next.Runtime.Version) {
 		return instanceRuntimeFailure("Bedrock software/version conversion is not supported")
 	}
 	// The destination can still own its live ports during migration preflight.
@@ -821,6 +832,9 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 				return errContainerPublishImage
 			}
 		}
+	}
+	if bedrockVersion && state.State != "stopped" {
+		return errInstanceBusy
 	}
 	if legacyBedrock {
 		if !migrated && (state.State == "stopped" || state.State == "running") {
@@ -1130,7 +1144,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 			return fail()
 		}
 	}
-	if !legacyBedrock {
+	if !legacyBedrock && !bedrockVersion {
 		if err = b.writePrivate(quadlet, files.Quadlet, previous.QuadletSHA256 != ""); err != nil {
 			return fail()
 		}

@@ -3431,6 +3431,5 @@
   "switch_matrix.logs_help": "I risultati dettagliati sono in Impostazioni di sistema → Registri → Migrazione.",
   "switch_matrix.development_recovery": "La pulizia del test di cambio è in sospeso. La manutenzione resta riservata. Torna a un’immagine di sviluppo JustVoxel per recuperare il test.",
   "switch_matrix.status_failed": "Impossibile leggere lo stato del test di cambio.",
-  "switch_matrix.action_failed": "Impossibile confermare l’azione del test di cambio.",
-  "version.bedrock_update_unavailable": "Gli aggiornamenti della versione di Minecraft non sono ancora disponibili per i server Bedrock."
+  "switch_matrix.action_failed": "Impossibile confermare l’azione del test di cambio."
 }

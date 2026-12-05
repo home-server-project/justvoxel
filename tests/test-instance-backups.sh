@@ -3,7 +3,7 @@
 set -euo pipefail
 export JV_BACKUP_TEST_REPO="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 python3 - <<'PY'
-import json, os, shlex, subprocess, tarfile, tempfile, unittest
+import hashlib, json, os, shlex, subprocess, tarfile, tempfile, unittest
 from pathlib import Path
 
 REPO = Path(os.environ['JV_BACKUP_TEST_REPO'])
@@ -61,9 +61,12 @@ class InstanceBackups(unittest.TestCase):
         fields=dict(MINECRAFT_DATA_PATH=str(self.root/'legacy-data'),MINECRAFT_BACKUP_PATH=str(self.backups),BACKUP_TYPE='nfs' if network else 'system',BACKUP_KEEP='7',BACKUP_MOUNT_POINT=str(self.backups) if network else '',BACKUP_EXPECTED_SOURCE='expected' if network else '',BACKUP_EXPECTED_UUID='')
         self.private(self.root/'backup.env',''.join(k+'='+shlex.quote(v)+'\n' for k,v in fields.items()))
 
-    def run_helper(self,action,identity='jv-aaaaaa',source=None,ok=True):
+    def run_helper(self,action,identity='jv-aaaaaa',source=None,ok=True,name=None):
         helper=self.helpers/'worker';self.tool(helper,source or self.source)
-        result=subprocess.run(['bash',str(helper),action,identity],env=self.env,capture_output=True,text=True,timeout=20)
+        args = ['bash',str(helper),action,identity]
+        if name is not None:
+            args.append(name)
+        result=subprocess.run(args,env=self.env,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode==0,ok,result.stdout+result.stderr)
         self.assertNotIn('private-runtime-secret',result.stdout+result.stderr)
         return result
@@ -79,7 +82,6 @@ class InstanceBackups(unittest.TestCase):
         self.private(path,json.dumps(r))
 
     def test_matrix_backup_retirement_exact_identity_and_retry(self):
-        import hashlib
         import stat
 
         identity = 'jv-aaaaaa'
@@ -492,6 +494,36 @@ class InstanceBackups(unittest.TestCase):
                     damaged=dict(items[0]);del damaged['loader_version']
                     self.private(meta,json.dumps(damaged))
                     self.assertFalse(any(m['archive']==items[0]['archive'] for m in self.inventory()))
+
+    def test_bedrock_version_update_cold_backup_metadata(self):
+        identity = 'jv-aaaaaa'
+        config = self.configs/identity/'config.json'
+        record = json.loads(config.read_text())
+        record['runtime'].update(software='bedrock', version='1.26.50.1', version_policy='pinned')
+        self.private(config, json.dumps(record))
+        data = Path(record['storage']['data_path'])
+        (data/'level.dat').unlink()
+        world = data/'worlds/Bedrock level/db/CURRENT'
+        world.parent.mkdir(parents=True)
+        world.write_bytes(b'cold world database')
+        original_inode = world.stat().st_ino
+
+        self.run_helper('preflight', identity)
+        item = json.loads(self.run_helper('create-version-update', identity, name='Bedrock1').stdout)
+        archive = self.backups/identity/item['archive']
+        sidecar = archive.with_name(archive.name+'.meta.json')
+        self.assertEqual(item, json.loads(sidecar.read_text()))
+        self.assertEqual(self.inventory(identity), [item])
+        self.assertEqual((item['schema'], item['id'], item['name'], item['software'], item['version']),
+                         (1, identity, 'Bedrock1', 'bedrock', '1.26.50.1'))
+        self.assertEqual(item['configuration_sha256'], hashlib.sha256(config.read_bytes()).hexdigest())
+        self.assertEqual(item['size'], archive.stat().st_size)
+        self.assertEqual(item['sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+        with tarfile.open(archive, 'r:gz') as contents:
+            self.assertEqual(contents.extractfile('data/worlds/Bedrock level/db/CURRENT').read(),
+                             b'cold world database')
+        self.assertEqual((world.stat().st_ino, world.read_bytes()), (original_inode, b'cold world database'))
+        self.assertEqual(self.inventory('jv-bbbbbb'), [])
 
     def test_persisted_backup_destinations_ignore_global_defaults(self):
         selected=self.root/'selected-backups'

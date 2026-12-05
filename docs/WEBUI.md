@@ -193,8 +193,18 @@ For native Bedrock, Version shows the exact configured release and the installed
 release when the selected container's startup log is available. The official
 Minecraft Services Linux release supplies both Newest available and Recommended.
 If the publisher cannot be verified, any detected installed release stays visible.
-Checking status leaves stopped servers stopped. Native Bedrock game-version Apply
-is unavailable.
+Checking status leaves stopped servers stopped. To update native Bedrock, select
+**Recommended**, **Latest**, or **Specific version**, then choose **Review changes**
+and **Apply**. Recommended and Latest select the official stable release. Specific
+version requires the exact official Linux artifact. Preview releases and downgrades
+are refused.
+
+A preference change that keeps the pinned release leaves the server running or
+stopped as it was. A game update checks for players, asks for interruption
+confirmation when needed, and makes a cold backup before starting the new game
+version. JustVoxel verifies the running version and returns an originally stopped
+server to stopped. If recovery needs attention, use the action on the update
+notice to resume recovery from the preserved server data.
 
 Minecraft memory settings retain a hard minimum of 1 GiB (1024 MiB) outside Minecraft. The recommended headroom warning appears from 1024 through 1535 MiB; at least 1.5 GiB (1536 MiB) clears that warning.
 

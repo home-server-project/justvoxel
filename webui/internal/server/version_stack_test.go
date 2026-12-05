@@ -71,7 +71,7 @@ func TestVersionStackUIUsesSafeStackStateAndSingleReview(t *testing.T) {
 		"Review changes",
 		"Apply changes",
 		"Managed automatically",
-		"status.installed} → ${status.selected_candidate",
+		`${status.installed || "Not detected"} → ${status.selected_candidate}`,
 		`needsUpdate && !channelChange && status.stack_state !== "updates_available"`,
 		"csrf, plan_fingerprint: status.plan_fingerprint",
 		"Keep current version",

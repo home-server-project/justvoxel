@@ -154,8 +154,19 @@ func (b *instanceRuntimeBackend) planNativeBedrock(ctx context.Context, m *admin
 	m.BedrockTCPPort, m.BedrockUDPStart, m.BedrockUDPEnd = tcp, start, end
 	return nil
 }
+func officialBedrockArtifactURL(version string) string {
+	return "https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-" + version + ".zip"
+}
+
+func bedrockDownloadEnvironment(c minecraftInstanceRuntimeConfig) string {
+	if c.BedrockOfficialDownload {
+		return "DIRECT_DOWNLOAD_URL=" + officialBedrockArtifactURL(c.Version) + "\n"
+	}
+	return ""
+}
+
 func bedrockEnvironment(c minecraftInstanceRuntimeConfig) []byte {
-	return []byte(fmt.Sprintf("EULA=TRUE\nVERSION=%s\nTRANSPORT=nethernet\nSERVER_PORT=%d\nSERVER_UDP_PORTS=%d-%d\nSERVER_NAME=\"%s\"\nGAMEMODE=%s\nMAX_PLAYERS=%d\nENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\nUID=%d\nGID=%d\nSTOP_SERVER_ANNOUNCE_DELAY=60\n", c.Version, c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd, instanceRuntimeEnvEscape(c.MOTD), c.GameMode, c.MaxPlayers, c.UID, c.GID))
+	return append([]byte(fmt.Sprintf("EULA=TRUE\nVERSION=%s\nTRANSPORT=nethernet\nSERVER_PORT=%d\nSERVER_UDP_PORTS=%d-%d\nSERVER_NAME=\"%s\"\nGAMEMODE=%s\nMAX_PLAYERS=%d\nENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\nUID=%d\nGID=%d\nSTOP_SERVER_ANNOUNCE_DELAY=60\n", c.Version, c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd, instanceRuntimeEnvEscape(c.MOTD), c.GameMode, c.MaxPlayers, c.UID, c.GID)), bedrockDownloadEnvironment(c)...)
 }
 
 var bedrockEnvironmentAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"' \t].*|)$`)

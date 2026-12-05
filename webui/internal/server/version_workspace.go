@@ -154,7 +154,8 @@ func (a *App) selectedVersionReview(w http.ResponseWriter, r *http.Request, sess
 		}
 	}
 	changes := []api.AdminConfigurationChange{}
-	if current.Version != status.SelectedCandidate {
+	if (status.ServerType != "bedrock" && current.Version != status.SelectedCandidate) ||
+		(status.ServerType == "bedrock" && status.RuntimeUpdateRequired) {
 		changes = append(changes, api.AdminConfigurationChange{Field: "version", Label: "Minecraft", Before: current.Version, After: status.SelectedCandidate})
 	}
 	if current.ImageTag != status.ImageTag {

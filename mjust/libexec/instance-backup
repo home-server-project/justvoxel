@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 0077
 fail() { echo 'ERROR: instance backup prerequisite or storage operation failed.' >&2; exit 1; }
-[[ $EUID == 0 && ( $# == 2 || ( $# == 3 && ( $1 == create || $1 == matrix-* ) ) ) && $2 =~ ^jv-[a-z0-9]{6,12}$ ]] || fail
+[[ $EUID == 0 && ( $# == 2 || ( $# == 3 && ( $1 == create || $1 == create-version-update || $1 == matrix-* ) ) ) && $2 =~ ^jv-[a-z0-9]{6,12}$ ]] || fail
 action=$1 id=$2
 if [[ ${action} == run ]]; then
     # Local root peer authentication; no token, cookie, or runtime secret.
@@ -11,7 +11,7 @@ if [[ ${action} == run ]]; then
         --header 'Content-Type: application/json' --data '{}' \
         "http://localhost/v1/minecraft/instances/${id}/backups/run"
 fi
-case ${action} in inventory|preflight|create|retain|matrix-prepare|matrix-bind|matrix-absent|matrix-inventory|matrix-check|matrix-retire|matrix-placement) ;; *) fail ;; esac
+case ${action} in inventory|preflight|create|create-version-update|retain|matrix-prepare|matrix-bind|matrix-absent|matrix-inventory|matrix-check|matrix-retire|matrix-placement) ;; *) fail ;; esac
 source /usr/libexec/justvoxel/mjust/backup-common.sh
 # Matrix absence checks use the reservation receipt when no committed runtime
 # exists. All other actions still require the committed runtime.
@@ -509,7 +509,9 @@ try:
                     os.link(meta_tmp,filename+'.meta.json',src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
                     os.unlink(meta_tmp,dir_fd=fd)
                     sync_dir(fd)
-                    validate_meta(fd,filename)
+                    verified = validate_meta(fd,filename)
+                    if action == 'create-version-update':
+                        print(json.dumps(verified,separators=(',',':')))
                 finally:
                     for partial in owned:
                         try: os.unlink(partial,dir_fd=fd)

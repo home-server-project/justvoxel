@@ -7,6 +7,12 @@ fail() { echo 'ERROR: independent restore validation or storage operation failed
 action=$1 id=$2 archive=$3 fingerprint=$4 running=$5
 clone_source=${6:-}
 initialization=${7:-}
+update_binding=''
+if [[ ${action} == prepare-version-update ]]; then
+    [[ $# == 6 && $6 =~ ^[a-f0-9-]{36}:[a-f0-9]{64}:[a-f0-9]{64}$ ]] || fail
+    update_binding=$6
+    clone_source=''
+fi
 refuse_clone() {
     if [[ -n ${clone_source} ]]; then printf '{"error":"%s"}\n' "$1"; fi
     fail
@@ -18,7 +24,7 @@ fi
 if (( $# == 7 )); then
     [[ -n ${clone_source} && ${initialization} =~ ^[a-f0-9]{64}$ ]] || refuse_clone invalid_clone_identity
 fi
-case ${action} in plan|prepare|activate|rollback|shutdown|verifying|rollback-verifying|completed|rolled-back|recovery-required|switch-initial-data) ;; *) fail ;; esac
+case ${action} in plan|plan-version-update|prepare|prepare-version-update|activate|rollback|shutdown|verifying|rollback-verifying|completed|rolled-back|retire-version-update|recovery-required|switch-initial-data) ;; *) fail ;; esac
 if [[ ${action} == switch-initial-data ]]; then
     [[ $# == 5 && -z ${archive} && -z ${fingerprint} && ${running} == false ]] || fail
     /usr/libexec/justvoxel/mjust/validate-instance-runtime-commit "${id}" >/dev/null 2>&1 || fail
@@ -40,12 +46,12 @@ if [[ ${action} == switch-initial-data ]]; then
 elif [[ -n ${initialization} ]]; then
     validate_storage "${clone_source}" validate || refuse_clone invalid_initialization_evidence
 fi
-if [[ ${action} == plan || ${action} == prepare ]]; then
+if [[ ${action} == plan || ${action} == plan-version-update || ${action} == prepare || ${action} == prepare-version-update ]]; then
     /usr/libexec/justvoxel/mjust/validate-instance-runtime-commit "${id}" >/dev/null 2>&1 || refuse_clone invalid_clone_identity
     source /usr/libexec/justvoxel/mjust/backup-common.sh
     jv_instance_backup_load_target "${clone_source:-${id}}" || refuse_clone invalid_metadata_binding
 fi
-python3 - "${action}" "${id}" "${archive}" "${fingerprint}" "${running}" "${clone_source}" "${initialization}" <<'PY'
+python3 - "${action}" "${id}" "${archive}" "${fingerprint}" "${running}" "${clone_source}" "${initialization}" "${update_binding}" <<'PY'
 import ctypes, datetime, grp, gzip, hashlib, io, json, os, re, secrets, shutil, stat, struct, sys, tarfile, unicodedata, zlib
 
 CONFIG_ROOT = '/etc/justvoxel/instances'
@@ -361,7 +367,7 @@ def world_version(source):
     if type(data['DataVersion']) != int or data['DataVersion'] <= 0 or version['Id'] != data['DataVersion'] or version['Name'] != runtime['version'] or version.get('Snapshot',0) != 0:
         raise Refusal('incompatible_software_version')
 
-def inspect_archive(raw, m, destination=None, initial_inventory=None):
+def inspect_archive(raw, m, destination=None, initial_inventory=None, version_update=False):
     raw.seek(0)
     h = hashlib.sha256(); size = 0
     while block := raw.read(1024*1024): h.update(block); size += len(block)
@@ -382,6 +388,9 @@ def inspect_archive(raw, m, destination=None, initial_inventory=None):
             if count > MAX_ENTRIES or parts[0] != 'data' or not entry_path(parts): raise ValueError('archive entry path or limit')
             if path in seen or not (member.isdir() or member.isfile()) or member.linkname or member.sparse is not None: raise ValueError('entry type or duplicate')
             ownership = archive_ownership(parts, member.isdir(), member.uid, member.gid, member.mode)
+            if version_update and ownership is None:
+                # An update uses a fresh backup of this same committed instance.
+                ownership = (member.uid, member.gid, member.mode)
             if member.size < 0 or (member.isdir() and member.size): raise ValueError('size')
             if ownership is not None:
                 preserved_ownership[path] = ownership
@@ -453,7 +462,8 @@ def inspect_archive(raw, m, destination=None, initial_inventory=None):
             raise Refusal('invalid_archive_ownership')
     if seen.get('data') != 'directory': raise Refusal('invalid_archive_entries')
     if initial_inventory is None:
-        if worlds == 0: raise Refusal('invalid_archive_world')
+        if worlds == 0 and (not version_update or any(p.startswith('data/worlds/') for p in seen)):
+            raise Refusal('invalid_archive_world')
     elif worlds or initial_seen != initial_inventory.keys():
         raise Refusal('invalid_initialization_evidence')
     if destination is not None:
@@ -499,7 +509,7 @@ def metadata(fd, name):
     elif (m['software'],m['version']) != (runtime['software'],runtime['version']): raise Refusal('incompatible_software_version')
     return m
 
-def inspect(initial_inventory):
+def inspect(initial_inventory, version_update=False):
     root = os.environ['JV_INSTANCE_BACKUP_ROOT']
     # The selected archive belongs to the source. The destination's own
     # backup settings only govern its future independent backups.
@@ -514,9 +524,11 @@ def inspect(initial_inventory):
         except (ValueError, TypeError, KeyError, OSError):
             if clone_source: raise Refusal('invalid_metadata_binding') from None
             raise
+        if version_update and m['configuration_sha256'] != digest(record_raw):
+            raise Refusal('invalid_metadata_binding')
         try:
             with open_archive(backup,archive) as raw:
-                details = inspect_archive(raw,m,initial_inventory=initial_inventory)
+                details = inspect_archive(raw,m,initial_inventory=initial_inventory,version_update=version_update)
                 archive_stat = os.fstat(raw.fileno())
         except (ValueError, TypeError, KeyError, OSError, EOFError, tarfile.TarError, struct.error, zlib.error):
             raise Refusal('invalid_archive_entries') from None
@@ -533,9 +545,13 @@ def inspect(initial_inventory):
     except BaseException:
         os.close(backup); raise
 
-def load_journal():
+def load_journal(new_version_plan=False):
     j = json.loads(read(cfg,'restore-journal.json',True))
-    if j['schema'] != 1 or j['id'] != identity or not re.fullmatch(r'[a-f0-9]{32}',j['transaction']) or j['config_sha256'] != digest(record_raw) or j['parent'] != inode(parent) or type(j['originally_running']) != bool:
+    compatible_config = digest(record_raw) in (j['config_sha256'], j.get('update_target_config'), j.get('update_original_config'))
+    if j['stage'] in TERMINAL and (j.get('update_operation') or new_version_plan):
+        # Terminal inode evidence can outlive later committed configuration changes.
+        compatible_config = True
+    if j['schema'] != 1 or j['id'] != identity or not re.fullmatch(r'[a-f0-9]{32}',j['transaction']) or not compatible_config or j['parent'] != inode(parent) or type(j['originally_running']) != bool:
         raise ValueError('recovery identity')
     return j
 
@@ -555,7 +571,7 @@ def move(src, name, dst, target):
     os.fsync(src); os.fsync(dst)
 
 try:
-    action, identity, archive, fingerprint, running, clone_source, initialization = sys.argv[1:]
+    action, identity, archive, fingerprint, running, clone_source, initialization, update_binding = sys.argv[1:]
     if os.geteuid()!=0 or not re.fullmatch(r'jv-[a-z0-9]{6,12}',identity): raise ValueError('identity')
     record_raw = private(CONFIG_ROOT+'/'+identity+'/config.json')
     record = json.loads(record_raw); runtime = record['runtime']; storage = record['storage']
@@ -575,8 +591,11 @@ try:
     parent = directory(os.path.dirname(data)); cfg = directory(CONFIG_ROOT+'/'+identity)
     # Reject nested mounts and direct data mountpoints before any rename.
     reject_data_mounts(data)
-    if action in ('plan','prepare'):
-        if exists(cfg,'restore-journal.json') and load_journal()['stage'] not in TERMINAL:
+    version_update = action in ('plan-version-update','prepare-version-update')
+    if version_update and (runtime['software'] != 'bedrock' or runtime['version_policy'] != 'pinned'):
+        raise ValueError('version update runtime')
+    if action in ('plan','plan-version-update','prepare','prepare-version-update'):
+        if exists(cfg,'restore-journal.json') and load_journal(version_update)['stage'] not in TERMINAL:
             if clone_source: raise Refusal('recovery_required')
             raise ValueError('recovery required')
         directory_data = checked_dir(parent,'data')
@@ -585,12 +604,15 @@ try:
             initial_inventory, proof = initial_data(source_record, source_raw)
             if proof != initialization or runtime.get('version_policy') != 'pinned':
                 raise Refusal('invalid_initialization_evidence')
-        result, backup = inspect(initial_inventory)
-        if action == 'plan': print(json.dumps(result,separators=(',',':')))
+        result, backup = inspect(initial_inventory,version_update)
+        if action in ('plan','plan-version-update'): print(json.dumps(result,separators=(',',':')))
         else:
             if result['fingerprint'] != fingerprint: raise Refusal('stale_plan')
             tx = secrets.token_hex(16)
             j = dict(schema=1,id=identity,transaction=tx,config_sha256=digest(record_raw),parent=inode(parent),original=inode(directory_data),originally_running=running=='true',stage='staging',archive=archive,fingerprint=fingerprint)
+            if update_binding:
+                operation, target_config, original_config = update_binding.split(':')
+                j.update(update_operation=operation, update_target_config=target_config, update_original_config=original_config)
             write_journal(j) # Before creating any transaction-owned state.
             txname = '.restore-'+tx
             os.mkdir(txname,0o700,dir_fd=parent); os.fsync(parent)
@@ -610,7 +632,7 @@ try:
             os.mkdir(dest,0o700)
             with open_archive(txfd,'archive.tar.gz') as staged:
                 try:
-                    inspect_archive(staged,result['metadata'],dest,initial_inventory)
+                    inspect_archive(staged,result['metadata'],dest,initial_inventory,version_update)
                 except (ValueError, TypeError, KeyError, EOFError, tarfile.TarError, struct.error, zlib.error):
                     raise Refusal('invalid_archive_entries') from None
             newfd = directory(dest+'/data'); j['replacement']=inode(newfd); os.close(newfd)
@@ -618,8 +640,29 @@ try:
         os.close(backup)
     else:
         j = load_journal()
+        if j.get('update_operation'):
+            if fingerprint != j['fingerprint'] or archive != j['archive'] or (running == 'true') != j['originally_running']:
+                raise ValueError('version update restore binding')
         txname = '.restore-'+j['transaction']
-        if action in ('activate','rollback'):
+        if action == 'retire-version-update':
+            if not j.get('update_operation') or type(j['stage']) != str or j['stage'] not in TERMINAL:
+                raise ValueError('version update retirement')
+            if j['stage'] == 'completed':
+                allowed, active = (j['update_target_config'],), j['replacement']
+            else:
+                allowed, active = (j['config_sha256'], j['update_original_config']), j['original']
+            if digest(record_raw) not in allowed:
+                raise ValueError('version update retirement configuration')
+            current = checked_dir(parent,'data',active); os.close(current)
+            if exists(parent,txname):
+                txfd = checked_dir(parent,txname)
+                info = os.fstat(txfd); os.close(txfd)
+                if info.st_uid != 0 or info.st_mode & 0o777 != 0o700:
+                    raise ValueError('version update retirement ownership')
+                reject_data_mounts(os.path.dirname(data)+'/'+txname)
+                shutil.rmtree(txname,dir_fd=parent)
+                os.fsync(parent)
+        elif action in ('activate','rollback'):
             if action == 'rollback' and not exists(parent,txname):
                 old = checked_dir(parent,'data',j['original']); os.close(old)
                 stage(j,'original_restored')
@@ -664,6 +707,15 @@ try:
         else:
             states={'shutdown':'shutdown','verifying':'runtime_verification','rollback-verifying':'rollback_verification','completed':'completed','rolled-back':'rolled_back','recovery-required':'recovery_required'}
             if action not in states: raise ValueError('action')
+            if j.get('update_operation'):
+                if action in ('verifying','completed') and digest(record_raw) != j['update_target_config']:
+                    raise ValueError('version update target configuration')
+                if action in ('rollback-verifying','rolled-back') and digest(record_raw) not in (j['config_sha256'], j['update_original_config']):
+                    raise ValueError('version update original configuration')
+                if action == 'completed' and j['stage'] != 'runtime_verification':
+                    raise ValueError('version update verification stage')
+                if action == 'rolled-back' and j['stage'] != 'rollback_verification':
+                    raise ValueError('version update rollback stage')
             if action in ('completed','rolled-back'):
                 expected = j['replacement'] if action == 'completed' else j['original']
                 current=checked_dir(parent,'data',expected); os.close(current)

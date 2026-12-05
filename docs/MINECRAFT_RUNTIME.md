@@ -44,7 +44,12 @@ separate compatibility project.
 Version and image controls are capability-specific. Mature Paper/Purpur/Vanilla
 flows retain their reviewed Recommended, Latest, Specific, and image-channel
 behavior where offered. Newly added Java software resolves and pins its exact
-game/loader runtime during setup; native Bedrock pins an exact verified release.
+game/loader runtime during setup. Native Bedrock keeps an exact verified game pin
+and a separate update preference. Its reviewed game update uses the committed
+local image and publishes the version through runtime activation. The restore
+transaction protects the original data directory until the candidate passes
+readiness and the running version check. Interrupted recovery can resume through
+the update operation notice.
 Changing or restarting a service does not by itself pull a moving container tag;
 `mjust update-minecraft` performs supported per-instance image/version maintenance.
 

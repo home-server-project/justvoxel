@@ -1614,6 +1614,10 @@ func (s *operationStore) transitionLocked(id string, next operationState, stage,
 	if !ok {
 		return operationJournal{}, errOperationNotFound
 	}
+	bedrockVersionRecovery := journal.OperationType == operationTypeMinecraftUpdate &&
+		journal.State == operationNeedsAttention && next == operationRollingBack && stage == "version_recovery"
+	bedrockVersionRecovered := journal.OperationType == operationTypeMinecraftUpdate &&
+		journal.State == operationRollingBack && journal.Stage == "version_recovery" && next == operationResolved
 	setupRecovery := journal.OperationType == operationTypeSetup && journal.State == operationNeedsAttention && ((journal.Stage == "storage_rollback" && stage == "storage_recovery") || (journal.Stage == "runtime_rollback" && stage == "runtime_recovery")) && next == operationRollingBack
 	queuedPluginCancellation := isPluginOperationType(journal.OperationType) && journal.State == operationQueued && next == operationRolledBack && stage == "complete"
 	dataMigrationRecovery := journal.OperationType == operationTypeDataMigration && journal.State == operationNeedsAttention && next == operationRollingBack && stage == "migration_recovery"
@@ -1632,7 +1636,7 @@ func (s *operationStore) transitionLocked(id string, next operationState, stage,
 			return operationJournal{}, err
 		}
 	}
-	if !matrixPhase && !matrixResume && !setupCommitForward && !dataMigrationRecovery && !setupRecovery && !queuedPluginCancellation && !operationTransitionAllowed(journal.State, next) {
+	if !bedrockVersionRecovery && !bedrockVersionRecovered && !matrixPhase && !matrixResume && !setupCommitForward && !dataMigrationRecovery && !setupRecovery && !queuedPluginCancellation && !operationTransitionAllowed(journal.State, next) {
 		return operationJournal{}, fmt.Errorf("invalid operation transition %s -> %s", journal.State, next)
 	}
 	recoveryFailed := journal.OperationType == operationTypeSetup && journal.State == operationRollingBack && (journal.Stage == "storage_recovery" || journal.Stage == "runtime_recovery") && next == operationNeedsAttention && (stage == "storage_rollback" || stage == "runtime_rollback")
@@ -1650,7 +1654,11 @@ func (s *operationStore) transitionLocked(id string, next operationState, stage,
 		journal.Rollback.State = "succeeded"
 		journal.Rollback.Result = "rolled_back"
 	}
-	if recoveryFailed {
+	if bedrockVersionRecovered {
+		journal.Rollback.State = "succeeded"
+		journal.Rollback.Result = "resolved"
+	}
+	if recoveryFailed || (journal.OperationType == operationTypeMinecraftUpdate && next == operationNeedsAttention && stage == "update_failed" && journal.Rollback.State == "running") {
 		journal.Rollback.State = "failed"
 		journal.Rollback.Result = "needs_attention"
 	}

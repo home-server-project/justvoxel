@@ -14,6 +14,7 @@ import (
 )
 
 type minecraftStackUpdateRequest struct {
+	NativeBedrock             bool   `json:"-"`
 	InstanceID                string `json:"-"`
 	Policy                    string `json:"policy,omitempty"`
 	Version                   string `json:"version,omitempty"`
@@ -88,7 +89,7 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		instanceRuntimeError(w, err, id)
 		return
 	}
-	if software := record.Runtime.Software; !javaServerPaperFamily(software) && software != "vanilla" && software != "spigot" {
+	if software := record.Runtime.Software; !javaServerPaperFamily(software) && software != "vanilla" && software != "spigot" && software != "bedrock" {
 		writeError(w, http.StatusConflict, "Server updates for this software require separate compatibility support")
 		return
 	}
@@ -105,6 +106,7 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	request.InstanceID = id
+	request.NativeBedrock = record.Runtime.Software == "bedrock"
 	if s.operations == nil {
 		writeError(w, http.StatusServiceUnavailable, "Server update tracking is unavailable")
 		return
@@ -131,6 +133,11 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "Review software conversion in Server Migration → Switch.")
 		return
 	}
+	if request.NativeBedrock && (!validBedrockVersionUpdateChoice(request.Policy, request.Version) ||
+		request.PreserveVersionPreference || (request.ImageTag != "" && request.ImageTag != record.Runtime.ImageTag)) {
+		writeError(w, http.StatusBadRequest, "Invalid reviewed server update")
+		return
+	}
 	if request.PreserveVersionPreference {
 		configuredPolicy := record.Runtime.VersionPolicy
 		if configuredPolicy == "" {
@@ -145,15 +152,38 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	data, err := runAdminVersionStatus(ctx, request.Policy, request.Version, request.ServerType, request.ImageTag)
 	var plan adminVersionStatus
-	if err != nil || json.Unmarshal(data, &plan) != nil || plan.StackState != "updates_available" || !plan.UpdateAvailable || !plan.ServerSupported || (plan.CrossplayEnabled && !plan.CrossplayCompatible) {
+	if request.NativeBedrock {
+		plan, err = instanceRuntimes.bedrockVersionPlan(ctx, record, request.Policy, request.Version)
+	} else {
+		var data []byte
+		data, err = runAdminVersionStatus(ctx, request.Policy, request.Version, request.ServerType, request.ImageTag)
+		if err == nil {
+			err = json.Unmarshal(data, &plan)
+		}
+	}
+	if err != nil || plan.StackState != "updates_available" || !plan.UpdateAvailable || !plan.ServerSupported || (plan.CrossplayEnabled && !plan.CrossplayCompatible) {
 		writeError(w, http.StatusServiceUnavailable, "A safe server update could not be verified")
 		return
 	}
 	if plan.PlanFingerprint != request.PlanFingerprint {
 		writeError(w, http.StatusConflict, "Server updates changed; review again")
 		return
+	}
+	if request.NativeBedrock && plan.RuntimeUpdateRequired && !request.ConfirmPlayers {
+		state, err := instanceRuntimes.observe(ctx, id)
+		if err == nil && state.State == "running" {
+			_, err = instanceRuntimes.interruptionPlayers(ctx, record, false, false)
+		}
+		if err != nil {
+			var confirmation *instancePlayersConfirmation
+			if errors.As(err, &confirmation) {
+				writeError(w, http.StatusConflict, "Update cancelled because player interruption was not confirmed. Minecraft was left untouched.")
+			} else {
+				instanceRuntimeError(w, err, id)
+			}
+			return
+		}
 	}
 	journal, created, err := s.operations.beginMinecraftMaintenance(request.PlanFingerprint, operationTypeMinecraftUpdate, id)
 	if err != nil {
@@ -186,7 +216,11 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	if _, err := s.operations.transition(operationID, operationValidating, "validating", "Revalidating the reviewed server stack."); err != nil {
 		return err
 	}
-	if _, err := s.operations.transition(operationID, operationRunning, "updating", "Preparing verified updates, a cold backup and a safe restart."); err != nil {
+	status := "Preparing verified updates, a cold backup and a safe restart."
+	if request.NativeBedrock {
+		status = "Revalidating the reviewed server stack."
+	}
+	if _, err := s.operations.transition(operationID, operationRunning, "updating", status); err != nil {
 		return err
 	}
 	ctx = context.WithValue(ctx, instanceVersionKey{}, request.InstanceID)
@@ -194,9 +228,15 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	if request.Policy != "" && !request.PreserveVersionPreference {
 		ctx = context.WithValue(ctx, instanceSaveVersionPreferenceKey{}, true)
 	}
-	err = runMinecraftStackUpdate(ctx, request.PlanFingerprint, request.ConfirmPlayers, request.ServerType, request.ImageTag)
+	if request.NativeBedrock {
+		err = instanceRuntimes.bedrockVersionUpdate(ctx, journal, request)
+	} else {
+		err = runMinecraftStackUpdate(ctx, request.PlanFingerprint, request.ConfirmPlayers, request.ServerType, request.ImageTag)
+	}
 	success := err == nil
-	if err != nil {
+	if err != nil && request.NativeBedrock {
+		err = s.finishFailedBedrockVersionUpdate(journal, err)
+	} else if err != nil {
 		message := "Server update stopped. Review Minecraft state before continuing."
 		var safe *minecraftStackMaintenanceError
 		if errors.As(err, &safe) {
@@ -220,6 +260,9 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 		}
 		if _, err := s.operations.transition(operationID, operationSucceeded, "complete", "Server update completed."); err != nil {
 			return err
+		}
+		if request.NativeBedrock {
+			_ = instanceRuntimes.removePrivate(instanceRuntimes.bedrockVersionRecoveryPath(journal))
 		}
 	}
 	if s.store != nil {
@@ -273,7 +316,7 @@ func (s *server) adminMinecraftStackUpdateAcknowledge(w http.ResponseWriter, r *
 	if _, ok := s.requireAdministrator(w, r); !ok {
 		return
 	}
-	id, ok := validatedVersionInstance(w, r)
+	id, ok := validatedVersionInstance(w, r, false)
 	if !ok {
 		return
 	}
@@ -294,6 +337,28 @@ func (s *server) adminMinecraftStackUpdateAcknowledge(w http.ResponseWriter, r *
 	journal, err := s.operations.currentMinecraftMaintenance()
 	if err != nil || journal == nil || journal.OperationID != request.OperationID || journal.OperationType != operationTypeMinecraftUpdate || journal.InstanceID != id || journal.State != operationNeedsAttention {
 		writeError(w, http.StatusConflict, "No failed server update can be acknowledged")
+		return
+	}
+	record, err := instanceRuntimes.readRecord(id)
+	if err != nil {
+		instanceRuntimeError(w, err, id)
+		return
+	}
+	if record.Runtime.Software == "bedrock" {
+		if err := s.startBedrockVersionRecovery(*journal); err != nil {
+			writeError(w, http.StatusConflict, "Server update could not be acknowledged")
+			return
+		}
+		recovering, err := s.operations.get(journal.OperationID)
+		if err != nil {
+			writeError(w, http.StatusConflict, "Server update could not be acknowledged")
+			return
+		}
+		writeJSON(w, http.StatusAccepted, adminOperationResponse{Operation: &recovering})
+		return
+	}
+	if err := instanceRuntimes.verifyLive(record); err != nil {
+		instanceRuntimeError(w, err, id)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)

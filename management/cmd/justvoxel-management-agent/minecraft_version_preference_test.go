@@ -163,20 +163,3 @@ func TestVersionPreferencePreservesCommittedRuntime(t *testing.T) {
 		t.Fatal("review changed the committed configuration", err)
 	}
 }
-
-func TestNativeBedrockGameVersionApplyRemainsUnsupported(t *testing.T) {
-	_, record := newContainerPublicationFixture(t, "bedrock", "1.26.66.1", "")
-	old := runAdminVersionStatus
-	t.Cleanup(func() { runAdminVersionStatus = old })
-	runAdminVersionStatus = func(context.Context, string, string, string, string) ([]byte, error) {
-		t.Fatal("unsupported Apply reached the game release planner")
-		return nil, nil
-	}
-	s := surfaceTestServer(t, roleAdministrator)
-	response := httptest.NewRecorder()
-	s.adminMinecraftStackUpdate(response, surfaceRequest(http.MethodPost, "/v1/minecraft/instances/"+record.Runtime.ID+"/version/update",
-		`{"policy":"latest","plan_fingerprint":"`+testMinecraftResetFingerprint+`"}`))
-	if response.Code != http.StatusConflict {
-		t.Fatal("native Bedrock reached version Apply", response.Body.String())
-	}
-}

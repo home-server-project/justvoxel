@@ -23,12 +23,12 @@ type instanceVersionKey struct{}
 type instanceVersionSelectionKey struct{}
 type instanceSaveVersionPreferenceKey struct{}
 
-func validPreferredVersionPolicy(software, policy string) bool {
-	return policy == "" || software != "bedrock" && (policy == "recommended" || policy == "latest" || policy == "pinned")
+func validPreferredVersionPolicy(_ string, policy string) bool {
+	return policy == "" || policy == "recommended" || policy == "latest" || policy == "pinned"
 }
 
 func canApplyVersionPreference(software string) bool {
-	return javaServerPaperFamily(software) || software == "vanilla"
+	return javaServerPaperFamily(software) || software == "vanilla" || software == "bedrock"
 }
 
 var (

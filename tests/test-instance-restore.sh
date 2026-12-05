@@ -68,11 +68,12 @@ class IndependentRestore(unittest.TestCase):
         self.other=self.root/'storage/minecraft-instances/jv-bbbbbb/data/level.dat'
         (self.data/'level.dat').write_bytes(b'original at restore time')
 
-    def restore(self,action,plan='',ok=True,identity='jv-aaaaaa',source=None,archive=None,clone_source=None,initialization=None):
+    def restore(self,action,plan='',ok=True,identity='jv-aaaaaa',source=None,archive=None,clone_source=None,initialization=None,update_binding=None,running=False):
         helper=self.helpers/'restore-worker';self.tool(helper,source or self.restore_source)
-        args=['bash',str(helper),action,identity,self.archive if archive is None else archive,plan,'false']
+        args=['bash',str(helper),action,identity,self.archive if archive is None else archive,plan,'true' if running else 'false']
         if clone_source is not None: args.append(clone_source)
         if initialization is not None: args.append(initialization)
+        if update_binding is not None: args.append(update_binding)
         result=subprocess.run(args,env=self.env,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode==0,ok,result.stdout+result.stderr)
         self.assertNotIn('private-runtime-secret',result.stdout+result.stderr)
@@ -103,7 +104,7 @@ class IndependentRestore(unittest.TestCase):
         m['size']=path.stat().st_size;m['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
         self.private(folder/(self.archive+'.meta.json'),json.dumps(m))
 
-    def bedrock_backup(self):
+    def bedrock_backup(self, action='create'):
         import shutil
         shutil.rmtree(self.data/'world')
         (self.data/'level.dat').unlink()
@@ -112,9 +113,11 @@ class IndependentRestore(unittest.TestCase):
         (world/'level.dat').write_bytes(struct.pack('<II',10,len(payload))+payload)
         (world/'db').mkdir();(world/'db/CURRENT').write_bytes(b'world database')
         path=self.configs/'jv-aaaaaa/config.json';record=json.loads(path.read_text())
-        record['runtime'].update(software='bedrock',version='1.26.50.1')
-        self.private(path,json.dumps(record));self.run_helper('create')
-        item=next(m for m in self.inventory() if m['software']=='bedrock')
+        record['runtime'].update(software='bedrock',version='1.26.50.1',version_policy='pinned')
+        self.private(path,json.dumps(record))
+        result = self.run_helper(action, name='Paper1' if action == 'create-version-update' else None)
+        item = json.loads(result.stdout) if action == 'create-version-update' else next(
+            m for m in self.inventory() if m['software'] == 'bedrock')
         self.archive=item['archive']
         return world,path,record
 
@@ -141,6 +144,115 @@ class IndependentRestore(unittest.TestCase):
         self.assertEqual(self.plan()['integrity'],'verified')
         # A Java archive can never become a Bedrock archive via destination selection.
         self.archive=self.item['archive'];self.restore('plan',ok=False)
+
+    def activate_bedrock_version_update(self, running):
+        world, config, record = self.bedrock_backup('create-version-update')
+        database = world/'db/CURRENT'
+        relative = database.relative_to(self.data)
+        original_inode = self.data.stat().st_ino
+        original_config = config.read_text()
+        record['runtime']['version'] = '1.26.51.1'
+        target_config = json.dumps(record)
+        original_hash = hashlib.sha256(original_config.encode()).hexdigest()
+        target_hash = hashlib.sha256(target_config.encode()).hexdigest()
+        operation = '01234567-89ab-4cde-8fab-0123456789ab'
+        binding = ':'.join((operation, target_hash, original_hash))
+        archive = self.backups/'jv-aaaaaa'/self.archive
+
+        self.private(config, original_config+'\n')
+        refused = self.restore('plan-version-update', running=running, ok=False)
+        self.assertEqual(json.loads(refused.stdout), {'error':'invalid_metadata_binding'})
+        self.private(config, original_config)
+        plan = json.loads(self.restore('plan-version-update', running=running).stdout)
+        self.assertEqual(plan['integrity'], 'verified')
+        self.assertEqual(plan['metadata']['configuration_sha256'], original_hash)
+        self.assertEqual(plan['metadata'], json.loads(archive.with_name(archive.name+'.meta.json').read_text()))
+
+        self.restore('prepare-version-update', '0'*64, running=running, update_binding=binding, ok=False)
+        self.assertEqual(list(self.data.parent.glob('.restore-*')), [])
+        fingerprint = plan['fingerprint']
+        self.restore('prepare-version-update', fingerprint, running=running, update_binding=binding)
+        j = self.journal()
+        self.assertEqual(j['stage'], 'ready_to_apply')
+        self.assertEqual((j['archive'], j['fingerprint'], j['originally_running']), (self.archive, fingerprint, running))
+        self.assertEqual((j['update_operation'], j['config_sha256'], j['update_original_config'], j['update_target_config']),
+                         (operation, original_hash, original_hash, target_hash))
+        self.assertEqual(self.data.stat().st_ino, original_inode)
+        self.assertEqual(database.read_bytes(), b'world database')
+        tx = self.tx()
+        self.assertEqual((tx/'archive.tar.gz').read_bytes(), archive.read_bytes())
+        staged = tx/'replacement/data'/relative
+        self.assertEqual(staged.read_bytes(), database.read_bytes())
+        self.assertNotEqual(staged.stat().st_ino, database.stat().st_ino)
+        self.assertEqual((staged.stat().st_uid, staged.stat().st_gid, staged.stat().st_mode),
+                         (database.stat().st_uid, database.stat().st_gid, database.stat().st_mode))
+
+        def step(action, ok=True):
+            self.restore(action, fingerprint, running=running, ok=ok)
+
+        self.restore('shutdown', '0'*64, running=running, ok=False)
+        self.restore('shutdown', fingerprint, running=not running, ok=False)
+        self.restore('shutdown', fingerprint, archive=self.item['archive'], running=running, ok=False)
+        step('shutdown')
+        step('activate')
+        self.assertEqual(self.journal()['stage'], 'original_preserved')
+        self.assertEqual((tx/'original').stat().st_ino, original_inode)
+        self.assertEqual(self.data.stat().st_ino, j['replacement'][1])
+        database.write_bytes(b'updated candidate database')
+        self.assertEqual((tx/'original'/relative).read_bytes(), b'world database')
+        step('retire-version-update', ok=False)
+        return step, database, config, original_config, target_config
+
+    def test_bedrock_version_update_completion_requires_bound_target(self):
+        step, database, config, original_config, target_config = self.activate_bedrock_version_update(running=False)
+        tx = self.tx()
+        step('verifying', ok=False)
+        self.private(config, target_config)
+        step('completed', ok=False)
+        step('verifying')
+        self.private(config, target_config+'\n')
+        step('completed', ok=False)
+        self.assertEqual(self.journal()['stage'], 'runtime_verification')
+        self.assertTrue((tx/'original').is_dir())
+        self.private(config, target_config)
+        step('completed')
+        self.assertEqual(self.journal()['stage'], 'completed')
+        self.private(config, original_config)
+        step('retire-version-update', ok=False)
+        self.assertTrue((tx/'original').is_dir())
+        self.private(config, target_config)
+        step('retire-version-update')
+        self.assertFalse(tx.exists())
+        self.assertEqual(database.read_bytes(), b'updated candidate database')
+        self.assertEqual(config.read_text(), target_config)
+        self.assertTrue((self.backups/'jv-aaaaaa'/self.archive).is_file())
+
+    def test_bedrock_version_update_rollback_restores_bound_original(self):
+        step, database, config, original_config, target_config = self.activate_bedrock_version_update(running=True)
+        tx = self.tx()
+        self.private(config, target_config)
+        step('verifying')
+        self.private(config, original_config+'\n')
+        step('rollback', ok=False)
+        self.assertEqual(database.read_bytes(), b'updated candidate database')
+        self.private(config, original_config)
+        step('rollback')
+        self.assertEqual(self.journal()['stage'], 'original_restored')
+        self.assertEqual(self.data.stat().st_ino, self.journal()['original'][1])
+        self.assertEqual(database.read_bytes(), b'world database')
+        self.assertEqual((tx/'failed-replacement'/database.relative_to(self.data)).read_bytes(), b'updated candidate database')
+        step('rolled-back', ok=False)
+        self.private(config, target_config)
+        step('rollback-verifying', ok=False)
+        self.private(config, original_config)
+        step('rollback-verifying')
+        step('rolled-back')
+        self.assertEqual(self.journal()['stage'], 'rolled_back')
+        step('retire-version-update')
+        self.assertFalse(tx.exists())
+        self.assertEqual(database.read_bytes(), b'world database')
+        self.assertEqual(config.read_text(), original_config)
+        self.assertTrue((self.backups/'jv-aaaaaa'/self.archive).is_file())
 
     def test_mod_loader_pin_required_for_restore(self):
         config=self.configs/'jv-aaaaaa/config.json'

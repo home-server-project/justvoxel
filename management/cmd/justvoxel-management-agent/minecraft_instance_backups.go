@@ -113,7 +113,7 @@ func (b *instanceRuntimeBackend) backupStatus(id string) (instanceBackupStatus, 
 }
 func (b *instanceRuntimeBackend) backupStorage(ctx context.Context, action, id string) ([]byte, error) {
 	args := []string{"--mount=/proc/1/ns/mnt", "--", instanceBackupHelper, action, id}
-	if action == "create" {
+	if action == "create" || action == "create-version-update" {
 		// Use the same registry presentation as inventory, including deployed
 		// identities whose default name has no optional name record yet.
 		instances, err := b.identities().listInstances("")

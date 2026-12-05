@@ -105,10 +105,13 @@ if (versionLauncher && versionDialog) {
   };
   // Let the native select change event settle before changing form geometry.
   const settleSelectChange = () => new Promise((resolve) => setTimeout(resolve, 0));
-  const requiresRuntimeUpdate = (plan, status) => Boolean(status?.selected_candidate && status.installed && (
-    status.installed !== status.selected_candidate ||
-    (!plan.changes?.length && status.update_available && status.stack_state === "updates_available")
-  ));
+  const requiresRuntimeUpdate = (plan, status) => {
+    if (status?.server_type === "bedrock") return Boolean(status.runtime_update_required);
+    return Boolean(status?.selected_candidate && status.installed && (
+      status.installed !== status.selected_candidate ||
+      (!plan.changes?.length && status.update_available && status.stack_state === "updates_available")
+    ));
+  };
   const showReview = (root, form, plan, params, status, players, lifecycle = {}) => {
     const selection = globalThis.justVoxelSelectionGeneration.version;
     const current = lifecycle.current || (() => selection === globalThis.justVoxelSelectionGeneration.version);
@@ -116,7 +119,9 @@ if (versionLauncher && versionDialog) {
     const channelChange = !versionReview && Boolean(plan.changes?.length);
     const needsUpdate = versionReview ? requiresRuntimeUpdate(plan, status) : status?.image_state === "updates_available";
     const runtimePossible = needsUpdate || channelChange;
-    const blocked = (lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || !status.installed)) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
+    const bedrockReviewChanged = versionReview && status?.server_type === "bedrock" &&
+      (!status.plan_fingerprint || status.plan_fingerprint !== plan.review);
+    const blocked = bedrockReviewChanged || (lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
     root.querySelector("[data-version-review]")?.remove();
     const review = card(jvT("ui.6a47708f4e14"));
     review.dataset.versionReview = "";
@@ -144,7 +149,7 @@ if (versionLauncher && versionDialog) {
     if (runtimePossible) {
       const grid = document.createElement("div");
       grid.className = "version-status-grid";
-      if (versionReview) grid.append(line("Minecraft", `${status.installed} → ${status.selected_candidate}`), line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
+      if (versionReview) grid.append(line("Minecraft", `${status.installed || jvT("ui.9f4a106271aa")} → ${status.selected_candidate}`), line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
       else grid.append(line(jvT("ui.2fb5567b1a57"), needsUpdate ? jvT("ui.ff8b555d818f") : jvT("ui.47da28dcffcf")));
       review.appendChild(grid);
       const notice = document.createElement("p");
@@ -690,9 +695,9 @@ if (versionLauncher && versionDialog) {
             acknowledge.disabled = true;
             try {
               const body = new URLSearchParams({ csrf, acknowledge: "yes", operation_id: operation.operation_id });
-              await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+              const result = await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
               completedOperation = null;
-              await render(jvT("ui.ba2e340be87a"));
+              await render(result.operation?.state === "rolling_back" ? "" : jvT("ui.ba2e340be87a"));
             } catch (failure) { if (failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
           });
           progress.appendChild(acknowledge);
@@ -720,11 +725,11 @@ if (versionLauncher && versionDialog) {
         const compatibility = document.createElement("p");
         const unverified = status.stack_state === "unavailable";
         compatibility.className = unverified || (status.crossplay_enabled && !status.crossplay_compatible) ? "notice warning" : "muted compact";
-        compatibility.textContent = nativeBedrock ? jvT("version.bedrock_update_unavailable") : status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
+        compatibility.textContent = status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
         panel.appendChild(compatibility);
         root.appendChild(panel);
       }
-      if (!nativeBedrock) {
+      {
         const policyPanel = card(jvT("ui.d6299af88c6c"));
         const form = document.createElement("form");
         form.innerHTML = `<div class="version-status-grid" data-version-preview></div><div class="version-selection-row"><label data-version-select><select name="policy" aria-label="${jvH("ui.dd167905de0d")}"><option value="recommended">${jvH("ui.d70604e84304")}</option><option value="latest">${jvH("ui.8730d3c2022a")}</option><option value="pinned">${jvH("ui.c36f2cb11a3a")}</option></select></label><button type="submit">${jvH("ui.6a47708f4e14")}</button></div><label data-version-specific>${jvH("ui.eda536a544fd")}<input name="version" autocomplete="off"></label>`;
@@ -762,7 +767,7 @@ if (versionLauncher && versionDialog) {
             const candidate = await request(statusURL(policy, policy === "pinned" ? form.elements.version.value.trim() : ""));
             await settleSelectChange();
             if (!preview.isConnected || previewTicket !== previewSequence) return;
-            preview.replaceChildren(line(jvT("ui.edf73927136a"), candidate.available ? `${candidate.available} · ${releaseLabel(candidate.available_channel)}` : jvT("ui.ca1844969742")), line(policy === "latest" ? jvT("ui.cf1d521078ca") : jvT("ui.a504aecbe3a4"), candidate.selected_candidate), line(jvT("ui.a2f670a61d4d"), candidate.candidate_channel ? releaseLabel(candidate.candidate_channel) : jvT("ui.b764cdc0eab7")), line("Geyser/Floodgate", candidate.crossplay_enabled ? candidate.crossplay_compatible ? jvT("ui.53dacc76f111", {v0: (candidate.selected_candidate)}) : jvT("ui.8b6f0c63e3fb") : jvT("ui.0ef3eea6c57d")));
+            preview.replaceChildren(line(jvT("ui.edf73927136a"), candidate.available ? `${candidate.available} · ${releaseLabel(candidate.available_channel)}` : jvT("ui.ca1844969742")), line(policy === "latest" ? jvT("ui.cf1d521078ca") : jvT("ui.a504aecbe3a4"), candidate.selected_candidate), line(jvT("ui.a2f670a61d4d"), candidate.candidate_channel ? releaseLabel(candidate.candidate_channel) : jvT("ui.b764cdc0eab7")), line("Geyser/Floodgate", nativeBedrock ? stackLabel("not_applicable") : candidate.crossplay_enabled ? candidate.crossplay_compatible ? jvT("ui.53dacc76f111", {v0: (candidate.selected_candidate)}) : jvT("ui.8b6f0c63e3fb") : jvT("ui.0ef3eea6c57d")));
             if (candidate.server_type === "leaf") {
               updateLeafOptions(form.elements.version, candidate.leaf_versions);
               form.dataset.runtimeImage = candidate.image_tag || "";
