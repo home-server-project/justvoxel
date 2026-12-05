@@ -29,13 +29,9 @@ stage 'Check local build prerequisites'
 for command in git go node python3 rg podman skopeo jq cosign curl sudo flock sha256sum; do
     command -v "${command}" >/dev/null || fail "Missing required tool: ${command} (no packages are installed by this script)."
 done
-[[ -f "${repo_root}/.go-version" && -r "${repo_root}/.go-version" ]] || fail 'Missing readable .go-version file.'
-repo_go="$(tr -d '[:space:]' < "${repo_root}/.go-version")"
-[[ ${repo_go} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '.go-version must contain an exact stable Go version (major.minor.patch).'
-export GOTOOLCHAIN="go${repo_go}"
-go_version="$(go env GOVERSION)" || fail "Cannot use Go toolchain ${GOTOOLCHAIN}; a modern bootstrap Go command and access to its toolchain cache/download are required."
-[[ ${go_version} == "${GOTOOLCHAIN}" ]] || fail "Go selected ${go_version}; expected ${GOTOOLCHAIN}."
-printf 'Go toolchain: %s (.go-version)\n' "${go_version}"
+source "${repo_root}/build_files/go-toolchain.sh"
+JUSTVOXEL_GO_TOOLCHAIN="$(resolve_stable_go)"
+select_go_toolchain
 for file in cosign.pub "${config_dir}/cosign.key" "${config_dir}/cosign.pub" "${config_dir}/ManagementAgentBuilder.Containerfile"; do
     [[ -r "${file}" ]] || fail "Missing readable prerequisite: ${file}"
 done
@@ -199,16 +195,16 @@ jq -e --arg commit "${source_commit}" '.source_commit == $commit and .management
 stage 'Resolve Management Agent working-tree inputs'
 # Same dependency set as testing CI, but read actual files, including untracked
 # non-ignored files. Include path, executable mode and symlink target, not mtimes.
-input_identity="$(python3 - "${base_identity}" <<'HASH_INPUTS'
+input_identity="$(python3 - "${base_identity}" "${JUSTVOXEL_GO_TOOLCHAIN}" <<'HASH_INPUTS'
 import hashlib
 import os
 import stat
 import subprocess
 import sys
 
-paths = [".go-version", "management", "templates", "mjust", "system_files",
+paths = ["management", "templates", "mjust", "system_files",
          "runtime/system-update-reboot-worker", "build_files/build-common.sh",
-         "build_files/build-management-agent.sh",
+         "build_files/build-management-agent.sh", "build_files/go-toolchain.sh",
          "build_files/management-agent-package.Containerfile",
          "tests/run-pam-integration-alma.sh"]
 entries = subprocess.check_output(
@@ -228,7 +224,7 @@ for path in sorted(set(entries.split(b"\0")) - {b""}):
     else:
         raise SystemExit("Unsupported Management input: " + os.fsdecode(path))
     h.update(mode + b" " + path + b"\0" + hashlib.sha256(content).digest())
-h.update(sys.argv[1].encode() + b"\0management-api=v1\0development\0")
+h.update(sys.argv[1].encode() + b"\0management-api=v1\0development\0" + sys.argv[2].encode() + b"\0")
 print(h.hexdigest())
 HASH_INPUTS
 )"
@@ -247,6 +243,7 @@ else
     mkdir "${work_dir}/management"
     build_sudo podman run --rm --pull=never --security-opt=label=disable \
         -e JUSTVOXEL_MANAGEMENT_SKIP_DNF=1 \
+        -e "JUSTVOXEL_GO_TOOLCHAIN=${JUSTVOXEL_GO_TOOLCHAIN}" \
         -v "${cache_dir}/go-build:/tmp/go-build-cache" \
         -v "${cache_dir}/go-path:/tmp/go-path" \
         -v "${repo_root}:/repo:ro" \

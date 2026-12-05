@@ -4,22 +4,23 @@ JustVoxel follows the Home Server Project's shared Home Server Base 10 bootc com
 
 ## Go build toolchain
 
-The root `.go-version` selects one exact stable Go patch release for local builds,
-standalone WebUI builds, Management Agent builds, and GitHub Actions. Update that
-file to change the compiler; the `go 1.25.0` module directives remain the minimum
-module requirement.
+Each local build or GitHub Actions run resolves the latest stable Go release
+from the [official Go release feed](https://go.dev/dl/?mode=json). WebUI builds,
+Management Agent builds, and Go source checks share that exact
+major.minor.patch release for the run. The `go 1.25.0` module directives declare
+the minimum compatible Go version.
 
-Development hosts need a modern bootstrap `go` command with native toolchain
-switching support. The distro package does not need to match `.go-version`.
-Build scripts override inherited `GOTOOLCHAIN` for their process, verify the
-selected compiler, and let Go download/cache it when necessary. They do not
-modify global Go configuration. Toolchain downloads require network access and
-a writable Go cache.
+Development hosts and CI use an existing bootstrap `go` command with native
+toolchain switching. The Management Agent uses AlmaLinux's `golang` package
+inside Home Server Base. Build scripts set an exact `GOTOOLCHAIN` for the process
+and log the selected and effective versions. Go handles downloads, verification,
+and caching. Resolution requires network access to the release feed. A toolchain
+download also requires access to Go's module proxy and checksum database and a
+writable Go module cache. Resolution and toolchain selection errors stop the build.
 
-The Management Agent uses AlmaLinux's `golang` package as its bootstrap inside
-Home Server Base, then builds and validates through
-`build_files/build-management-agent.sh`. Local and testing CI Management Agent
-cache identities include `.go-version`, so changing it invalidates cached binaries.
+Local and CI Management Agent artifact cache keys include the resolved Go release.
+A new Go release refreshes the compiled artifacts and uses the existing local
+builder image and its Go caches.
 
 ## Parent image
 
@@ -47,7 +48,9 @@ capability. The WebUI reads capability from the installed Management Agent.
 Run both Management Agent test configurations from the repository root
 using the documented Go toolchain and Management Agent build dependencies.
 
-```sh
+```bash
+source build_files/go-toolchain.sh
+select_go_toolchain || exit 1
 cd management
 CGO_ENABLED=1 go test -mod=readonly ./cmd/justvoxel-management-agent -run '^TestSwitchMatrix'
 CGO_ENABLED=1 go test -mod=readonly -tags justvoxel_dev ./cmd/justvoxel-management-agent -run '^TestSwitchMatrix'

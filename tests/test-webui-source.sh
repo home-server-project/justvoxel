@@ -21,7 +21,10 @@ version="$(tr -d '[:space:]' < "${repo_root}/webui/VERSION")"
 echo "Checking JustVoxel WebUI ${version}"
 
 cd "${repo_root}/webui"
-unformatted="$(gofmt -l .)"
+source "${repo_root}/build_files/go-toolchain.sh"
+select_go_toolchain
+go_root="$(go env GOROOT)"
+unformatted="$("${go_root}/bin/gofmt" -l .)"
 if [[ -n ${unformatted} ]]; then
     echo 'ERROR: WebUI Go source is not gofmt-clean:' >&2
     printf '%s\n' "${unformatted}" >&2
@@ -38,7 +41,8 @@ trap 'rm -rf -- "${artifact_root}"' EXIT
 jq -e \
     --arg version "${version}" \
     --arg commit "${source_commit}" \
-    '.version == $version and .source_commit == $commit and .management_api == "v1" and (.build_date | type == "string" and length > 0) and (.go_version | type == "string" and length > 0) and (has("artifact_sha256") | not) and (has("release_tag") | not)' \
+    --arg go_version "${GOTOOLCHAIN}" \
+    '.version == $version and .source_commit == $commit and .management_api == "v1" and (.build_date | type == "string" and length > 0) and .go_version == $go_version and (has("artifact_sha256") | not) and (has("release_tag") | not)' \
     "${artifact_root}/webui/webui-release.json" >/dev/null
 
 for workflow in \

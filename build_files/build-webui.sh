@@ -27,26 +27,8 @@ else
     build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 fi
 
-toolchain_file="${repo_root}/.go-version"
-[[ -f ${toolchain_file} && -r ${toolchain_file} ]] || {
-    echo 'ERROR: missing readable .go-version file.' >&2
-    exit 1
-}
-repo_go="$(tr -d '[:space:]' < "${toolchain_file}")"
-[[ ${repo_go} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'ERROR: .go-version must contain an exact stable Go version (major.minor.patch).' >&2
-    exit 1
-}
-export GOTOOLCHAIN="go${repo_go}"
-go_version="$(go env GOVERSION)" || {
-    echo "ERROR: cannot use Go toolchain ${GOTOOLCHAIN}; a modern bootstrap Go command and access to its toolchain cache/download are required." >&2
-    exit 1
-}
-[[ ${go_version} == "${GOTOOLCHAIN}" ]] || {
-    echo "ERROR: Go selected ${go_version}; expected ${GOTOOLCHAIN}." >&2
-    exit 1
-}
-printf 'Go toolchain: %s (.go-version)\n' "${go_version}"
+source "${repo_root}/build_files/go-toolchain.sh"
+select_go_toolchain
 
 rm -rf -- "${output_dir}"
 install -d -m0755 "${output_dir}"
@@ -60,7 +42,7 @@ install -d -m0755 "${output_dir}"
 chmod 0755 "${output_dir}/justvoxel-webui"
 
 printf '{"version":"%s","source_commit":"%s","management_api":"v1","build_date":"%s","go_version":"%s"}\n' \
-    "${version}" "${source_commit}" "${build_date}" "${go_version}" \
+    "${version}" "${source_commit}" "${build_date}" "${GOTOOLCHAIN}" \
     > "${output_dir}/webui-release.json"
 chmod 0644 "${output_dir}/webui-release.json"
 

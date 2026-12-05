@@ -17,6 +17,7 @@ runs:
         sudo podman run --rm \
           --pull=always \
           --security-opt=label=disable \
+          -e "JUSTVOXEL_GO_TOOLCHAIN=${JUSTVOXEL_GO_TOOLCHAIN:?Missing resolved Go toolchain}" \
           -v "${PWD}:/repo:ro" \
           -v "${PWD}/system_files/usr/libexec/justvoxel:/system_files/usr/libexec/justvoxel:ro" \
           -v "${PWD}/system_files/etc/pam.d/justvoxel:/etc/pam.d/justvoxel:ro" \
