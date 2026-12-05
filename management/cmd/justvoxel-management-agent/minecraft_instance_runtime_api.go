@@ -173,7 +173,11 @@ func (s *server) instanceRuntimeConfiguration(w http.ResponseWriter, r *http.Req
 		instanceRuntimeError(w, err, id)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "runtime": instancePublicSettings(record.Runtime)})
+	settings := struct {
+		instanceRuntimeSettings
+		PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
+	}{instancePublicSettings(record.Runtime), record.PreferredVersionPolicy}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "runtime": settings})
 }
 func (s *server) instanceRuntimeConfigure(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdministrator(w, r); !ok {

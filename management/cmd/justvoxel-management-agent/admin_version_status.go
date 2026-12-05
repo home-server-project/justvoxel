@@ -20,6 +20,7 @@ type switchInitialPreviewKey struct{}
 type switchCrossplayPreviewKey struct{}
 
 type adminVersionStatus struct {
+	PreferredVersionPolicy    string `json:"preferred_version_policy,omitempty"`
 	SwitchLeafBuild           string `json:"switch_leaf_build,omitempty"`
 	SwitchLeafDigest          string `json:"switch_leaf_digest,omitempty"`
 	SwitchPublisherBuild      string `json:"switch_publisher_build,omitempty"`
@@ -34,9 +35,9 @@ type adminVersionStatus struct {
 	ServerSupported           bool   `json:"server_supported"`
 	StackState                string `json:"stack_state"`
 	MinecraftState            string `json:"minecraft_state"`
-	GeyserState               string `json:"geyser_state"`
-	FloodgateState            string `json:"floodgate_state"`
-	ViaVersionState           string `json:"viaversion_state"`
+	GeyserState               string `json:"geyser_state,omitempty"`
+	FloodgateState            string `json:"floodgate_state,omitempty"`
+	ViaVersionState           string `json:"viaversion_state,omitempty"`
 	ImageState                string `json:"image_state"`
 	PlanFingerprint           string `json:"plan_fingerprint"`
 	ServerSoftware            string `json:"server_software"`
@@ -54,10 +55,10 @@ type adminVersionStatus struct {
 	ConfiguredVersion         string `json:"configured_version"`
 	UpdateAvailable           bool   `json:"update_available"`
 	PaperSupported            bool   `json:"paper_supported"`
-	ManagedCrossplayAvailable bool   `json:"managed_crossplay_available"`
-	CrossplayEnabled          bool   `json:"crossplay_enabled"`
-	GeyserSupportedVersion    string `json:"geyser_supported_version"`
-	CrossplayCompatible       bool   `json:"crossplay_compatible"`
+	ManagedCrossplayAvailable bool   `json:"managed_crossplay_available,omitempty"`
+	CrossplayEnabled          bool   `json:"crossplay_enabled,omitempty"`
+	GeyserSupportedVersion    string `json:"geyser_supported_version,omitempty"`
+	CrossplayCompatible       bool   `json:"crossplay_compatible,omitempty"`
 	Reason                    string `json:"reason"`
 
 	CrossplaySupportedVersion *string `json:"crossplay_supported_version,omitempty"`
@@ -216,6 +217,12 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Version information is unavailable")
 		return
 	}
+	record, err := instanceRuntimes.readRecord(id)
+	if err != nil {
+		instanceRuntimeError(w, err, id)
+		return
+	}
 	out.InstanceID = id
+	out.PreferredVersionPolicy = record.PreferredVersionPolicy
 	writeJSON(w, http.StatusOK, out)
 }

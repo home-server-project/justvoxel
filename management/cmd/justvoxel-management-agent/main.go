@@ -170,7 +170,7 @@ func main() {
 			fatal("The staged update could not be prepared. Reboot was cancelled: %v", err)
 		}
 
-	case "instance-version-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify":
+	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
 			if args[0] == "instance-container-publish" {
 				traceInheritedOperationMessage(err.Error())

@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "Szczegółowe wyniki są dostępne w Ustawieniach systemu → Dzienniki → Migracja.",
   "switch_matrix.development_recovery": "Porządkowanie po teście zmiany oczekuje na rozwiązanie. Rezerwacja konserwacji pozostaje aktywna. Wróć do obrazu rozwojowego JustVoxel, aby odzyskać test.",
   "switch_matrix.status_failed": "Nie udało się odczytać stanu testu zmiany.",
-  "switch_matrix.action_failed": "Nie udało się potwierdzić działania testu zmiany."
+  "switch_matrix.action_failed": "Nie udało się potwierdzić działania testu zmiany.",
+  "version.bedrock_update_unavailable": "Aktualizacje wersji Minecrafta nie są jeszcze dostępne dla serwerów Bedrock."
 }

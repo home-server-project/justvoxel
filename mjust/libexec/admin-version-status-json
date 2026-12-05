@@ -102,9 +102,55 @@ if [[ ${1:-} == --switch-installed ]]; then
     exit
 fi
 
+bedrock_installed_from_journal() {
+    local container_id entry
+    local matches=("CONTAINER_NAME=${JV_INSTANCE_CONTAINER}" "_UID=0")
+    if systemctl is-active --quiet "${JV_INSTANCE_UNIT}"; then
+        container_id="$(podman inspect --type container --format '{{.Id}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null)" || return 1
+        [[ ${container_id} =~ ^[0-9a-f]{64}$ ]] || return 1
+        matches+=("CONTAINER_ID_FULL=${container_id}")
+    fi
+    # Quadlet uses journald and removes the container on stop. The server's own
+    # startup banner remains attributable to the immutable instance name.
+    entry="$(journalctl --no-pager --output=cat -n 1 --grep='^\[[0-9 :-]+ INFO\] Version:' "${matches[@]}" 2>/dev/null)" || return 1
+    if [[ ${entry} =~ ^\[[0-9\ :-]+\ INFO\]\ Version:\ ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+    fi
+}
+
+native_bedrock_version_status() {
+    local installed release state=unavailable channel=''
+    installed="$(bedrock_installed_from_journal || true)"
+    release="$(resolve_bedrock_release)" || release=''
+    if [[ -n ${release} ]]; then
+        channel=RELEASE
+        if [[ -n ${installed} ]]; then
+            # Compare numeric components because the startup banner can pad
+            # the fourth component, and releases can omit a zero component.
+            state="$(awk -v installed="${installed}" -v release="${release}" 'BEGIN {
+                split(installed, have, ".")
+                split(release, official, ".")
+                for (i = 1; i <= 4; i++) {
+                    if (official[i] + 0 > have[i] + 0) { print "updates_available"; exit }
+                    if (official[i] + 0 < have[i] + 0) { print "up_to_date"; exit }
+                }
+                print "up_to_date"
+            }')"
+        fi
+    fi
+    jq -n --arg installed "${installed}" --arg release "${release}" --arg state "${state}" --arg channel "${channel}" \
+        --arg configured "${MINECRAFT_VERSION}" --arg policy "${MINECRAFT_VERSION_MODE}" --arg tag "${MINECRAFT_IMAGE_TAG}" \
+        '{server_type:"bedrock",configured_server_type:"bedrock",server_software:"Bedrock",
+          installed:$installed,configured_version:$configured,policy:$policy,
+          recommended:$release,available:$release,available_channel:$channel,
+          minecraft_state:$state,stack_state:"not_applicable",server_supported:false,update_available:false,
+          image_tag:$tag,configured_image_tag:$tag}'
+}
+
 switch_preview=no
 switch_crossplay=''
 switch_image=''
+runtime_policy_only=no
 configured_type="${MINECRAFT_SERVER_TYPE-paper}"
 target_type="${configured_type}"
 configured_image_tag="${MINECRAFT_IMAGE_TAG:-stable}"
@@ -115,6 +161,7 @@ while [[ ${1:-} == --* ]]; do
         --switch-preview) [[ ( $2 == yes || $2 == uninitialized ) && ${#instance_args[@]} != 0 ]] || exit 1; switch_preview="$2" ;;
         --switch-crossplay) [[ $2 == java || $2 == preserve ]] || exit 1; switch_crossplay="$2" ;;
         --switch-image) [[ -z ${switch_image} && $2 =~ ^java(21|25)@sha256:[0-9a-f]{64}$ ]] || exit 1; switch_image="$2" ;;
+        --runtime-policy-only) [[ $2 == yes ]] || exit 1; runtime_policy_only=yes ;;
         --server-type) target_type="$2" ;;
         --image-tag) target_image_tag="$2" ;;
         *) exit 1 ;;
@@ -128,6 +175,11 @@ done
 if (( $# != 3 && ${#instance_args[@]} == 0 )); then
     echo 'ERROR: --instance jv-... is required.' >&2
     exit 2
+fi
+if (( $# != 3 )) && [[ ${configured_type} == bedrock && ${switch_preview} == no ]]; then
+    [[ ${target_type} == bedrock && ${target_image_tag} == "${configured_image_tag}" ]] || exit 1
+    native_bedrock_version_status
+    exit
 fi
 [[ ${target_image_tag} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || exit 1
 # Preserve setup preview: registry validation is only for an explicit new tag.
@@ -525,8 +577,17 @@ fi
 if [[ ${stack_state} == unavailable && -z ${reason} ]]; then
     reason='Server update information could not be verified. Try again later.'
 fi
-if (( $# != 3 )) && [[ ${stack_state} == up_to_date ]] &&
-    [[ ${policy} != "${MINECRAFT_VERSION_MODE:-pinned}" || ( ${policy} == pinned && ${candidate} != "${MINECRAFT_VERSION:-}" ) ]]; then
+committed_policy="${MINECRAFT_VERSION_MODE:-pinned}"
+preferred_policy="${committed_policy}"
+if [[ ${runtime_policy_only} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no && -n ${1:-} ]]; then
+    case "${configured_type}" in
+        paper|purpur|pufferfish|leaf|vanilla)
+            preferred_policy="$(jq -r --arg fallback "${committed_policy}" '.preferred_version_policy // $fallback' \
+                "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1 ;;
+    esac
+fi
+if [[ ${stack_state} == up_to_date ]] &&
+    [[ ${policy} != "${preferred_policy}" || ( ${policy} == pinned && ${candidate} != "${MINECRAFT_VERSION:-}" ) ]]; then
     stack_state=updates_available
 fi
 runtime_update_required=false
@@ -535,7 +596,7 @@ if [[ ${stack_state} == updates_available && ( ${software_changed} == true || ${
     runtime_update_required=true
 fi
 # An explicit same-version policy edit must not install unrelated stack updates.
-if (( $# != 3 )) && [[ -n ${1:-} && ${policy} != "${MINECRAFT_VERSION_MODE:-pinned}" &&
+if [[ -n ${1:-} && ${policy} != "${preferred_policy}" &&
     ${installed} == "${candidate}" && ${software_changed} == false && ${channel_changed} == false ]]; then
     runtime_update_required=false
 fi

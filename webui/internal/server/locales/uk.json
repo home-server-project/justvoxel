@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "Докладні результати доступні в Налаштуваннях системи → Журнали → Міграція.",
   "switch_matrix.development_recovery": "Очищення після тесту переходу не завершено. Резервування обслуговування зберігається. Поверніться до образу JustVoxel для розробки, щоб відновити тест.",
   "switch_matrix.status_failed": "Не вдалося прочитати стан тесту переходу.",
-  "switch_matrix.action_failed": "Не вдалося підтвердити дію тесту переходу."
+  "switch_matrix.action_failed": "Не вдалося підтвердити дію тесту переходу.",
+  "version.bedrock_update_unavailable": "Оновлення версії Minecraft для серверів Bedrock поки недоступні."
 }

@@ -55,6 +55,9 @@ func TestSimpleNativeBedrockStatesAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if request.Minecraft.PreferredVersionPolicy != "" || request.Minecraft.VersionPolicy != "pinned" {
+		t.Fatal("native Bedrock acquired a user preference or lost its exact runtime pin", request.Minecraft)
+	}
 	raw, _ := json.Marshal(request)
 	if strings.Contains(string(raw), `"timezone"`) {
 		t.Fatal("independent timezone in plan")

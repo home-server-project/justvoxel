@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "Gedetailleerde resultaten staan in Systeeminstellingen → Logboeken → Migratie.",
   "switch_matrix.development_recovery": "De wisseltest is nog niet opgeruimd. Onderhoud blijft gereserveerd. Ga terug naar een JustVoxel-ontwikkelimage om de test te herstellen.",
   "switch_matrix.status_failed": "De status van de wisseltest kon niet worden gelezen.",
-  "switch_matrix.action_failed": "De actie voor de wisseltest kon niet worden bevestigd."
+  "switch_matrix.action_failed": "De actie voor de wisseltest kon niet worden bevestigd.",
+  "version.bedrock_update_unavailable": "Updates van de Minecraft-versie zijn nog niet beschikbaar voor Bedrock-servers."
 }

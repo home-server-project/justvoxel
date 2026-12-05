@@ -153,7 +153,7 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 	if c.Software == "bedrock" {
 		c.MOTD = name
 	}
-	next := instanceRuntimeRecord{SchemaVersion: 1, Runtime: c, Storage: instanceStorageFor(snapshot, c.ID), Backups: instanceBackupsFor(snapshot, c.ID), Firewall: []instanceFirewallRule{}}
+	next := instanceRuntimeRecord{SchemaVersion: 1, PreferredVersionPolicy: e.Request.Minecraft.PreferredVersionPolicy, Runtime: c, Storage: instanceStorageFor(snapshot, c.ID), Backups: instanceBackupsFor(snapshot, c.ID), Firewall: []instanceFirewallRule{}}
 	candidates := instanceReplaceRecord(records, next)
 	if c.StartOnBoot {
 		if err = b.admitMemory(ctx, snapshot.TotalMemoryMiB, candidates, c, true); err != nil {

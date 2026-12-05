@@ -1988,6 +1988,8 @@ dialog.jv-popup::backdrop {
 .jv-popup:is(.storage-detail-dialog, .storage-minecraft-dialog, .system-user-dialog) { --jv-popup-width: 680px; }
 .jv-popup:is(.ups-options-popup, .backup-workflow-review-dialog, .plugins-install-panel) { --jv-popup-width: 780px; }
 .jv-popup[data-terminal-settings-dialog], .jv-popup[data-language-dialog], .jv-popup.plugins-curseforge-panel { --jv-popup-width: 470px; }
+.jv-popup[data-terminal-settings-dialog] .jv-popup-actions { flex-wrap: nowrap; }
+.jv-popup[data-terminal-settings-dialog] .jv-popup-actions > [data-terminal-settings-reset] { margin-right: auto; }
 @media (prefers-color-scheme: light) {
   dialog.jv-popup { box-shadow: 0 14px 36px #0003; }
   dialog.jv-popup::backdrop { background: #1f29334d; }

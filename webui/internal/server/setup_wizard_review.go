@@ -346,6 +346,10 @@ func setupDraftReadyForReview(draft setupDraft) bool {
 }
 
 func setupPlanRequestFromDraft(draft setupDraft) (api.AdminSetupPlanRequest, error) {
+	preferred := draft.Minecraft.VersionPolicy
+	if draft.Minecraft.ServerType == "bedrock" {
+		preferred = ""
+	}
 	draft.Minecraft = effectiveSetupMinecraft(draft.Minecraft)
 	maxPlayers, err := strconv.Atoi(draft.Server.MaxPlayers)
 	if err != nil || maxPlayers < 1 {
@@ -372,7 +376,7 @@ func setupPlanRequestFromDraft(draft setupDraft) (api.AdminSetupPlanRequest, err
 		Minecraft: api.AdminSetupPlanMinecraftRequest{
 			LoaderVersion: draft.Minecraft.LoaderVersion, PufferfishBuild: draft.Minecraft.PufferfishBuild, ServerType: draft.Minecraft.ServerType, JavaMemory: draft.Minecraft.JavaMemory, ContainerMemory: draft.Minecraft.ContainerMemory,
 			JavaPort: javaPort, BedrockPort: bedrockPort, BedrockTCPPort: draft.Minecraft.BedrockTCPPort, BedrockUDPStart: draft.Minecraft.BedrockUDPStart, BedrockUDPEnd: draft.Minecraft.BedrockUDPEnd, ImageTag: draft.Minecraft.ImageTag,
-			VersionPolicy: draft.Minecraft.VersionPolicy, Version: draft.Minecraft.Version, GameMode: draft.Minecraft.GameMode,
+			PreferredVersionPolicy: preferred, VersionPolicy: draft.Minecraft.VersionPolicy, Version: draft.Minecraft.Version, GameMode: draft.Minecraft.GameMode,
 		},
 		Storage: api.AdminSetupPlanStorageRequest{
 			Type: draft.Storage.Type, Path: draft.Storage.Path, Device: draft.Storage.Device, MountPoint: draft.Storage.MountPoint,
@@ -401,6 +405,10 @@ func setupReviewErrorMessage(err error) string {
 
 func (a *App) renderSetupReview(w http.ResponseWriter, identity api.SessionInfo, state setupReviewState, csrf, errorMessage string) {
 	plan := state.Plan
+	preferredPolicy := plan.Normalized.Minecraft.PreferredVersionPolicy
+	if preferredPolicy == "" {
+		preferredPolicy = plan.Normalized.Minecraft.RequestedVersionPolicy
+	}
 	basePath := "/setup"
 	if state.AddServer {
 		basePath = addServerBasePath
@@ -414,8 +422,8 @@ func (a *App) renderSetupReview(w http.ResponseWriter, identity api.SessionInfo,
 		EULAAccepted: state.EULAAccepted, EULAURL: minecraftEULAURL,
 		StorageLabel:       setupStorageTypeLabel(plan.Normalized.Storage.Type, plan.Normalized.Storage.Transport),
 		BackupLabel:        setupBackupTypeLabel(plan.Normalized.Backups.Type, plan.Normalized.Backups.Transport),
-		VersionLabel:       setupVersionPolicyLabel(plan.Normalized.Minecraft.RequestedVersionPolicy),
-		VersionPolicyLabel: strings.TrimPrefix(setupVersionPolicyLabel(plan.Normalized.Minecraft.RequestedVersionPolicy), "· "),
+		VersionLabel:       setupVersionPolicyLabel(preferredPolicy),
+		VersionPolicyLabel: strings.TrimPrefix(setupVersionPolicyLabel(preferredPolicy), "· "),
 		ImageChannelLabel:  setupImageChannelLabel(plan.Normalized.Minecraft.ImageTag),
 		GameModeLabel:      setupGameModeLabel(plan.Normalized.Minecraft.GameMode),
 	}

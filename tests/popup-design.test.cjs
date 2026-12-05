@@ -56,7 +56,11 @@ test('all template modals use the shared header, scroll area and final action ro
       assert.ok(footer, key);
       assert.equal((markup.match(/\bjv-popup-actions\b/g) || []).length, 1, key);
       assert.ok(markup.indexOf('jv-popup-body') < footer.index);
-      assert.match(footer[1], /^\s*<button(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*data-popup-dismiss)/);
+      if (key === 'terminal-settings-dialog') {
+        assert.match(footer[1], /^\s*<button\b[^>]*\sdata-terminal-settings-reset(?=\s|>)[^>]*>[^<]*<\/button>\s*<button\b(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*\sdata-popup-dismiss(?:\s|>))/);
+      } else {
+        assert.match(footer[1], /^\s*<button(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*data-popup-dismiss)/);
+      }
       assert.doesNotMatch(markup, /<button\b[^>]*>\s*(?:×|✕|✖)\s*<\/button>/);
     }
   }

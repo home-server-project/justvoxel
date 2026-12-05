@@ -146,7 +146,8 @@ test('a compatible imported pin stays Specific version when applying a Geyser up
   const form = { elements: { policy: {}, version: {} } };
   const start = source.indexOf('        form.elements.policy.value = ["recommended", "latest", "pinned"]');
   assert.ok(start >= 0);
-  vm.runInNewContext(source.slice(start, source.indexOf('        let previewSequence', start)), { form, minecraft });
+  const savedPreference = source.match(/const preferredPolicy = [^;]+;/)[0];
+  vm.runInNewContext(savedPreference + source.slice(start, source.indexOf('        let previewSequence', start)), { form, minecraft, status: {} });
   assert.match(source, /<option value="pinned">Specific version<\/option>/);
   assert.equal(form.elements.policy.value, 'pinned');
   assert.equal(form.elements.version.value, game);
@@ -160,6 +161,52 @@ test('a compatible imported pin stays Specific version when applying a Geyser up
   const { body } = result.calls.find((call) => call.url?.endsWith('/update'));
   assert.equal(body.get('policy'), 'pinned');
   assert.equal(body.get('version'), game);
+});
+
+test('a saved preference initializes Version without changing the configured runtime', () => {
+  const minecraft = Object.freeze({ version_mode: 'pinned', version: '26.3' });
+  const savedPreference = source.match(/const preferredPolicy = [^;]+;/)[0];
+  const start = source.indexOf('        form.elements.policy.value = ["recommended", "latest", "pinned"]');
+  const initialize = savedPreference + source.slice(start, source.indexOf('        let previewSequence', start));
+  for (const preference of ['recommended', 'latest', 'pinned']) {
+    const form = { elements: { policy: {}, version: {} } };
+    vm.runInNewContext(initialize, { form, minecraft, status: { preferred_version_policy: preference } });
+    assert.equal(form.elements.policy.value, preference);
+    assert.equal(form.elements.version.value, '26.3');
+  }
+  assert.match(source, /policyLabel\(preferredPolicy\)/);
+});
+
+test('native Bedrock shows official release status without Java components or an Apply form', async () => {
+  const renderSource = source.slice(source.indexOf('  const render = async'), source.indexOf('  window.addEventListener("justvoxel:server-selection-changed"'));
+  const content = new Element('div');
+  const status = {
+    server_type: 'bedrock', server_software: 'Bedrock', installed: '1.26.50',
+    configured_version: '1.26.48.1', available: '1.26.51.1', recommended: '1.26.51.1',
+    available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'not_applicable',
+    image_tag: 'stable', policy: 'pinned', server_supported: false,
+  };
+  const context = vm.createContext({
+    sequence: 0, currentTab: 'minecraft', completedOperation: null, content, state: {},
+    justVoxelSelectionGeneration: { version: 0 },
+    document: { createElement: tag => new Element(tag) },
+    card: title => Object.assign(new Element('section'), { textContent: title }),
+    line: (label, value) => Object.assign(new Element('div'), { textContent: label + ': ' + value }),
+    policyLabel: () => 'Specific version', releaseLabel: () => 'Release', stackLabel: () => 'Updates available',
+    statusURL: () => '/status', settleSelectChange: async () => {},
+    request: async url => url === '/status' ? status : {},
+  });
+  vm.runInContext(renderSource + '\nglobalThis.render = render;', context);
+  await context.render();
+  const nodes = content.all();
+  const labels = nodes.map(node => node.textContent).filter(Boolean).join('\n');
+  assert.match(labels, /Server software: Bedrock/);
+  assert.match(labels, /Installed: 1\.26\.50/);
+  assert.match(labels, /Recommended: 1\.26\.51\.1/);
+  assert.match(labels, /Minecraft update: Update available/);
+  assert.match(labels, /Minecraft version updates are not yet available for Bedrock servers/);
+  assert.doesNotMatch(labels, /Paper|Geyser|Floodgate|ViaVersion|Apply/);
+  assert.ok(!nodes.some(node => node.tag === 'form'));
 });
 
 test('review Apply never automatically replans or retries', async () => {
@@ -288,14 +335,16 @@ function cssRule(selector) {
 test('Minecraft overview keeps game status separate and gives the waiting version a full desktop line', () => {
   const start = source.indexOf('        const panel = card("Minecraft Version");');
   const end = source.indexOf('        panel.appendChild(grid);', start);
+  const selectionStart = source.indexOf('      const nativeBedrock =');
+  const selection = source.slice(selectionStart, source.indexOf('      const operation =', selectionStart));
   const context = vm.createContext({
     document:{createElement:tag=>new Element(tag)},
     minecraft:{version_mode:'recommended'},
-    status:{installed:'26.2',available:'26.3',recommended:'26.2',crossplay_enabled:true,policy:'recommended',minecraft_state:'up_to_date',stack_state:'updates_available',image_state:'updates_available'},
+    status:{server_type:'paper',installed:'26.2',available:'26.3',recommended:'26.2',crossplay_enabled:true,policy:'recommended',minecraft_state:'up_to_date',stack_state:'updates_available',image_state:'updates_available'},
     policyLabel:value=>value,releaseLabel:value=>value,stackLabel:value=>value,
   });
   const helpers = source.slice(source.indexOf('  const line ='), source.indexOf('  const stackLabel ='));
-  vm.runInContext(helpers + source.slice(start,end) + '\nglobalThis.grid = grid;', context);
+  vm.runInContext(helpers + selection + source.slice(start,end) + '\nglobalThis.grid = grid;', context);
   const entry = label => context.grid.children.find(row => row.children[0].textContent === label);
   assert.equal(entry('Minecraft update').children[1].textContent, 'up_to_date');
   const waiting = entry('New Minecraft version');

@@ -191,6 +191,9 @@ case "$1" in
         MINECRAFT_SERVER_TYPE=$3 MINECRAFT_IMAGE_TAG=$4 MINECRAFT_VERSION=$5 MINECRAFT_VERSION_MODE=$6
         JV_UPDATE_IMAGE_DIGEST=$7
         fixture_publish ;;
+    instance-version-preference-publish)
+        [[ $# == 6 && $3 == latest && $4 == 26.2 && $5 == pinned && $6 == stable ]] || exit 1
+        printf '%s' "$3" > "${FIXTURE}/saved-preference" ;;
     *) exit 1 ;;
 esac
 STUB
@@ -348,8 +351,24 @@ for initial in active stopped; do
     grep -q 'operation requires attention' "${fixture_dir}/output"
     ! grep -q 'maintenance completed' "${fixture_dir}/output"
 done
+# A reviewed preference is committed only after successful runtime verification.
+for outcome in success cancelled failed; do
+    reset_runtime active
+    printf recommended > "${fixture_dir}/saved-preference"
+    case "${outcome}" in
+        success) MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"
+            [[ $(cat "${fixture_dir}/saved-preference") == latest ]] ;;
+        cancelled|failed)
+            if [[ ${outcome} == cancelled ]]; then scenario='PLAYERS=There are 2 of a max of 10 players online'; else scenario=FAIL_VERIFY=yes; fi
+            if env "${scenario}" MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"; then exit 1; fi
+            [[ $(cat "${fixture_dir}/saved-preference") == recommended ]] ;;
+    esac
+done
 # Verified identical-image channel changes never back up, stop, start, or pull.
 jq '.runtime_update_required=false | .geyser_state="up_to_date" | .floodgate_state="up_to_date"' "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+reset_runtime stopped
+MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"
+[[ $(cat "${fixture_dir}/saved-preference") == latest && ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/actions ]]
 for initial in active stopped; do
     reset_runtime "${initial}"
     # The current managed pair is already verified in this scenario.
@@ -388,7 +407,7 @@ if bash "${fixture_dir}/backend" --instance jv-fixture1 --image-tag '../bad' --r
 )
 
 # Per-instance rollback records preserve shared images, including stopped siblings.
-sed -n "/^candidate_previous_id=''/,/^rm -rf --/p" "${repo_root}/mjust/libexec/update-minecraft-backend" | sed '$d' > "${fixture_dir}/image-policy"
+sed -n "/^candidate_previous_id=''/,/^if \[\[ .*save_version_preference/p" "${repo_root}/mjust/libexec/update-minecraft-backend" | sed '$d' > "${fixture_dir}/image-policy"
 for older in older-image previous-image new-image; do
     for used in no yes; do
         (

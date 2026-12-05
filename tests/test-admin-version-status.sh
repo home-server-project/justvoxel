@@ -4,6 +4,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf -- "${fixture_dir}"' EXIT
 # Keep the production publisher and compatibility helpers together with their dependencies.
+sed -n '/^resolve_bedrock_release() {/,/^}/p' "${repo_root}/mjust/libexec/common.sh" > "${fixture_dir}/bedrock-release.sh"
 sed -n '/^readonly JV_MINECRAFT_IMAGE_REPO=/p; /^readonly JV_GEYSER_VERSIONS_URL=/p; /^readonly JV_PAPER_USER_AGENT=/p; /^geyser_supported_java_version_from_json() {/,/^render_runtime_files() {/p' \
     "${repo_root}/mjust/libexec/common.sh" | sed '$d' > "${fixture_dir}/common.sh"
 sed "s|/usr/libexec/justvoxel/mjust/managed-crossplay-mods|${fixture_dir}/fixture-mods|g" \
@@ -120,6 +121,7 @@ sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/
 export OLDER=26.2 TARGET=26.3 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"
 export STATUS_FIXTURE_DIR="${fixture_dir}"
 cat >> "${fixture_dir}/common.sh" <<'STUB'
+source "${STATUS_FIXTURE_DIR}/bedrock-release.sh"
 require_root() { :; }
 require_config() { echo "Legacy config loaded" >&2; exit 91; }
 systemctl() { printf 'systemctl %s\n' "$*" >> "${RUNTIME_CALLS}"; return "${SERVICE_STATUS:-1}"; }
@@ -129,6 +131,10 @@ jv_remote_platform_digest() { [[ ${IMAGE_STATE:-current} != unavailable ]] && pr
 jv_normalize_arch() { printf amd64; }
 podman() {
     printf 'podman %s\n' "$*" >> "${RUNTIME_CALLS}"
+    if [[ $* == "inspect --type container --format {{.Id}} minecraft-jv-aaaaaa" ]]; then
+        printf '%064d' 7
+        return
+    fi
     if [[ $# == 3 && $1 == image && $2 == inspect && $3 == "${JV_MINECRAFT_IMAGE_REPO}@"* ]]; then
         local digest="${3#*@}" ref="$3"
         case "${IMMUTABLE_IMAGE_STATE:-present}" in
@@ -150,6 +156,16 @@ podman() {
     fi
     if [[ $* == *'.Digest'* ]]; then printf 'sha256:%064d' "${LOCAL_DIGEST_NUMBER:-1}";
     else printf '%s' "${LOCAL_ID:-image-id}"; fi
+}
+journalctl() {
+    printf 'journalctl %s\n' "$*" >> "${RUNTIME_CALLS}"
+    [[ " $* " == *' CONTAINER_NAME=minecraft-jv-aaaaaa _UID=0 '* ]] || return 1
+    if [[ ${SERVICE_STATUS:-1} == 0 ]]; then
+        [[ ${*: -1} == "CONTAINER_ID_FULL=$(printf '%064d' 7)" ]] || return 1
+    else
+        [[ ${*: -1} == "_UID=0" ]] || return 1
+    fi
+    printf '%s\n' "${BEDROCK_BANNER:-}"
 }
 fixture_versions() {
     jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg exists "${TARGET_EXISTS:-yes}" \
@@ -237,6 +253,14 @@ fixture_publisher_body() {
     esac
 }
 curl() {
+    if [[ ${BEDROCK_STATUS_FIXTURE:-no} == yes ]]; then
+        printf '%s\n' "${*: -1}" >> "${STATUS_FIXTURE_DIR}/bedrock-requests"
+        [[ ${*: -1} == https://net.web.minecraft-services.net/api/v1.0/download/links && -n ${OFFICIAL_BEDROCK_RELEASE} ]] || return 1
+        jq -cn --arg version "${OFFICIAL_BEDROCK_RELEASE}" '
+            {result:{links:[{downloadType:"serverBedrockLinux",
+             downloadUrl:("https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-"+$version+".zip")}]}}'
+        return
+    fi
     fixture_publisher_body "$@" || return "$?"
     if [[ " $* " == *' --write-out '* ]]; then printf '\n200'; fi
 }
@@ -666,3 +690,45 @@ if [[ -s ${fixture_dir}/unexpected-requests ]]; then
     cat "${fixture_dir}/unexpected-requests" >&2
     exit 1
 fi
+
+# Native Bedrock startup evidence is scoped to the selected container or its
+# retained journal. No Java startup log, publisher or managed component is used.
+set_fixture_runtime bedrock 1.26.48.1
+jq -c '.runtime.bedrock_enabled=false' "${config}" > "${fixture_dir}/bedrock-config"
+cat "${fixture_dir}/bedrock-config" > "${config}"
+check_bedrock_status() {
+    local service="$1" banner="$2" installed="$3" official="$4" expected="$5" result
+    : > "${fixture_dir}/bedrock-requests"
+    : > "${CROSSPLAY_CALLS}"
+    : > "${RUNTIME_CALLS}"
+    result="$(SERVICE_STATUS="${service}" BEDROCK_BANNER="${banner}" OFFICIAL_BEDROCK_RELEASE="${official}" BEDROCK_STATUS_FIXTURE=yes \
+        bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+    jq -e --arg installed "${installed}" --arg release "${official}" --arg state "${expected}" '
+        .server_type == "bedrock" and .server_software == "Bedrock" and
+        .configured_version == "1.26.48.1" and .policy == "pinned" and .installed == $installed and
+        .available == $release and .recommended == $release and .minecraft_state == $state and
+        .stack_state == "not_applicable" and (has("plan_fingerprint") | not) and
+        (.server_supported or .update_available or has("geyser_state") or has("floodgate_state") or
+         has("viaversion_state") or has("crossplay_enabled") | not)' <<< "${result}" >/dev/null
+    [[ $(cat "${fixture_dir}/bedrock-requests") == https://net.web.minecraft-services.net/api/v1.0/download/links ]]
+    [[ ! -s ${CROSSPLAY_CALLS} ]]
+    ! grep -q '^systemctl start' "${RUNTIME_CALLS}"
+    if [[ ${service} == 0 ]]; then
+        grep -q 'CONTAINER_ID_FULL=' "${RUNTIME_CALLS}"
+    else
+        ! grep -q '^podman ' "${RUNTIME_CALLS}"
+    fi
+}
+check_bedrock_status 0 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50.01' 1.26.50.01 1.26.50.1 up_to_date
+check_bedrock_status 1 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50' 1.26.50 1.26.50 up_to_date
+check_bedrock_status 1 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50' 1.26.50 1.26.51.1 updates_available
+check_bedrock_status 1 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50.1.extra' '' 1.26.51.1 unavailable
+check_bedrock_status 0 '' '' 1.26.51.1 unavailable
+check_bedrock_status 1 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50' 1.26.50 '' unavailable
+
+set_fixture_runtime paper "${OLDER}"
+jq -c '.runtime.bedrock_enabled=false | .preferred_version_policy="recommended"' "${config}" > "${fixture_dir}/preference-config"
+cat "${fixture_dir}/preference-config" > "${config}"
+status="$(PAPER_AVAILABLE="${OLDER}" bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${OLDER}")"
+jq -e '.installed == .selected_candidate and .policy == "pinned" and .update_available and
+    (.runtime_update_required | not) and (.plan_fingerprint | startswith("sha256:"))' <<< "${status}" >/dev/null

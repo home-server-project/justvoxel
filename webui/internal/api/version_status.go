@@ -11,6 +11,7 @@ import (
 )
 
 type AdminVersionStatus struct {
+	PreferredVersionPolicy    string `json:"preferred_version_policy,omitempty"`
 	BedrockTCPPort            int    `json:"bedrock_tcp_port,omitempty"`
 	BedrockUDPStart           int    `json:"bedrock_udp_start,omitempty"`
 	BedrockUDPEnd             int    `json:"bedrock_udp_end,omitempty"`
@@ -21,9 +22,9 @@ type AdminVersionStatus struct {
 	ServerSupported           bool   `json:"server_supported"`
 	StackState                string `json:"stack_state"`
 	MinecraftState            string `json:"minecraft_state"`
-	GeyserState               string `json:"geyser_state"`
-	FloodgateState            string `json:"floodgate_state"`
-	ViaVersionState           string `json:"viaversion_state"`
+	GeyserState               string `json:"geyser_state,omitempty"`
+	FloodgateState            string `json:"floodgate_state,omitempty"`
+	ViaVersionState           string `json:"viaversion_state,omitempty"`
 	ImageState                string `json:"image_state"`
 	PlanFingerprint           string `json:"plan_fingerprint"`
 	ServerSoftware            string `json:"server_software"`
@@ -41,10 +42,10 @@ type AdminVersionStatus struct {
 	ConfiguredVersion         string `json:"configured_version"`
 	UpdateAvailable           bool   `json:"update_available"`
 	PaperSupported            bool   `json:"paper_supported"`
-	ManagedCrossplayAvailable bool   `json:"managed_crossplay_available"`
-	CrossplayEnabled          bool   `json:"crossplay_enabled"`
-	GeyserSupportedVersion    string `json:"geyser_supported_version"`
-	CrossplayCompatible       bool   `json:"crossplay_compatible"`
+	ManagedCrossplayAvailable bool   `json:"managed_crossplay_available,omitempty"`
+	CrossplayEnabled          bool   `json:"crossplay_enabled,omitempty"`
+	GeyserSupportedVersion    string `json:"geyser_supported_version,omitempty"`
+	CrossplayCompatible       bool   `json:"crossplay_compatible,omitempty"`
 	Reason                    string `json:"reason"`
 
 	CrossplaySupportedVersion *string `json:"crossplay_supported_version,omitempty"`
@@ -133,12 +134,13 @@ func (c *Client) MinecraftInstanceVersionStatus(ctx context.Context, session, id
 }
 
 type MinecraftStackUpdateRequest struct {
-	Policy          string `json:"policy,omitempty"`
-	Version         string `json:"version,omitempty"`
-	ServerType      string `json:"server_type,omitempty"`
-	ImageTag        string `json:"image_tag,omitempty"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	ConfirmPlayers  bool   `json:"confirm_players"`
+	Policy                    string `json:"policy,omitempty"`
+	Version                   string `json:"version,omitempty"`
+	ServerType                string `json:"server_type,omitempty"`
+	ImageTag                  string `json:"image_tag,omitempty"`
+	PlanFingerprint           string `json:"plan_fingerprint"`
+	ConfirmPlayers            bool   `json:"confirm_players"`
+	PreserveVersionPreference bool   `json:"preserve_version_preference,omitempty"`
 }
 
 func (c *Client) MinecraftInstanceStackUpdate(ctx context.Context, session, id string, change MinecraftStackUpdateRequest) (PersistentOperationResponse, error) {

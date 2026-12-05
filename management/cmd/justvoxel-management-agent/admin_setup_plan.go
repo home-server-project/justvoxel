@@ -34,20 +34,21 @@ type adminSetupPlanServerRequest struct {
 }
 
 type adminSetupPlanMinecraftRequest struct {
-	ServerType      string `json:"server_type,omitempty"`
-	LoaderVersion   string `json:"loader_version,omitempty"`
-	PufferfishBuild int    `json:"pufferfish_build,omitempty"`
-	GameMode        string `json:"game_mode"`
-	JavaMemory      string `json:"java_memory"`
-	ContainerMemory string `json:"container_memory"`
-	JavaPort        int    `json:"java_port"`
-	BedrockPort     int    `json:"bedrock_port"`
-	BedrockTCPPort  int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd   int    `json:"bedrock_udp_end,omitempty"`
-	ImageTag        string `json:"image_tag"`
-	VersionPolicy   string `json:"version_policy"`
-	Version         string `json:"version"`
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
+	ServerType             string `json:"server_type,omitempty"`
+	LoaderVersion          string `json:"loader_version,omitempty"`
+	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
+	GameMode               string `json:"game_mode"`
+	JavaMemory             string `json:"java_memory"`
+	ContainerMemory        string `json:"container_memory"`
+	JavaPort               int    `json:"java_port"`
+	BedrockPort            int    `json:"bedrock_port"`
+	BedrockTCPPort         int    `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart        int    `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd          int    `json:"bedrock_udp_end,omitempty"`
+	ImageTag               string `json:"image_tag"`
+	VersionPolicy          string `json:"version_policy"`
+	Version                string `json:"version"`
 }
 
 type adminSetupPlanStorageRequest struct {
@@ -96,6 +97,7 @@ type adminSetupPlanServer struct {
 }
 
 type adminSetupPlanMinecraft struct {
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
 	ServerType             string `json:"server_type"`
 	LoaderVersion          string `json:"loader_version,omitempty"`
 	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
@@ -190,6 +192,7 @@ type adminSetupPlanResponse struct {
 }
 
 type adminSetupFingerprintMinecraft struct {
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
 	ServerType             string `json:"server_type"`
 	LoaderVersion          string `json:"loader_version,omitempty"`
 	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
@@ -322,6 +325,9 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 	if !validPufferfishBuild(request.Minecraft.ServerType, request.Minecraft.PufferfishBuild) || validateJavaServerSelection(request.Minecraft.ServerType, request.Minecraft.VersionPolicy, request.Minecraft.Version, request.Minecraft.LoaderVersion, request.Minecraft.ImageTag, request.Server.BedrockEnabled) != nil {
 		return out, &adminSetupPlanningError{status: http.StatusBadRequest, message: "invalid server software or Bedrock choice"}
 	}
+	if !validPreferredVersionPolicy(request.Minecraft.ServerType, request.Minecraft.PreferredVersionPolicy) {
+		return out, &adminSetupPlanningError{status: http.StatusBadRequest, message: "invalid preferred version policy"}
+	}
 	request.Server.Timezone = "" // Legacy wire field is accepted but never selected or persisted.
 	if request.Minecraft.ServerType == "bedrock" && request.Minecraft.GameMode == "spectator" {
 		return out, &adminSetupPlanningError{status: 400, message: "Bedrock does not support Spectator as an initial game mode"}
@@ -347,6 +353,7 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 	// The shell helper keeps its existing strict contract. The agent generates
 	// this WebUI default only after the helper resolves the final version.
 	helperRequest.Server.MOTDAutomatic = false
+	helperRequest.Minecraft.PreferredVersionPolicy = ""
 	payload, err := json.Marshal(helperRequest)
 	if err != nil {
 		return out, &adminSetupPlanningError{status: http.StatusInternalServerError, message: "first-run setup request could not be prepared"}
@@ -404,6 +411,10 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 			return out, &adminSetupPlanningError{status: 409, message: err.Error()}
 		}
 	}
+	if !validPreferredVersionPolicy(out.Normalized.Minecraft.ServerType, request.Minecraft.PreferredVersionPolicy) {
+		return out, &adminSetupPlanningError{status: http.StatusInternalServerError, message: "setup planner returned an invalid software preference"}
+	}
+	out.Normalized.Minecraft.PreferredVersionPolicy = request.Minecraft.PreferredVersionPolicy
 	out.Normalized.Server.DisplayName = displayName
 	out.Normalized.StartAfterSetup = request.AddServer && request.StartAfterSetup
 	out.Normalized.AddServer = request.AddServer
@@ -461,7 +472,7 @@ func adminSetupPlanFingerprint(schemaVersion string, normalized *adminSetupNorma
 				JavaMemory: normalized.Minecraft.JavaMemory, ContainerMemory: normalized.Minecraft.ContainerMemory,
 				JavaPort: normalized.Minecraft.JavaPort, BedrockPort: normalized.Minecraft.BedrockPort, BedrockTCPPort: normalized.Minecraft.BedrockTCPPort, BedrockUDPStart: normalized.Minecraft.BedrockUDPStart, BedrockUDPEnd: normalized.Minecraft.BedrockUDPEnd,
 				ImageTag: normalized.Minecraft.ImageTag, RequestedVersionPolicy: normalized.Minecraft.RequestedVersionPolicy,
-				VersionPolicy: normalized.Minecraft.VersionPolicy, Version: normalized.Minecraft.Version,
+				PreferredVersionPolicy: normalized.Minecraft.PreferredVersionPolicy, VersionPolicy: normalized.Minecraft.VersionPolicy, Version: normalized.Minecraft.Version,
 				MinecraftUID: normalized.Minecraft.MinecraftUID, MinecraftGID: normalized.Minecraft.MinecraftGID,
 			},
 			Storage: adminSetupFingerprintStorage{

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +21,15 @@ type reviewedMigrationInstance struct {
 
 type instanceVersionKey struct{}
 type instanceVersionSelectionKey struct{}
+type instanceSaveVersionPreferenceKey struct{}
+
+func validPreferredVersionPolicy(software, policy string) bool {
+	return policy == "" || software != "bedrock" && (policy == "recommended" || policy == "latest" || policy == "pinned")
+}
+
+func canApplyVersionPreference(software string) bool {
+	return javaServerPaperFamily(software) || software == "vanilla"
+}
 
 var (
 	errContainerPublishArguments = instanceRuntimeFailure("Invalid container image publication arguments.")
@@ -114,6 +125,12 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "instance-version-preference-publish" {
+		if len(args) != 6 {
+			return errInstanceID
+		}
+		return b.publishVersionPreference(previous, args[2], args[3], args[4], args[5])
+	}
 	if err = b.verifyLive(previous); err != nil {
 		return err
 	}
@@ -192,6 +209,35 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		return b.applyVersion(ctx, previous, instanceReplaceRecord(records, next), snapshot, true)
 	}
 	return errInstanceID
+}
+
+// Called under the stack worker's maintenance lock after runtime verification.
+// A single replacement commits metadata alongside the unchanged live hashes.
+func (b *instanceRuntimeBackend) publishVersionPreference(record instanceRuntimeRecord, preference, version, policy, imageTag string) error {
+	c := record.Runtime
+	if !canApplyVersionPreference(c.Software) || preference == "" || !validPreferredVersionPolicy(c.Software, preference) ||
+		c.Version != version || c.VersionPolicy != policy || c.ImageTag != imageTag {
+		return errInstanceRecovery
+	}
+	if record.PreferredVersionPolicy == preference {
+		return nil
+	}
+	if err := b.verifyLive(record); err != nil {
+		return err
+	}
+	next := record
+	next.PreferredVersionPolicy = preference
+	dir, _, _ := b.paths(c.ID)
+	path := filepath.Join(dir, "config.json")
+	if err := b.writeJSON(path, next, true); err != nil {
+		// Replacement can have succeeded before a directory sync failed.
+		committed, readErr := b.readRecord(c.ID)
+		if readErr == nil && committed.PreferredVersionPolicy == preference {
+			return errors.Join(err, b.writeJSON(path, record, true))
+		}
+		return err
+	}
+	return nil
 }
 
 // Only the digest is supplied by the worker. Reuse the committed selection and

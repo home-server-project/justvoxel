@@ -58,7 +58,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.c3dbd8caff96"))
 		return
 	}
-	allowed := []string{"csrf", "server_type", "image_tag", "plan_fingerprint", "confirm_players", "policy", "version"}
+	allowed := []string{"csrf", "server_type", "image_tag", "plan_fingerprint", "confirm_players", "policy", "version", "preserve_version_preference"}
 	if r.FormValue("acknowledge") == "yes" {
 		allowed = []string{"csrf", "acknowledge", "operation_id"}
 	}
@@ -68,7 +68,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if choice := r.FormValue("confirm_players"); choice != "" && choice != "yes" && choice != "no" {
+	if choice := r.FormValue("confirm_players"); (choice != "" && choice != "yes" && choice != "no") || (r.FormValue("preserve_version_preference") != "" && r.FormValue("preserve_version_preference") != "yes") {
 		writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.6ac89936dabd"))
 		return
 	}
@@ -91,7 +91,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := client.MinecraftInstanceStackUpdate(r.Context(), session, selected.ID, api.MinecraftStackUpdateRequest{
-		Policy: r.FormValue("policy"), Version: r.FormValue("version"), ServerType: r.FormValue("server_type"), ImageTag: r.FormValue("image_tag"), PlanFingerprint: r.FormValue("plan_fingerprint"), ConfirmPlayers: r.FormValue("confirm_players") == "yes",
+		Policy: r.FormValue("policy"), Version: r.FormValue("version"), ServerType: r.FormValue("server_type"), ImageTag: r.FormValue("image_tag"), PlanFingerprint: r.FormValue("plan_fingerprint"), ConfirmPlayers: r.FormValue("confirm_players") == "yes", PreserveVersionPreference: r.FormValue("preserve_version_preference") == "yes",
 	})
 	if err != nil {
 		a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.270b2e2b90d6"))
@@ -160,8 +160,15 @@ func (a *App) selectedVersionReview(w http.ResponseWriter, r *http.Request, sess
 	if current.ImageTag != status.ImageTag {
 		changes = append(changes, api.AdminConfigurationChange{Field: "image_tag", Label: ui(w, "ui.e85847baf044"), Before: current.ImageTag, After: status.ImageTag})
 	}
-	if current.VersionPolicy != status.Policy {
-		changes = append(changes, api.AdminConfigurationChange{Field: "version_policy", Label: ui(w, "ui.3e9ec30db683"), Before: current.VersionPolicy, After: status.Policy})
+	preferred := status.PreferredVersionPolicy
+	if preferred == "" {
+		preferred = current.PreferredVersionPolicy
+	}
+	if preferred == "" {
+		preferred = current.VersionPolicy
+	}
+	if preferred != status.Policy {
+		changes = append(changes, api.AdminConfigurationChange{Field: "version_policy", Label: ui(w, "ui.3e9ec30db683"), Before: preferred, After: status.Policy})
 	}
 	writeMinecraftWorkspaceJSON(w, 200, map[string]any{"ok": true, "changes": changes, "review": status.PlanFingerprint, "warnings": []string{}})
 }

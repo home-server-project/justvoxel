@@ -13,30 +13,31 @@ import (
 // InstanceRuntimeSettings is the existing public runtime contract. Identity,
 // storage paths and credentials are generated exclusively by the agent.
 type InstanceRuntimeSettings struct {
-	JavaPort         int    `json:"java_port"`
-	BedrockEnabled   bool   `json:"bedrock_enabled"`
-	BedrockPort      int    `json:"bedrock_port"`
-	BedrockTCPPort   int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart  int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd    int    `json:"bedrock_udp_end,omitempty"`
-	JavaMemory       string `json:"java_memory"`
-	ContainerMemory  string `json:"container_memory"`
-	Software         string `json:"software"`
-	LoaderVersion    string `json:"loader_version,omitempty"`
-	PufferfishBuild  int    `json:"pufferfish_build,omitempty"`
-	VersionPolicy    string `json:"version_policy,omitempty"`
-	Version          string `json:"version"`
-	PaperChannel     string `json:"paper_channel"`
-	ImageTag         string `json:"image_tag"`
-	StartOnBoot      bool   `json:"start_on_boot"`
-	EULAAccepted     bool   `json:"eula_accepted"`
-	Timezone         string `json:"timezone,omitempty"`
-	GameMode         string `json:"game_mode"`
-	Difficulty       string `json:"difficulty"`
-	MaxPlayers       int    `json:"max_players"`
-	Whitelist        bool   `json:"whitelist"`
-	EnforceWhitelist bool   `json:"enforce_whitelist"`
-	MOTD             string `json:"motd"`
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
+	JavaPort               int    `json:"java_port"`
+	BedrockEnabled         bool   `json:"bedrock_enabled"`
+	BedrockPort            int    `json:"bedrock_port"`
+	BedrockTCPPort         int    `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart        int    `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd          int    `json:"bedrock_udp_end,omitempty"`
+	JavaMemory             string `json:"java_memory"`
+	ContainerMemory        string `json:"container_memory"`
+	Software               string `json:"software"`
+	LoaderVersion          string `json:"loader_version,omitempty"`
+	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
+	VersionPolicy          string `json:"version_policy,omitempty"`
+	Version                string `json:"version"`
+	PaperChannel           string `json:"paper_channel"`
+	ImageTag               string `json:"image_tag"`
+	StartOnBoot            bool   `json:"start_on_boot"`
+	EULAAccepted           bool   `json:"eula_accepted"`
+	Timezone               string `json:"timezone,omitempty"`
+	GameMode               string `json:"game_mode"`
+	Difficulty             string `json:"difficulty"`
+	MaxPlayers             int    `json:"max_players"`
+	Whitelist              bool   `json:"whitelist"`
+	EnforceWhitelist       bool   `json:"enforce_whitelist"`
+	MOTD                   string `json:"motd"`
 }
 
 type RegisteredMinecraftInstance struct {
@@ -203,6 +204,7 @@ func (c *Client) CreateMinecraftInstance(ctx context.Context, session string, se
 }
 
 func (c *Client) SetMinecraftInstanceConfiguration(ctx context.Context, session, id string, settings InstanceRuntimeSettings) error {
+	settings.PreferredVersionPolicy = "" // Committed only through Setup or reviewed Version Apply.
 	client := *c.http
 	client.Timeout = 310 * time.Second
 	caller := &Client{http: &client}

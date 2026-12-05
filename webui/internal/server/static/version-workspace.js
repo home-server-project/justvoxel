@@ -223,6 +223,7 @@ if (versionLauncher && versionDialog) {
           // Both policy and channel reviews apply one immutable-ID operation.
           // The reviewed fingerprint is revalidated by the Agent; no re-plan loop.
           const body = new URLSearchParams({ csrf, plan_fingerprint: status.plan_fingerprint, confirm_players: checkbox.checked ? "yes" : "no", policy: params.get("version_policy") || "", version: params.get("version") || "", image_tag: params.get("image_tag") || "" });
+          if (!versionReview) body.set("preserve_version_preference", "yes");
           updateSent = true;
           const result = await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
           if (!result.operation?.operation_id) throw new Error(jvT("ui.95e6869063f9"));
@@ -675,6 +676,8 @@ if (versionLauncher && versionDialog) {
       const minecraft = settings.minecraft || {};
       const root = document.createElement("div");
       let initializePreview;
+      const nativeBedrock = status.server_type === "bedrock";
+      const preferredPolicy = status.preferred_version_policy || minecraft.preferred_version_policy || minecraft.version_mode || status.policy;
       const operation = pending.operation || confirmedOperation;
       if (operation) {
         const progress = operationFrame(operation);
@@ -703,8 +706,11 @@ if (versionLauncher && versionDialog) {
         const panel = card(jvT("ui.63285c4b1570"));
         const grid = document.createElement("div");
         grid.className = "version-status-grid";
-        grid.append(line(jvT("ui.f8b32f4e92bd"), status.installed || jvT("ui.9f4a106271aa")), line(jvT("ui.edf73927136a"), status.available ? `${status.available} · ${releaseLabel(status.available_channel)}` : jvT("ui.ca1844969742")), line(jvT("ui.d70604e84304"), status.recommended), line(jvT("ui.84aebc69a1bf"), status.configured_version === "LATEST" ? jvT("ui.e2a7672e6e42") : status.configured_version), line(jvT("ui.8b8ee2755acb"), status.server_software || "Paper"), line(jvT("ui.e85847baf044"), status.image_tag), line(jvT("ui.dd167905de0d"), policyLabel(minecraft.version_mode)), line(jvT("ui.715b1458abbe"), stackLabel(status.stack_state)));
-        grid.append(line(jvT("ui.2e189ad510ee"), stackLabel(status.minecraft_state)), line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
+        grid.append(line(jvT("ui.f8b32f4e92bd"), status.installed || jvT("ui.9f4a106271aa")), line(jvT("ui.edf73927136a"), status.available ? `${status.available} · ${releaseLabel(status.available_channel)}` : jvT("ui.ca1844969742")), line(jvT("ui.d70604e84304"), status.recommended), line(jvT("ui.84aebc69a1bf"), status.configured_version === "LATEST" ? jvT("ui.e2a7672e6e42") : status.configured_version), line(jvT("ui.8b8ee2755acb"), status.server_software || (nativeBedrock ? "Bedrock" : "Paper")), line(jvT("ui.e85847baf044"), status.image_tag), line(jvT("ui.dd167905de0d"), policyLabel(preferredPolicy)));
+        if (!nativeBedrock) grid.append(line(jvT("ui.715b1458abbe"), stackLabel(status.stack_state)));
+        const gameStatus = nativeBedrock && status.minecraft_state === "updates_available" ? jvT("ui.ff8b555d818f") : stackLabel(status.minecraft_state);
+        grid.append(line(jvT("ui.2e189ad510ee"), gameStatus));
+        if (!nativeBedrock) grid.append(line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
         if (status.crossplay_enabled && status.policy === "recommended" && status.available && status.recommended && status.available !== status.recommended) {
           const newVersion = line(jvT("ui.a2918038ff27"), jvT("ui.473fc6e92641", {v0: (status.available)}));
           newVersion.className += " version-new-minecraft";
@@ -713,9 +719,11 @@ if (versionLauncher && versionDialog) {
         panel.appendChild(grid);
         const compatibility = document.createElement("p");
         compatibility.className = status.crossplay_enabled && !status.crossplay_compatible ? "notice warning" : "muted compact";
-        compatibility.textContent = status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
+        compatibility.textContent = nativeBedrock ? jvT("version.bedrock_update_unavailable") : status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
         panel.appendChild(compatibility);
         root.appendChild(panel);
+      }
+      if (!nativeBedrock) {
         const policyPanel = card(jvT("ui.d6299af88c6c"));
         const form = document.createElement("form");
         form.innerHTML = `<div class="version-status-grid" data-version-preview></div><div class="version-selection-row"><label data-version-select><select name="policy" aria-label="${jvH("ui.dd167905de0d")}"><option value="recommended">${jvH("ui.d70604e84304")}</option><option value="latest">${jvH("ui.8730d3c2022a")}</option><option value="pinned">${jvH("ui.c36f2cb11a3a")}</option></select></label><button type="submit">${jvH("ui.6a47708f4e14")}</button></div><label data-version-specific>${jvH("ui.eda536a544fd")}<input name="version" autocomplete="off"></label>`;
@@ -731,7 +739,7 @@ if (versionLauncher && versionDialog) {
           updateLeafOptions(select, status.leaf_versions);
           form.elements.version.replaceWith(select);
         }
-        form.elements.policy.value = ["recommended", "latest", "pinned"].includes(minecraft.version_mode) ? minecraft.version_mode : "recommended";
+        form.elements.policy.value = ["recommended", "latest", "pinned"].includes(preferredPolicy) ? preferredPolicy : "pinned";
         form.elements.version.value = minecraft.version === "LATEST" ? "" : minecraft.version || "";
         let previewSequence = 0;
         const sync = async () => {

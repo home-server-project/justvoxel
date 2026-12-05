@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "Detaljerte resultater finnes under Systeminnstillinger → Logger → Migrering.",
   "switch_matrix.development_recovery": "Oppryddingen etter byttetesten gjenstår. Vedlikehold forblir reservert. Gå tilbake til et JustVoxel-utviklingsimage for å gjenopprette testen.",
   "switch_matrix.status_failed": "Status for byttetesten kunne ikke leses.",
-  "switch_matrix.action_failed": "Handlingen for byttetesten kunne ikke bekreftes."
+  "switch_matrix.action_failed": "Handlingen for byttetesten kunne ikke bekreftes.",
+  "version.bedrock_update_unavailable": "Oppdatering av Minecraft-versjonen er ennå ikke tilgjengelig for Bedrock-servere."
 }

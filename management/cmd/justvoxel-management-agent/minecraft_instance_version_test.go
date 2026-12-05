@@ -151,6 +151,9 @@ func TestContainerPublicationPreservesLegacyCommittedRuntime(t *testing.T) {
 			oldImage := instanceRuntimeImage(before.Runtime)
 			legacyQuadlet := bytes.Replace(currentQuadlet, []byte("Image="+oldImage+"\n"), []byte("  Image = "+oldImage+" \n"), 1)
 			legacyQuadlet = append(legacyQuadlet, []byte("# Older committed Quadlet settings\n")...)
+			if tc.software != "bedrock" {
+				before.PreferredVersionPolicy = "recommended"
+			}
 			before = commitPublicationFixture(t, f.backend, before, legacyEnv, legacyQuadlet)
 			f.snapshot.TemplateRoot = filepath.Join(f.snapshot.TemplateRoot, "unavailable")
 			siblingID := f.configs[1].ID

@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "詳しい結果は「システム設定 → ログ → 移行」で確認できます。",
   "switch_matrix.development_recovery": "切り替えテストの後処理が未解決です。メンテナンスの予約は維持されています。テストを復旧するには JustVoxel 開発用イメージに戻してください。",
   "switch_matrix.status_failed": "切り替えテストの状態を読み取れませんでした。",
-  "switch_matrix.action_failed": "切り替えテストの操作を確認できませんでした。"
+  "switch_matrix.action_failed": "切り替えテストの操作を確認できませんでした。",
+  "version.bedrock_update_unavailable": "Bedrock サーバーでは、Minecraft のバージョンをまだ更新できません。"
 }

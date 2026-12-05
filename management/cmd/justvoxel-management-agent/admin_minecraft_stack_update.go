@@ -14,13 +14,14 @@ import (
 )
 
 type minecraftStackUpdateRequest struct {
-	InstanceID      string `json:"-"`
-	Policy          string `json:"policy,omitempty"`
-	Version         string `json:"version,omitempty"`
-	ServerType      string `json:"server_type,omitempty"`
-	ImageTag        string `json:"image_tag,omitempty"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	ConfirmPlayers  bool   `json:"confirm_players"`
+	InstanceID                string `json:"-"`
+	Policy                    string `json:"policy,omitempty"`
+	Version                   string `json:"version,omitempty"`
+	ServerType                string `json:"server_type,omitempty"`
+	ImageTag                  string `json:"image_tag,omitempty"`
+	PlanFingerprint           string `json:"plan_fingerprint"`
+	ConfirmPlayers            bool   `json:"confirm_players"`
+	PreserveVersionPreference bool   `json:"preserve_version_preference,omitempty"`
 }
 
 var runMinecraftStackUpdate = func(ctx context.Context, fingerprint string, confirmPlayers bool, serverType, imageTag string) error {
@@ -36,6 +37,9 @@ var runMinecraftStackUpdate = func(ctx context.Context, fingerprint string, conf
 	}
 	if choice, ok := ctx.Value(instanceVersionSelectionKey{}).([2]string); ok && choice[0] != "" {
 		args = append([]string{"--policy", choice[0], "--version", choice[1]}, args...)
+		if save, _ := ctx.Value(instanceSaveVersionPreferenceKey{}).(bool); save {
+			args = append([]string{"--save-version-preference"}, args...)
+		}
 	}
 	if id, ok := ctx.Value(instanceVersionKey{}).(string); ok {
 		args = append([]string{"--instance", id}, args...)
@@ -127,6 +131,20 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "Review software conversion in Server Migration → Switch.")
 		return
 	}
+	if request.PreserveVersionPreference {
+		configuredPolicy := record.Runtime.VersionPolicy
+		if configuredPolicy == "" {
+			configuredPolicy = "pinned"
+			if record.Runtime.Version == "LATEST" {
+				configuredPolicy = "latest"
+			}
+		}
+		if request.ImageTag == "" || request.ImageTag == record.Runtime.ImageTag || request.Policy != configuredPolicy ||
+			(configuredPolicy == "pinned" && request.Version != record.Runtime.Version) {
+			writeError(w, http.StatusBadRequest, "Invalid container channel selection")
+			return
+		}
+	}
 	data, err := runAdminVersionStatus(ctx, request.Policy, request.Version, request.ServerType, request.ImageTag)
 	var plan adminVersionStatus
 	if err != nil || json.Unmarshal(data, &plan) != nil || plan.StackState != "updates_available" || !plan.UpdateAvailable || !plan.ServerSupported || (plan.CrossplayEnabled && !plan.CrossplayCompatible) {
@@ -173,6 +191,9 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	}
 	ctx = context.WithValue(ctx, instanceVersionKey{}, request.InstanceID)
 	ctx = context.WithValue(ctx, instanceVersionSelectionKey{}, [2]string{request.Policy, request.Version})
+	if request.Policy != "" && !request.PreserveVersionPreference {
+		ctx = context.WithValue(ctx, instanceSaveVersionPreferenceKey{}, true)
+	}
 	err = runMinecraftStackUpdate(ctx, request.PlanFingerprint, request.ConfirmPlayers, request.ServerType, request.ImageTag)
 	success := err == nil
 	if err != nil {

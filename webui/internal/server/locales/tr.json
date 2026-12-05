@@ -3431,5 +3431,6 @@
   "switch_matrix.logs_help": "Ayrıntılı sonuçlar Sistem Ayarları → Günlükler → Geçiş bölümündedir.",
   "switch_matrix.development_recovery": "Geçiş testi temizliği hâlâ tamamlanmadı. Bakım rezervasyonu korunuyor. Testi kurtarmak için bir JustVoxel geliştirme imajına dönün.",
   "switch_matrix.status_failed": "Geçiş testi durumu okunamadı.",
-  "switch_matrix.action_failed": "Geçiş testi işlemi doğrulanamadı."
+  "switch_matrix.action_failed": "Geçiş testi işlemi doğrulanamadı.",
+  "version.bedrock_update_unavailable": "Minecraft sürüm güncellemeleri Bedrock sunucuları için henüz kullanılamıyor."
 }

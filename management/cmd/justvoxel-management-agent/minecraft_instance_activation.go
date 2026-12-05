@@ -29,14 +29,15 @@ const instanceRuntimeHelper = "/usr/libexec/justvoxel/mjust/instance-runtime-pre
 // Runtime configuration is independent of identity and presentation metadata.
 // Hashes commit the two live files; pending.json inhibits startup even after reboot.
 type instanceRuntimeRecord struct {
-	SchemaVersion     int                            `json:"schema_version"`
-	NetworkMember     bool                           `json:"network_member,omitempty"`
-	Runtime           minecraftInstanceRuntimeConfig `json:"runtime"`
-	Backups           *instanceRuntimeBackupStorage  `json:"backups,omitempty"`
-	Storage           instanceRuntimeStorage         `json:"storage"`
-	EnvironmentSHA256 string                         `json:"environment_sha256"`
-	QuadletSHA256     string                         `json:"quadlet_sha256"`
-	Firewall          []instanceFirewallRule         `json:"firewall"`
+	PreferredVersionPolicy string                         `json:"preferred_version_policy,omitempty"`
+	SchemaVersion          int                            `json:"schema_version"`
+	NetworkMember          bool                           `json:"network_member,omitempty"`
+	Runtime                minecraftInstanceRuntimeConfig `json:"runtime"`
+	Backups                *instanceRuntimeBackupStorage  `json:"backups,omitempty"`
+	Storage                instanceRuntimeStorage         `json:"storage"`
+	EnvironmentSHA256      string                         `json:"environment_sha256"`
+	QuadletSHA256          string                         `json:"quadlet_sha256"`
+	Firewall               []instanceFirewallRule         `json:"firewall"`
 }
 type instanceRuntimeStorage struct {
 	Root       string `json:"root"`
@@ -334,7 +335,7 @@ func (b *instanceRuntimeBackend) readRuntimeConfig(id string) (instanceRuntimeRe
 	if err = instanceDecode(data, &record); err != nil {
 		return record, err
 	}
-	if record.SchemaVersion != 1 || record.Runtime.ID != id || (record.Runtime.ImageDigest != "" && !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest)) || !validSetupServerType(record.Runtime.Software) || !instanceRuntimeSecretPattern.MatchString(record.Runtime.RCONPassword) || record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
+	if record.SchemaVersion != 1 || !validPreferredVersionPolicy(record.Runtime.Software, record.PreferredVersionPolicy) || record.Runtime.ID != id || (record.Runtime.ImageDigest != "" && !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest)) || !validSetupServerType(record.Runtime.Software) || !instanceRuntimeSecretPattern.MatchString(record.Runtime.RCONPassword) || record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
 		return record, instanceRuntimeFailure("Invalid ID-to-runtime mapping.")
 	}
 	if !instanceCrossplayValid(record.Runtime) {
@@ -1345,7 +1346,8 @@ func (b *instanceRuntimeBackend) recover(ctx context.Context, id string, imageOn
 		return errInstanceRecovery
 	}
 	for _, record := range []instanceRuntimeRecord{e.Previous, e.Target} {
-		if record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
+		if !validPreferredVersionPolicy(record.Runtime.Software, record.PreferredVersionPolicy) ||
+			record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
 			return errInstanceRecovery
 		}
 		if record.EnvironmentSHA256 != "" && (!instanceSHA256Pattern.MatchString(record.EnvironmentSHA256) || !instanceSHA256Pattern.MatchString(record.QuadletSHA256)) {

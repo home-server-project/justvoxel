@@ -83,7 +83,7 @@ func setupInstanceRead(id, fingerprint string) (setupInstanceEvidence, error) {
 	if instanceDecode(raw, &e) != nil || (e.Schema != 1 && e.Schema != 2) || !e.Request.InstanceOnly || e.Request.OperationID != id || e.Request.PlanFingerprint != fingerprint {
 		return e, errInstanceRecovery
 	}
-	if e.Record.Runtime.ID != "" && (validateInstanceRecordPlacement(e.Record) != nil) {
+	if e.Record.Runtime.ID != "" && (validateInstanceRecordPlacement(e.Record) != nil || e.Record.PreferredVersionPolicy != e.Request.Minecraft.PreferredVersionPolicy) {
 		return e, errInstanceRecovery
 	}
 	if e.Schema == 1 && (e.Publication != nil || e.Request.StartAfterSetup) {
@@ -131,7 +131,7 @@ func setupInstancePolicy(r setupRuntimeTransactionRequest) map[string][]byte {
 func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTransactionRequest) (setupRuntimeTransactionResponse, error) {
 	b := instanceRuntimes
 	response := setupRuntimeTransactionResponse{Phase: "runtime_" + action}
-	if !validOperationID(r.OperationID) || !operationFingerprintPattern.MatchString(r.PlanFingerprint) {
+	if !validOperationID(r.OperationID) || !operationFingerprintPattern.MatchString(r.PlanFingerprint) || !validPreferredVersionPolicy(r.Minecraft.ServerType, r.Minecraft.PreferredVersionPolicy) {
 		return response, errInstanceRecovery
 	}
 	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)

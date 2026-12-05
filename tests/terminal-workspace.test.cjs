@@ -313,7 +313,10 @@ test('Terminal appearance uses a separate compact dialog with exactly the approv
   assert.deepEqual(options(selects[1][2]), [['','Default'],['black','Black'],['dark-gray','Dark gray']]);
   assert.equal([...markup.matchAll(/<select\b/g)].length,2);
   assert.match(markup, /class="muted compact">Applying appearance settings reconnects the Terminal\.<\/p>/);
-  const buttons=[...markup.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map(match=>match[0]);
+  assert.equal([...markup.matchAll(/<button\b/g)].length,3);
+  const footer=markup.match(/<div class="action-row jv-popup-actions">([\s\S]*?)<\/div>/);
+  assert.ok(footer);
+  const buttons=[...footer[1].matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map(match=>match[0]);
   assert.equal(buttons.length,3);
   assert.match(buttons[0], /class="secondary"[^>]*data-terminal-settings-reset>Reset defaults<\/button>/);
   assert.match(buttons[1], /class="secondary"[^>]*data-popup-dismiss data-terminal-settings-dismiss>Cancel<\/button>/);

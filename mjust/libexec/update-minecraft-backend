@@ -46,6 +46,13 @@ esac
 target_server_type="${old_server_type}"
 target_policy="${MINECRAFT_VERSION_MODE}"
 target_version="${MINECRAFT_VERSION}"
+save_version_preference=no
+if [[ ${1:-} == --save-version-preference ]]; then
+    if [[ ${switch_exact} == no && ${old_server_type} != spigot ]]; then
+        save_version_preference=yes
+    fi
+    shift
+fi
 while [[ ${1:-} == --server-type || ${1:-} == --image-tag || ${1:-} == --policy || ${1:-} == --version ]]; do
     (( $# >= 2 )) || exit 1
     case "$1" in
@@ -61,6 +68,7 @@ done
 image="${JV_MINECRAFT_IMAGE_REPO}:${target_image_tag}"
 server_allows_in_place_switch "${old_server_type}" "${target_server_type}" || { echo 'ERROR: changing to/from Vanilla requires Minecraft reset and setup again.' >&2; exit 1; }
 status_args=("${instance_args[@]}")
+if [[ ${save_version_preference} == no && ${switch_exact} == no ]]; then status_args+=(--runtime-policy-only yes); fi
 if [[ ${target_server_type} != "${old_server_type}" ]]; then status_args+=(--server-type "${target_server_type}"); fi
 if [[ ${target_image_tag} != "${old_image_tag}" ]]; then status_args+=(--image-tag "${target_image_tag}"); fi
 reviewed=no
@@ -76,6 +84,7 @@ if (( $# > 0 )); then
         players_override=yes
     fi
 fi
+[[ ${save_version_preference} == no || ${reviewed} == yes ]] || exit 1
 stack_plan="$(/usr/libexec/justvoxel/mjust/admin-version-status-json "${status_args[@]}" "${target_policy}" "${target_version}")"
 stack_state="$(jq -r '.stack_state' <<< "${stack_plan}")"
 if [[ ${reviewed} == yes ]]; then
@@ -107,6 +116,17 @@ latest_image_release=''
 repin_game=no
 old_game_mode="${MINECRAFT_VERSION_MODE}"
 old_game_version="${MINECRAFT_VERSION}"
+runtime_policy="${target_policy}"
+version_preference_committed=no
+if [[ ${save_version_preference} == yes && ${old_game_mode} == pinned ]]; then
+    runtime_policy=pinned
+fi
+publish_version_preference() {
+    [[ ${save_version_preference} == yes ]] || return 0
+    /usr/libexec/justvoxel/management-agent instance-version-preference-publish "${JV_INSTANCE_ID}" \
+        "${target_policy}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${MINECRAFT_IMAGE_TAG}" || return 1
+    version_preference_committed=yes
+}
 old_managed_plugins="${BEDROCK_MANAGED_PLUGINS:-yes}"
 # Specific version remains explicit; Recommended follows verified compatibility.
 if [[ ${MINECRAFT_VERSION} != "${latest_mc}" ]]; then
@@ -261,7 +281,13 @@ cleanup() {
         switch_preserve_content=no
         if ! write_main_config; then recovery_ok=no; result=1; fi
     fi
-    if [[ ${recovery_ok} == yes ]]; then rm -rf -- "${component_staging}"; fi
+    if [[ ${recovery_ok} == yes ]] && ! rm -rf -- "${component_staging}"; then
+        if [[ ${version_preference_committed} == yes ]]; then
+            echo 'Temporary Minecraft maintenance files could not be removed.' >&2
+        else
+            result=1
+        fi
+    fi
     exit "${result}"
 }
 trap cleanup EXIT
@@ -284,11 +310,16 @@ if [[ ${target_server_type} == "${old_server_type}" &&
         echo 'Update cancelled.'
         exit 0
     fi
+    if [[ ${save_version_preference} == yes && ${target_image_tag} == "${old_image_tag}" &&
+          ${runtime_policy} == "${old_game_mode}" && ${latest_mc} == "${old_game_version}" ]]; then
+        publish_version_preference
+        exit 0
+    fi
     config_only=yes
     maintenance_started=yes
     game_config_changed=yes
     MINECRAFT_IMAGE_TAG="${target_image_tag}"
-    MINECRAFT_VERSION_MODE="${target_policy}"
+    MINECRAFT_VERSION_MODE="${runtime_policy}"
     MINECRAFT_VERSION="${latest_mc}"
     write_main_config
     render_runtime
@@ -299,6 +330,7 @@ if [[ ${target_server_type} == "${old_server_type}" &&
     else
         ! systemctl is-active --quiet "${JV_INSTANCE_UNIT}" || exit 1
     fi
+    publish_version_preference
     echo 'Container channel saved; verified runtime is unchanged.'
     exit 0
 fi
@@ -390,7 +422,7 @@ remote_digest="${remote_digest_after}"
 
 MINECRAFT_SERVER_TYPE="${target_server_type}"
 MINECRAFT_IMAGE_TAG="${target_image_tag}"
-MINECRAFT_VERSION_MODE="${target_policy}"
+MINECRAFT_VERSION_MODE="${runtime_policy}"
 if [[ ${repin_game} == yes ]]; then
     MINECRAFT_VERSION="${latest_mc}"
 fi
@@ -446,6 +478,11 @@ if [[ -n ${candidate_previous_id} ]]; then
     echo "Previous Minecraft image retained for rollback: ${candidate_previous_id}"
 fi
 
+if [[ ${save_version_preference} == yes ]]; then
+    publish_version_preference
+    echo "Minecraft maintenance completed and runtime verified. Platform digest: ${new_local_digest}"
+    exit 0
+fi
 rm -rf -- "${component_staging}"
 trap - EXIT
 echo "Minecraft maintenance completed and runtime verified. Platform digest: ${new_local_digest}"

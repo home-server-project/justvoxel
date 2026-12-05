@@ -256,3 +256,37 @@ func TestPaperForkSetupRejectsChangedVersionAndLoader(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupDraftPreservesVersionPreferenceWithExactRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, software, policy string
+		addServer, simple            bool
+	}{
+		{"Simple", "recommended", "paper", "recommended", false, true},
+		{"Advanced", "advanced", "leaf", "latest", false, false},
+		{"Add Server", "advanced", "leaf", "pinned", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base := newAddServerTestApp(t)
+			draft := draftFromSetupDefaults(base.defaults, api.AdminStorageDiscovery{})
+			draft.Mode, draft.AddServer = tc.mode, tc.addServer
+			draft.Minecraft.ServerType, draft.Minecraft.VersionPolicy = tc.software, tc.policy
+			draft.Server.BedrockEnabled = false
+			if tc.policy == "pinned" {
+				draft.Minecraft.Version = "26.3"
+			}
+			preview := &exactSetupPreviewAPI{addServerTestAPI: base, status: api.AdminVersionStatus{
+				SelectedCandidate: "26.3", ImageTag: "java25",
+			}}
+			app := &App{api: preview}
+			if err := app.resolveSetupRuntime(context.Background(), "session-token", &draft, tc.simple); err != nil {
+				t.Fatal(err)
+			}
+			request, err := setupPlanRequestFromDraft(draft)
+			if err != nil || request.AddServer != tc.addServer || request.Minecraft.PreferredVersionPolicy != tc.policy ||
+				request.Minecraft.Version != "26.3" || request.Minecraft.VersionPolicy != "pinned" {
+				t.Fatal("planner request lost the selected preference or exact runtime", request.Minecraft, err)
+			}
+		})
+	}
+}

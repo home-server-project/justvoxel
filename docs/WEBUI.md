@@ -172,8 +172,8 @@ version** releases the update reservation and preserves the failed operation's
 trace. Review the container update again to reuse a verified downloaded image,
 then use the normal **Start** control when ready.
 
-The Minecraft Version tab shows the installed and available versions, configured
-policy, server software, container channel, and applicable managed component
+The Minecraft Version tab shows the installed and available versions, the saved
+version preference, server software, container channel, and applicable managed component
 status. **Review changes** resolves the proposed version/channel without saving
 configuration. Applying a supported change starts one persistent update bound to
 the reviewed selections and image identity. Runtime changes use cold backup,
@@ -183,6 +183,18 @@ server's running or stopped state without downtime. Incomplete recovery requires
 attention; failed updates are never automatically retried. Availability remains
 software-specific, and newly added pinned runtimes do not gain an unsupported
 ongoing game-update path merely because they appear in Setup.
+
+Recommended, Latest, and Specific version are saved separately from the exact
+runtime selected during Setup. Existing servers without a saved preference show
+their committed version policy. A successful reviewed Version Apply saves the
+preference. Exact runtimes remain pinned across restarts.
+
+For native Bedrock, Version shows the exact configured release and the installed
+release when the selected container's startup log is available. The official
+Minecraft Services Linux release supplies both Newest available and Recommended.
+If the publisher cannot be verified, any detected installed release stays visible.
+Checking status leaves stopped servers stopped. Native Bedrock game-version Apply
+is unavailable.
 
 Minecraft memory settings retain a hard minimum of 1 GiB (1024 MiB) outside Minecraft. The recommended headroom warning appears from 1024 through 1535 MiB; at least 1.5 GiB (1536 MiB) clears that warning.
 
