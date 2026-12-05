@@ -9,6 +9,7 @@
   const primary = () => document.body.classList.contains('primary-administrator');
   const token = find('[data-discord-token]');
   const feedback = find('[data-discord-feedback]');
+  const gatewayFeedback = find('[data-gateway-feedback]');
   const status = find('[data-discord-status]');
   const enabled = find('[data-discord-enabled]');
   const guild = find('[data-discord-guild]');
@@ -41,7 +42,7 @@
   };
   const report = (message = "", kind = "") => {
     jvNotify(feedback, kind, message);
-    if (!active()) jvNotify(find('[data-gateway-feedback]'), kind, message);
+    if (!active()) jvNotify(gatewayFeedback, kind, message);
   };
   const node = (tag, text) => { const element = document.createElement(tag); element.textContent = text; return element; };
   const displayStatus = snapshot => {
@@ -124,8 +125,11 @@
     const currentSurface = surfaceGeneration;
     const current = () => currentGeneration === generation && workspaceOpen() && (globalChange || currentSurface === surfaceGeneration);
     busy = true; renderHeader();
-    if (payload) report(jvT("ui.23e39291d613"), "busy");
-    else if (visible && active()) report(jvT("ui.ba3bbbe10d8b"), "busy");
+    let gatewayProgress;
+    if (payload) {
+      report(jvT("ui.23e39291d613"), "busy");
+      if (globalChange && !active()) gatewayProgress = gatewayFeedback.firstChild;
+    } else if (visible && active()) jvNotify(feedback, "busy", jvT("ui.ba3bbbe10d8b"));
     try {
       let snapshot = await send(payload);
       if (current()) {
@@ -140,8 +144,10 @@
         } else if (['verify', 'disconnect'].includes(payload?.action)) verificationFailed = false;
         render(snapshot);
         if (verificationFailed) report(jvT("ui.688d4c5ad38c"), "error");
-        else if (ready) report(jvT("ui.ab3aec14361f"));
-        else if (payload || feedback.dataset.notification || feedback.textContent === jvT("ui.ab3aec14361f")) report();
+        else if (ready) jvNotify(feedback, "success", jvT("ui.ab3aec14361f"));
+        else if (payload || feedback.dataset.notification) jvNotify(feedback);
+        // The shared row can be overwritten by another action with the same text.
+        if (gatewayProgress && gatewayFeedback.firstChild === gatewayProgress) jvNotify(gatewayFeedback);
       }
     } catch (_) {
       if (current()) {

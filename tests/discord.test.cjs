@@ -9,7 +9,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(primary = true, initiallyOpen = false) {
   class Element {
-    constructor(tag = 'div') { this.tagName = tag; this.value = ''; this.textContent = ''; this.hidden = false; this.children = []; this.listeners = {}; this.dataset = {}; }
+    constructor(tag = 'div') { this.tagName = tag; this.value = ''; this.firstChild = null; this.hidden = false; this.children = []; this.listeners = {}; this.dataset = {}; }
+    get textContent() { return this.firstChild?.textContent ?? ''; }
+    set textContent(value) { this.firstChild = value ? {textContent: value} : null; }
     focus() { this.focused = true; }
     addEventListener(type, callback) { this.listeners[type] = callback; }
     replaceChildren(...children) { this.children = children; }
@@ -283,6 +285,7 @@ test('global enable is authoritative and independent on Connections, Add, Help a
   for (const surface of ['connections', 'add', 'help', 'discord']) {
     const h = harness();
     const enabled = h.find('[data-discord-enabled]');
+    const feedback = h.find(surface === 'discord' ? '[data-discord-feedback]' : '[data-gateway-feedback]');
     assert.equal(h.find('[data-discord-global]').hidden, true);
     assert.equal(enabled.disabled, true);
     h.dialog.open = true; h.surface.hidden = surface !== 'discord';
@@ -295,12 +298,18 @@ test('global enable is authoritative and independent on Connections, Add, Help a
     h.replies.push({...verified, enabled: true, runtime_status: 'connecting'});
     enabled.checked = true; enabled.listeners.change();
     assert.equal(enabled.checked, false, 'no stale optimistic state');
+    assert.equal(feedback.dataset.notification, 'busy');
+    assert.equal(feedback.textContent, 'Saving…');
     await flush();
     assert.equal(enabled.checked, true);
+    assert.equal(feedback.dataset.notification, undefined);
+    assert.equal(feedback.textContent, '');
     assert.deepEqual(JSON.parse(h.calls.at(-1).options.body.get('request')), {action: 'enabled', enabled: true});
     h.replies.push(new Error('private failure'));
     enabled.checked = false; enabled.listeners.change(); await flush();
     assert.equal(enabled.checked, true); assert.equal(enabled.disabled, false);
+    assert.equal(feedback.dataset.notification, 'error');
+    assert.equal(feedback.textContent, 'Discord settings could not be loaded or saved. Check the bot token, session, and connection.');
     assert.doesNotMatch(h.find('[data-discord-feedback]').textContent, /private failure/);
     assert.ok(h.calls.every(call => call.url === '/api/discord'));
   }
@@ -472,6 +481,12 @@ test('failed automatic verification retains the saved credential and Retry recov
   assert.match(h.find('[data-discord-feedback]').textContent, /Token saved, but verification failed/);
   h.replies.push({configured: true, verified: false}); h.tick(); await flush();
   assert.match(h.find('[data-discord-feedback]').textContent, /verification failed/);
+  const shared = h.find('[data-gateway-feedback]');
+  h.surface.hidden = true;
+  h.replies.push({configured: true, verified: false}); h.dispatch('gateway-surface-change'); await flush();
+  assert.equal(shared.textContent, jvT('ui.688d4c5ad38c'));
+  assert.equal(shared.dataset.notification, 'error');
+  h.replies.push({configured: true, verified: false}); h.open(); await flush();
   h.replies.push(verified); h.click('verify'); await flush();
   assert.equal(h.find('[data-discord-verify]').hidden, true);
   h.click('replace');
@@ -528,5 +543,59 @@ test('binding gives a persistent next step across polls and manual refresh', asy
   for (const refresh of [() => h.tick(), () => h.dispatch('discord-refresh')]) {
     h.replies.push(bound); refresh(); await flush();
     assert.equal(h.find('[data-discord-feedback]').textContent, 'Ready. In Discord, use /jv or /help.');
+    assert.equal(h.find('[data-discord-feedback]').dataset.notification, 'success');
   }
+});
+
+test('Discord readiness stays in details across Connections navigation and refresh', async () => {
+  const h = harness();
+  const bound = {...verified, enabled: true, runtime_status: 'connected', guild_id: '111', bound_guild_available: true};
+  const local = h.find('[data-discord-feedback]');
+  const shared = h.find('[data-gateway-feedback]');
+  h.dialog.open = true;
+  h.replies.push(bound); h.dispatch('gateway-surface-change'); await flush();
+  assert.equal(shared.textContent, '');
+  h.replies.push(bound); h.open(); await flush();
+  assert.equal(local.textContent, 'Ready. In Discord, use /jv or /help.');
+  assert.equal(local.dataset.notification, 'success');
+  h.surface.hidden = true;
+  h.replies.push(bound); h.dispatch('gateway-surface-change'); await flush();
+  assert.equal(shared.textContent, '');
+
+  jvNotify(shared, 'busy', 'Workspace progress');
+  const workspaceProgress = shared.firstChild;
+  h.replies.push(bound); h.dispatch('discord-refresh'); await flush();
+  assert.equal(shared.firstChild, workspaceProgress);
+  h.replies.push({...bound, bound_guild_available: false}); h.dispatch('discord-refresh'); await flush();
+  assert.equal(local.textContent, '');
+  assert.equal(local.dataset.notification, undefined);
+  assert.equal(shared.firstChild, workspaceProgress);
+  assert.equal(shared.dataset.notification, 'busy');
+});
+
+test('a successful Discord switch on Connections clears its own progress and keeps newer feedback', async () => {
+  const h = harness();
+  const bound = {...verified, enabled: true, runtime_status: 'connected', guild_id: '111', bound_guild_available: true};
+  const local = h.find('[data-discord-feedback]');
+  const shared = h.find('[data-gateway-feedback]');
+  const enabled = h.find('[data-discord-enabled]');
+  h.dialog.open = true;
+  h.replies.push({...bound, enabled: false}); h.dispatch('gateway-surface-change'); await flush();
+
+  h.replies.push(bound); enabled.checked = true; enabled.listeners.change();
+  assert.equal(shared.dataset.notification, 'busy');
+  await flush();
+  assert.equal(shared.textContent, '');
+  assert.equal(shared.dataset.notification, undefined);
+  assert.equal(local.textContent, 'Ready. In Discord, use /jv or /help.');
+  assert.equal(local.dataset.notification, 'success');
+
+  h.replies.push({...bound, enabled: false}); enabled.checked = false; enabled.listeners.change();
+  jvNotify(shared, 'busy', shared.textContent);
+  const newerProgress = shared.firstChild;
+  await flush();
+  assert.equal(shared.firstChild, newerProgress);
+  assert.equal(shared.textContent, 'Saving…');
+  assert.equal(shared.dataset.notification, 'busy');
+  assert.equal(local.textContent, '');
 });
