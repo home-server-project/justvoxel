@@ -177,13 +177,14 @@ test('a saved preference initializes Version without changing the configured run
   assert.match(source, /policyLabel\(preferredPolicy\)/);
 });
 
-test('native Bedrock shows official release status without Java components or an Apply form', async () => {
+test('native Bedrock uses the shared status grid and keeps the official release read-only', async () => {
   const renderSource = source.slice(source.indexOf('  const render = async'), source.indexOf('  window.addEventListener("justvoxel:server-selection-changed"'));
   const content = new Element('div');
   const status = {
     server_type: 'bedrock', server_software: 'Bedrock', installed: '1.26.50',
     configured_version: '1.26.48.1', available: '1.26.51.1', recommended: '1.26.51.1',
-    available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'not_applicable',
+    available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'unavailable',
+    geyser_state: 'not_applicable', floodgate_state: 'not_applicable', viaversion_state: 'not_applicable',
     image_tag: 'stable', policy: 'pinned', server_supported: false,
   };
   const context = vm.createContext({
@@ -192,7 +193,8 @@ test('native Bedrock shows official release status without Java components or an
     document: { createElement: tag => new Element(tag) },
     card: title => Object.assign(new Element('section'), { textContent: title }),
     line: (label, value) => Object.assign(new Element('div'), { textContent: label + ': ' + value }),
-    policyLabel: () => 'Specific version', releaseLabel: () => 'Release', stackLabel: () => 'Updates available',
+    policyLabel: () => 'Specific version', releaseLabel: () => 'Release',
+    stackLabel: value => ({unavailable: 'Unavailable', not_applicable: 'Not applicable'})[value],
     statusURL: () => '/status', settleSelectChange: async () => {},
     request: async url => url === '/status' ? status : {},
   });
@@ -205,8 +207,38 @@ test('native Bedrock shows official release status without Java components or an
   assert.match(labels, /Recommended: 1\.26\.51\.1/);
   assert.match(labels, /Minecraft update: Update available/);
   assert.match(labels, /Minecraft version updates are not yet available for Bedrock servers/);
-  assert.doesNotMatch(labels, /Paper|Geyser|Floodgate|ViaVersion|Apply/);
+  const grid = nodes.find(node => node.className === 'version-status-grid');
+  assert.equal(grid.children.length, 12);
+  assert.deepEqual(grid.children.slice(7).map(node => node.textContent), [
+    'Overall: Unavailable', 'Minecraft update: Update available', 'Geyser: Not applicable',
+    'Floodgate: Not applicable', 'ViaVersion: Not applicable',
+  ]);
+  assert.doesNotMatch(labels, /Paper|Apply/);
   assert.ok(!nodes.some(node => node.tag === 'form'));
+});
+
+test('Version status warns when unverified and keeps successful notices unchanged', () => {
+  const start = source.indexOf('        const panel = card(', source.indexOf('  const render = async'));
+  const panelSource = source.slice(start, source.indexOf('        root.appendChild(panel);', start) + '        root.appendChild(panel);'.length);
+  const reason = 'Server update information could not be verified. Try again later.';
+  for (const [stackState, detail, expectedClass] of [
+    ['unavailable', reason, 'notice warning'],
+    ['up_to_date', '', 'muted compact'],
+    ['updates_available', '', 'muted compact'],
+  ]) {
+    const root = new Element('div');
+    vm.runInNewContext(panelSource, {
+      root, status: {stack_state: stackState, reason: detail, minecraft_state: 'up_to_date', geyser_state: 'disabled', floodgate_state: 'disabled'},
+      nativeBedrock: false, preferredPolicy: 'recommended', document: {createElement: tag => new Element(tag)},
+      card: () => new Element('section'), line: (label, value) => Object.assign(new Element('div'), {textContent: label + ': ' + value}),
+      stackLabel: value => value === 'disabled' ? 'Cross-play off' : value,
+      policyLabel: value => value,
+    });
+    const notice = root.all().find(node => node.tag === 'p');
+    assert.equal(notice.className, expectedClass);
+    if (detail) assert.equal(notice.textContent, detail);
+    assert.ok(root.all().some(node => node.textContent === 'Geyser: Cross-play off'));
+  }
 });
 
 test('review Apply never automatically replans or retries', async () => {

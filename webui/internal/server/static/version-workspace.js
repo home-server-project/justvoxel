@@ -707,10 +707,10 @@ if (versionLauncher && versionDialog) {
         const grid = document.createElement("div");
         grid.className = "version-status-grid";
         grid.append(line(jvT("ui.f8b32f4e92bd"), status.installed || jvT("ui.9f4a106271aa")), line(jvT("ui.edf73927136a"), status.available ? `${status.available} · ${releaseLabel(status.available_channel)}` : jvT("ui.ca1844969742")), line(jvT("ui.d70604e84304"), status.recommended), line(jvT("ui.84aebc69a1bf"), status.configured_version === "LATEST" ? jvT("ui.e2a7672e6e42") : status.configured_version), line(jvT("ui.8b8ee2755acb"), status.server_software || (nativeBedrock ? "Bedrock" : "Paper")), line(jvT("ui.e85847baf044"), status.image_tag), line(jvT("ui.dd167905de0d"), policyLabel(preferredPolicy)));
-        if (!nativeBedrock) grid.append(line(jvT("ui.715b1458abbe"), stackLabel(status.stack_state)));
+        grid.append(line(jvT("ui.715b1458abbe"), stackLabel(status.stack_state)));
         const gameStatus = nativeBedrock && status.minecraft_state === "updates_available" ? jvT("ui.ff8b555d818f") : stackLabel(status.minecraft_state);
         grid.append(line(jvT("ui.2e189ad510ee"), gameStatus));
-        if (!nativeBedrock) grid.append(line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
+        grid.append(line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
         if (status.crossplay_enabled && status.policy === "recommended" && status.available && status.recommended && status.available !== status.recommended) {
           const newVersion = line(jvT("ui.a2918038ff27"), jvT("ui.473fc6e92641", {v0: (status.available)}));
           newVersion.className += " version-new-minecraft";
@@ -718,7 +718,8 @@ if (versionLauncher && versionDialog) {
         }
         panel.appendChild(grid);
         const compatibility = document.createElement("p");
-        compatibility.className = status.crossplay_enabled && !status.crossplay_compatible ? "notice warning" : "muted compact";
+        const unverified = status.stack_state === "unavailable";
+        compatibility.className = unverified || (status.crossplay_enabled && !status.crossplay_compatible) ? "notice warning" : "muted compact";
         compatibility.textContent = nativeBedrock ? jvT("version.bedrock_update_unavailable") : status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
         panel.appendChild(compatibility);
         root.appendChild(panel);
@@ -750,6 +751,12 @@ if (versionLauncher && versionDialog) {
           form.querySelector("[data-version-specific]").hidden = policy !== "pinned";
           form.elements.version.required = policy === "pinned";
           const preview = form.querySelector("[data-version-preview]");
+          const warn = (message) => {
+            const notice = document.createElement("p");
+            notice.className = "notice warning";
+            notice.textContent = message;
+            preview.appendChild(notice);
+          };
           preview.textContent = jvT("ui.01c5de9a31ec");
           try {
             const candidate = await request(statusURL(policy, policy === "pinned" ? form.elements.version.value.trim() : ""));
@@ -761,16 +768,17 @@ if (versionLauncher && versionDialog) {
               form.dataset.runtimeImage = candidate.image_tag || "";
               const warning = !candidate.selected_candidate && policy === "recommended" ? jvT("leaf.no_production")
                 : ["TESTING", "UNSUPPORTED"].includes(candidate.candidate_channel) ? releaseLabel(candidate.candidate_channel) : "";
-              if (warning) {
-                const notice = document.createElement("p");
-                notice.className = "notice warning";
-                notice.textContent = warning;
-                preview.appendChild(notice);
-              }
+              if (warning) warn(warning);
+              else if (!candidate.selected_candidate) warn(jvT("ui.86231411354e"));
+            } else if (!candidate.selected_candidate) {
+              warn(jvT("ui.86231411354e"));
             }
           } catch (_) {
             await settleSelectChange();
-            if (preview.isConnected && previewTicket === previewSequence) preview.textContent = jvT("ui.86231411354e");
+            if (preview.isConnected && previewTicket === previewSequence) {
+              preview.replaceChildren();
+              warn(jvT("ui.86231411354e"));
+            }
           }
         };
         form.elements.policy.addEventListener("change", sync);
@@ -790,7 +798,7 @@ if (versionLauncher && versionDialog) {
       content.replaceChildren(root);
       initializePreview?.();
       jvNotify(state, failed ? "error" : "", operation && message === operation.status ? "" : message);
-    } catch (failure) { if (failure.staleSelection) return; if (ticket === sequence) jvNotify(state, "error", failure.message); }
+    } catch (failure) { if (failure.staleSelection) return; if (ticket === sequence) jvNotify(state, "warning", failure.message); }
   };
   window.addEventListener("justvoxel:server-selection-changed", (event) => {
     if (event.detail?.workspace !== "version") return;

@@ -47,6 +47,10 @@ Minecraft Update → Version and Server Migration → Switch use the same
 compatibility check. Recommended follows the server software's release
 recommendation. Version checks an imported server's configured Specific
 version, and Switch checks the target software at the exact installed version.
+Version uses Setup's verified release for both Recommended and Latest on
+Spigot, Fabric, Forge, NeoForge, and Quilt. Its individual status fields can
+still show verified game or component information when the overall update
+cannot be verified.
 
 Fabric and NeoForge are verified independently for the exact Minecraft and
 loader versions against the managed mod artifacts. If verification fails, Setup
@@ -126,6 +130,10 @@ Setup verifies the official Minecraft Services `serverBedrockLinux` release URL
 and pins its exact numeric version. Preview releases and moving `LATEST` versions
 are refused. An unavailable or changed release requires reviewing setup again.
 Restarting a Bedrock container keeps the selected game version.
+In Minecraft Update → Version, native Bedrock shows the installed version when
+startup evidence is available and compares it with the official release. Geyser,
+Floodgate, and ViaVersion are marked Not applicable. Applying a Bedrock game
+version update is the next development step and remains unavailable in this release.
 
 An administrator can use the existing Management API configuration Apply
 (`POST /v1/minecraft/instances/{id}/activate`) to correct the two legacy

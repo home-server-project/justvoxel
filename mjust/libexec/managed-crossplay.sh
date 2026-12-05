@@ -25,6 +25,18 @@ jv_crossplay_mod_compatible() {
     rm -rf -- "${staging}"
     return "${result}"
 }
+jv_crossplay_mod_status_artifacts() (
+    local staging complete=true project
+    staging="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${staging}"' EXIT
+    /usr/libexec/justvoxel/mjust/managed-crossplay-mods "$1" "$2" "$3" "${staging}" status >&2 || complete=false
+    for project in $(MINECRAFT_SERVER_TYPE="$1" jv_crossplay_projects); do
+        jq -c --arg project "${project}" --arg platform "$1" --arg game "$2" --arg loader "$3" '
+            select(.project == $project and (.platform == $platform or $project == "fabric-api") and .game == $game and .loader == $loader)
+            | select(.sha256 | type == "string" and test("^[a-f0-9]{64}$"))' "${staging}/${project}.json" 2>/dev/null || true
+    done | jq -cs --argjson complete "${complete}" '
+        reduce .[] as $artifact ({complete:$complete}; .[$artifact.project] = $artifact)'
+)
 jv_crossplay_metadata() {
     local project="$1" metadata
     case "${project}" in geyser|floodgate) ;; *) return 1 ;; esac

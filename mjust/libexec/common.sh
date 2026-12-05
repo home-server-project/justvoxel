@@ -1016,7 +1016,7 @@ java_server_version_available() {
     fi
 }
 
-# Setup-time discovery only. Every selected pin is checked by the existing
+# Publisher-aware discovery. Every selected pin is checked by the existing
 # exact upstream verifier before it can leave this resolver.
 resolve_setup_loader() {
     local software="$1" game="$2" metadata prefix
@@ -1187,6 +1187,12 @@ resolve_setup_java_runtime() {
     return 1
 }
 
+# The Version request also checks the container and cross-play components.
+# Bound release discovery so an unavailable catalog cannot consume that request.
+resolve_version_workspace_java_runtime() {
+    timeout 20s bash -c 'source "$1"; resolve_setup_java_runtime "$2" recommended ""' _ "${BASH_SOURCE[0]}" "$1"
+}
+
 # Machine-readable contract for the matrix. Ordinary Setup still receives the
 # existing resolver result and ordinary Version keeps its boolean contract.
 resolve_switch_matrix_java_release() {
@@ -1253,7 +1259,8 @@ resolve_recommended_server_version() {
         paper) resolve_latest_stable_paper_version ;;
         purpur) purpur_metadata | jq -er '.metadata.current' ;;
         vanilla) vanilla_metadata | jq -er '.latest.release' ;;
-        pufferfish|leaf) resolve_setup_java_runtime "${MINECRAFT_SERVER_TYPE}" recommended '' | jq -er .game ;;
+        pufferfish|leaf|spigot|fabric|forge|neoforge|quilt)
+            resolve_setup_java_runtime "${MINECRAFT_SERVER_TYPE}" recommended '' | jq -er .game ;;
         *) return 1 ;;
     esac
 }
@@ -1262,7 +1269,8 @@ resolve_latest_server_version() {
         paper) resolve_latest_available_paper_version ;;
         purpur) purpur_metadata | jq -er '.versions | sort_by(split(".") | map(tonumber)) | last' ;;
         leaf) resolve_setup_java_runtime leaf latest '' | jq -er .game ;;
-        vanilla|pufferfish) resolve_recommended_server_version ;;
+        # These publishers use Setup's single eligible release selection.
+        vanilla|pufferfish|spigot|fabric|forge|neoforge|quilt) resolve_recommended_server_version ;;
         *) return 1 ;;
     esac
 }
