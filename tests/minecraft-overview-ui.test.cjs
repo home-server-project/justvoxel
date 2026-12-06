@@ -812,11 +812,11 @@ test('Reviewed settings reuse confirmed graceful lifecycle and preserve protecte
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "stop", confirm\)/);
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "start", false\)/);
   assert.doesNotMatch(backend, /"kill"|"force"|exec\.Command/);
-  // Pin the shared setup and runtime memory policy, including the native Bedrock defaults.
+  // Pin the shared memory policy and the wizard's startup reservation calculations.
   const {createHash} = require('node:crypto');
   const protectedFiles = {
-    'webui/internal/server/static/settings.js': '9ab8cc813620053ed3f831d19e59c8837895ebef631fd1209f7439100119d5ec',
-    'mjust/libexec/common.sh': 'de6465e900431268767ac90a065960db3c6fc6ee2d6adb5b7c02fbe4f7239201',
+    'webui/internal/server/static/settings.js': '71d5a10946cc9da153a3f801016bb201fa9a185c53c66e3e2e09720b349d46e6',
+    'mjust/libexec/common.sh': '1dcb7fe32091940dedcb54901f429abf61864c9f9f21e926c12a8a548b13ed67',
   };
   for (const [path, expected] of Object.entries(protectedFiles)) {
     const data = readFileSync(`${__dirname}/../${path}`);

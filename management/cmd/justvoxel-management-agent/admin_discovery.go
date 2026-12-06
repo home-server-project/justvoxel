@@ -101,7 +101,6 @@ type adminSetupDefaults struct {
 	BackupPath                  string                   `json:"backup_path"`
 	JavaMemory                  string                   `json:"java_memory"`
 	ContainerMemory             string                   `json:"container_memory"`
-	BedrockContainerMemory      string                   `json:"bedrock_container_memory"`
 	JavaPort                    int                      `json:"java_port"`
 	BedrockEnabled              bool                     `json:"bedrock_enabled"`
 	BedrockPort                 int                      `json:"bedrock_port"`

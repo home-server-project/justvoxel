@@ -218,9 +218,6 @@ func (a *App) setupWizardSimple(w http.ResponseWriter, r *http.Request) {
 			resolved.Mode, resolved.SimpleState, resolved.SimpleFamily = "recommended", 3, draft.SimpleFamily
 			resolved.DisplayName, resolved.Minecraft.ServerType, resolved.Minecraft.GameMode = name, draft.Minecraft.ServerType, gameMode
 			resolved.Minecraft.VersionPolicy = "recommended"
-			if resolved.Minecraft.ServerType == "bedrock" {
-				resolved.Minecraft.ContainerMemory = resolved.Defaults.BedrockContainerMemory
-			}
 			if err = a.resolveSetupRuntime(r.Context(), session, &resolved, true); err != nil {
 				fail(err.Error())
 				return

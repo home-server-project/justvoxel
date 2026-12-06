@@ -48,7 +48,7 @@ func TestSimpleNativeBedrockStatesAndReview(t *testing.T) {
 	}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/simple", url.Values{"display_name": {"Bedrock family"}, "game_mode": {"survival"}}))
 	draft, _ := setupDrafts.get(app, "session-token")
-	if draft.Minecraft.ContainerMemory != "2G" || draft.Minecraft.JavaMemory != "" {
+	if draft.Minecraft.ContainerMemory != draft.Defaults.ContainerMemory || draft.Minecraft.JavaMemory != "" {
 		t.Fatalf("simple Bedrock recommendation: %+v", draft.Minecraft)
 	}
 	if draft.CurrentStep != setupReviewStep || draft.Minecraft.Version != "1.26.50.1" || draft.Minecraft.VersionPolicy != "pinned" || draft.Server.BedrockEnabled {
@@ -109,8 +109,8 @@ func TestAdvancedNativeBedrockSixStepsAndValidation(t *testing.T) {
 	}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/connections", url.Values{"direction": {"next"}}))
 	resolved, _ := setupDrafts.get(app, "session-token")
-	if resolved.Minecraft.ContainerMemory != "2G" {
-		t.Fatal("native Bedrock needs the 2 GiB recommendation before any preset click")
+	if resolved.Minecraft.ContainerMemory != resolved.Defaults.ContainerMemory || resolved.Minecraft.JavaMemory != "" {
+		t.Fatal("native Bedrock did not use the shared container recommendation")
 	}
 	if resolved.Minecraft.VersionPolicy != "pinned" || resolved.Minecraft.Version != "1.26.50.1" || resolved.Minecraft.ResolvedVersion != "1.26.50.1" {
 		t.Fatal("native Advanced setup lost its authoritative exact release")
@@ -138,15 +138,10 @@ func TestAdvancedNativeBedrockSixStepsAndValidation(t *testing.T) {
 	if draft.CurrentStep != setupStorageStep || len(setupWizardSteps) != 6 {
 		t.Fatal("native Advanced step progression changed")
 	}
-	server.Set("server_type", "paper")
-	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/server", server))
-	draft, _ = setupDrafts.get(app, "session-token")
-	if draft.Minecraft.JavaMemory != draft.Defaults.JavaMemory || draft.Minecraft.ContainerMemory != draft.Defaults.ContainerMemory {
-		t.Fatal("switching back to Java did not restore Java memory defaults")
-	}
 }
 
-// Native Bedrock presets use only container memory, with the same physical reserve.
+// Exercise the shared controller with no Java input and compare its maximum
+// presets and reserve/status behavior against Java mode over the same totals.
 func TestNativeBedrockContainerMemoryController(t *testing.T) {
 	script, err := englishPresentationAsset("static/settings.js")
 	if err != nil {
@@ -157,7 +152,7 @@ func TestNativeBedrockContainerMemoryController(t *testing.T) {
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const source = ` + fmt.Sprintf("%q", controller) + `;
-function open(containerOnly, total, maximum = "2G") {
+function open(containerOnly, total, maximum = "6G") {
   const input = value => ({value, events: {}, focused: false, focus() { this.focused = true; }, addEventListener(name, fn) { this.events[name] = fn; }});
   const game = containerOnly ? null : input("4G"), max = input(maximum);
   const classes = new Set();
@@ -173,29 +168,25 @@ function open(containerOnly, total, maximum = "2G") {
   vm.runInNewContext(source, {document});
   return {game, max, status, classes, click(name) { buttons.find(b => b.dataset.memoryPreset === name).events.click(); }, selected() { return buttons.find(b => b.selected)?.dataset.memoryPreset; }};
 }
-for (const [total, expected] of [
-  [1024, ["2G", "2G", "2G"]],
-  [1536, ["512M", "512M", "512M"]],
-  [2560, ["1G", "1536M", "1536M"]],
-  [3840, ["1G", "2G", "2816M"]],
-  [23962, ["1G", "2G", "4G"]],
-]) {
-  ["light", "recommended", "high"].forEach((preset, index) => {
-    const native = open(true, total);
-    native.click(preset);
+for (const total of [1024, 2048, 2560, 3840, 7884, 8192, 16384, 32768]) {
+  for (const preset of ["light", "recommended", "high"]) {
+    const java = open(false, total), native = open(true, total);
+    native.click(preset); java.click(preset);
     assert.equal(native.game, null);
-    assert.equal(native.max.value, expected[index], total + " " + preset);
-  });
+    assert.equal(native.max.value, java.max.value, total + " " + preset);
+    assert.equal(native.status.textContent, java.status.textContent);
+    assert.deepEqual([...native.classes], [...java.classes]);
+  }
 }
 const native = open(true, 8192);
 assert.equal(native.selected(), "recommended");
-native.click("light"); assert.equal(native.max.value, "1G");
-native.click("high"); assert.equal(native.max.value, "4G");
-native.click("recommended"); assert.equal(native.max.value, "2G");
+native.click("light"); assert.equal(native.max.value, "3G");
+native.click("high"); assert.equal(native.max.value, "7G");
+native.click("recommended"); assert.equal(native.max.value, "6G");
 native.click("custom"); assert.equal(native.max.focused, true);
-assert.equal(native.selected(), "custom"); assert.equal(native.max.value, "2G");
+assert.equal(native.selected(), "custom"); assert.equal(native.max.value, "6G");
 native.max.value = "5G"; native.max.events.input(); assert.equal(native.selected(), "custom");
-native.max.value = "2048M"; native.max.events.change(); assert.equal(native.selected(), "recommended");
+native.max.value = "6144M"; native.max.events.change(); assert.equal(native.selected(), "recommended");
 for (const [total, max, severity, text] of [
   [8192, "8G", "danger", "Not enough memory"],
   [8192, "7G", "warning", "Tight memory configuration"],

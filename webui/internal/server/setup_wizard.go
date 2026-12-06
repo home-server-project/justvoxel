@@ -377,16 +377,12 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 		} else {
 			draft.Minecraft.JavaPort, draft.Minecraft.BedrockPort = strconv.Itoa(defaults.JavaPort), strconv.Itoa(defaults.BedrockPort)
 		}
-		draft.Minecraft.JavaMemory, draft.Minecraft.ContainerMemory = defaults.JavaMemory, defaults.ContainerMemory
+		draft.Minecraft.JavaMemory = defaults.JavaMemory
 		draft.Minecraft.ImageTag, draft.Minecraft.VersionPolicy, draft.Minecraft.Version = defaults.ImageTag, "recommended", ""
 		draft.Minecraft.BedrockTCPPort, draft.Minecraft.BedrockUDPStart, draft.Minecraft.BedrockUDPEnd = 0, 0, 0
 		draft.Minecraft.ResourcesComplete = false
 	}
 	if draft.Minecraft.ServerType != serverType {
-		if serverType == "bedrock" {
-			draft.Minecraft.JavaMemory, draft.Minecraft.ContainerMemory = "", draft.Defaults.BedrockContainerMemory
-			draft.Minecraft.ResourcesComplete = false
-		}
 		draft.Minecraft.PufferfishBuild = 0
 		draft.Minecraft.ResolvedVersion, draft.Minecraft.RuntimeImageTag, draft.Minecraft.LoaderVersion = "", "", ""
 		if setupNeedsExactRuntime(serverType) {
@@ -518,9 +514,6 @@ func (a *App) setupWizardSaveResources(w http.ResponseWriter, r *http.Request) {
 
 	draft.Minecraft.JavaMemory = strings.TrimSpace(r.FormValue("java_memory"))
 	draft.Minecraft.ContainerMemory = strings.TrimSpace(r.FormValue("container_memory"))
-	if draft.Minecraft.ServerType == "bedrock" {
-		draft.Minecraft.JavaMemory = ""
-	}
 	if r.FormValue("startup_preferences") == "1" {
 		draft.StartAfterSetup = r.FormValue("start_after_setup") == "on" || r.FormValue("start_after_setup_preference") == "on"
 		draft.StartOnBoot = r.FormValue("start_on_boot") == "on" || r.FormValue("start_on_boot_preference") == "on"
@@ -790,19 +783,6 @@ func normalizedSetupDefaults(defaults api.AdminSetupDefaults) api.AdminSetupDefa
 	}
 	if defaults.SystemReserveRecommendedMiB == 0 {
 		defaults.SystemReserveRecommendedMiB = 1536
-	}
-	// Older discovery responses do not expose the native Bedrock recommendation.
-	if defaults.BedrockContainerMemory == "" {
-		limit := 2048
-		if defaults.SystemMemoryMiB > 0 {
-			limit = min(limit, defaults.SystemMemoryMiB-defaults.SystemReserveMinimumMiB)
-		}
-		if limit >= 512 {
-			defaults.BedrockContainerMemory = strconv.Itoa(limit) + "M"
-			if limit%1024 == 0 {
-				defaults.BedrockContainerMemory = strconv.Itoa(limit/1024) + "G"
-			}
-		}
 	}
 	return defaults
 }

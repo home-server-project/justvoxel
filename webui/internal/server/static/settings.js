@@ -130,12 +130,6 @@ if (memoryPanel) {
   };
 
   const presetValues = (name) => {
-    if (containerOnly) {
-      const targetMiB = {light: 1024, recommended: 2048, high: 4096}[name];
-      const maximumMiB = totalMiB > 0 ? Math.min(targetMiB, totalMiB - minimumReserveMiB) : targetMiB;
-      return maximumMiB >= 512 ? {maximumMiB} : null;
-    }
-
     // Match suggest_memory_values: round the sizing class, not the reserve.
     const totalGiB = totalMiB > 0 ? Math.round(totalMiB / 1024) : 8;
 
