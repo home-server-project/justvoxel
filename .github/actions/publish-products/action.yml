@@ -1,24 +1,83 @@
 name: Publish and sign VM and HWS
 description: Publish and sign VM and HWS
+outputs:
+  release-id:
+    description: Exact Stable image tag shared by VM and HWS
+    value: ${{ steps.publish.outputs.release-id }}
+  publication-date:
+    description: UTC publication date in YYYYMMDD format
+    value: ${{ steps.publish.outputs.publication-date }}
+  source-revision:
+    description: Full source revision
+    value: ${{ steps.publish.outputs.source-revision }}
+  short-revision:
+    description: Seven-character source revision
+    value: ${{ steps.publish.outputs.short-revision }}
+  vm-image:
+    description: Exact published VM image reference
+    value: ${{ steps.publish.outputs.vm-image }}
+  hws-image:
+    description: Exact published HWS image reference
+    value: ${{ steps.publish.outputs.hws-image }}
+  vm-digest:
+    description: Verified VM digest
+    value: ${{ steps.publish.outputs.vm-digest }}
+  hws-digest:
+    description: Verified HWS digest
+    value: ${{ steps.publish.outputs.hws-digest }}
+  release-metadata:
+    description: Stable publication and installed component metadata as JSON
+    value: ${{ steps.metadata.outputs.json }}
 runs:
   using: composite
   steps:
-    - name: Sign and publish VM and HWS
+    - name: Determine publication tag
+      id: identity
       shell: bash
       run: |
         set -euo pipefail
-        version="$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
+        publication_date="$(date -u +%Y%m%d)"
+        version="${publication_date}-${GITHUB_SHA:0:7}"
         case "${CURRENT_TAG}" in
           testing) immutable_tag="testing-${version}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ;;
-          stable) immutable_tag="stable-${version}" ;;
+          stable) immutable_tag="stable-${version}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ;;
           *) echo "Unsupported CURRENT_TAG: ${CURRENT_TAG}" >&2; exit 1 ;;
         esac
+        printf 'tag=%s\npublication-date=%s\n' "${immutable_tag}" "${publication_date}" >> "${GITHUB_OUTPUT}"
+
+    - name: Sign and publish VM and HWS
+      id: publish
+      shell: bash
+      env:
+        IMMUTABLE_TAG: ${{ steps.identity.outputs.tag }}
+        PUBLICATION_DATE: ${{ steps.identity.outputs.publication-date }}
+      run: |
+        set -euo pipefail
+        authfile="${HOME}/.docker/config.json"
+
+        if [[ "${CURRENT_TAG}" == stable ]]; then
+          for repository in "${VM_IMAGE_REPOSITORY}" "${HWS_IMAGE_REPOSITORY}"; do
+            destination="${repository}:${IMMUTABLE_TAG}"
+            if skopeo inspect --authfile "${authfile}" --raw "docker://${destination}" \
+                >/dev/null 2>"${RUNNER_TEMP}/stable-tag-probe.err"; then
+              echo "Refusing to overwrite published Stable tag ${destination}." >&2
+              exit 1
+            fi
+            if ! grep -Fq 'manifest unknown' "${RUNNER_TEMP}/stable-tag-probe.err"; then
+              echo "Could not establish that Stable tag ${destination} is unused." >&2
+              cat "${RUNNER_TEMP}/stable-tag-probe.err" >&2
+              exit 1
+            fi
+          done
+        fi
+
+        declare -A images digests
         for edition in vm hws; do
           repository="${VM_IMAGE_REPOSITORY}"
           if [[ "${edition}" == hws ]]; then
             repository="${HWS_IMAGE_REPOSITORY}"
           fi
-          destination="${repository}:${immutable_tag}"
+          destination="${repository}:${IMMUTABLE_TAG}"
           moving="${repository}:${CURRENT_TAG}"
           sudo podman push --authfile "${HOME}/.docker/config.json" --digestfile "${RUNNER_TEMP}/digest" \
             "localhost/justvoxel-${edition}:test" "docker://${destination}"
@@ -30,4 +89,88 @@ runs:
           skopeo copy --authfile "${HOME}/.docker/config.json" --preserve-digests \
             "docker://${repository}@${digest}" "docker://${moving}"
           echo "- ${destination} and ${moving} (${digest})" >> "${GITHUB_STEP_SUMMARY}"
+          images["${edition}"]="${destination}"
+          digests["${edition}"]="${digest}"
         done
+
+        if [[ "${CURRENT_TAG}" == stable ]]; then
+          for edition in vm hws; do
+            published="$(skopeo inspect --authfile "${authfile}" --raw "docker://${images[${edition}]}" | sha256sum)"
+            if [[ "sha256:${published%% *}" != "${digests[${edition}]}" ]]; then
+              echo "Published ${edition} digest does not match ${images[${edition}]}." >&2
+              exit 1
+            fi
+          done
+          {
+            printf 'release-id=%s\npublication-date=%s\n' "${IMMUTABLE_TAG}" "${PUBLICATION_DATE}"
+            printf 'source-revision=%s\nshort-revision=%s\n' "${GITHUB_SHA}" "${GITHUB_SHA:0:7}"
+            for edition in vm hws; do
+              printf '%s-image=%s\n%s-digest=%s\n' "${edition}" "${images[${edition}]}" \
+                "${edition}" "${digests[${edition}]}"
+            done
+          } >> "${GITHUB_OUTPUT}"
+        fi
+
+    - name: Record metadata from completed Stable images
+      id: metadata
+      if: env.CURRENT_TAG == 'stable'
+      shell: bash
+      env:
+        RELEASE_ID: ${{ steps.publish.outputs.release-id }}
+        PUBLICATION_DATE: ${{ steps.publish.outputs.publication-date }}
+        SOURCE_REVISION: ${{ steps.publish.outputs.source-revision }}
+        SHORT_REVISION: ${{ steps.publish.outputs.short-revision }}
+        VM_IMAGE: ${{ steps.publish.outputs.vm-image }}
+        HWS_IMAGE: ${{ steps.publish.outputs.hws-image }}
+        VM_DIGEST: ${{ steps.publish.outputs.vm-digest }}
+        HWS_DIGEST: ${{ steps.publish.outputs.hws-digest }}
+      run: |
+        set -euo pipefail
+        declare -A installed
+        for edition in vm hws; do
+          # These exact local images were pushed above. Do not inspect the moving channel.
+          installed["${edition}"]="$(sudo podman run --rm -i --pull=never --network=none \
+            --entrypoint /bin/bash "localhost/justvoxel-${edition}:test" -s -- "${SOURCE_REVISION}" <<'IMAGE'
+        set -euo pipefail
+        source /usr/lib/os-release
+        rpms="$(rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n')"
+        jq -ce --arg source "$1" \
+          --arg id "${HOME_SERVER_BASE_UPSTREAM_ID}" \
+          --arg upstream "${HOME_SERVER_BASE_UPSTREAM_VERSION_ID}" \
+          --arg rpms "${rpms}" '
+          def versions($pattern):
+            [$rpms | split("\n")[] | split(" ") | select(.[0] | test($pattern)) | .[1]] | unique;
+          if .source_commit != $source then error("WebUI source revision mismatch") else
+            {
+              upstream_id: $id, upstream_version: $upstream,
+              webui_version: .version, management_api: .management_api,
+              packages: {
+                kernel: versions("^kernel(-[a-z0-9-]+)?-core$"),
+                bootc: versions("^bootc$"), podman: versions("^podman$"), systemd: versions("^systemd$")
+              }
+            }
+          end
+        ' /usr/lib/justvoxel/webui-release.json
+        IMAGE
+          )"
+        done
+        metadata="$(jq -cne \
+          --arg release_id "${RELEASE_ID}" --arg publication_date "${PUBLICATION_DATE}" \
+          --arg source_revision "${SOURCE_REVISION}" --arg short_revision "${SHORT_REVISION}" \
+          --arg base_image "${HOME_SERVER_BASE_IMAGE}" \
+          --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+          --arg vm_image "${VM_IMAGE}" --arg hws_image "${HWS_IMAGE}" \
+          --arg vm_digest "${VM_DIGEST}" --arg hws_digest "${HWS_DIGEST}" \
+          --argjson vm "${installed[vm]}" --argjson hws "${installed[hws]}" '
+          if $vm.upstream_id != "almalinux" or $hws.upstream_id != "almalinux" or
+             ($vm.upstream_version | test("^10(\\.[0-9]+)*$") | not) or
+             $vm.upstream_version != $hws.upstream_version
+          then error("VM and HWS must identify the same AlmaLinux upstream version") else
+            {
+              $release_id, $publication_date, $source_revision, $short_revision, $base_image, $run_url,
+              vm: ($vm + {image: $vm_image, digest: $vm_digest}),
+              hws: ($hws + {image: $hws_image, digest: $hws_digest})
+            }
+          end
+        ')"
+        printf 'json=%s\n' "${metadata}" >> "${GITHUB_OUTPUT}"

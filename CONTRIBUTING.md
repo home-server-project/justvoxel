@@ -19,6 +19,10 @@ Official upstream stable promotion follows the existing protected branch and
 release process. Independent forks set their own branch and release policies.
 See [stable promotion](README-DEV.md#stable-promotion).
 
+Prefer descriptive commit subjects using the lightweight
+[commit message conventions](README-DEV.md#commit-message-conventions) in the
+[developer guide](README-DEV.md). Existing descriptive subjects remain supported.
+
 Run the automated tests relevant to your change. For changes that affect
 appliance runtime, have a human validate the behavior on a development or
 testing image using a VM or physical appliance. Documentation-only changes do

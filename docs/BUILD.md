@@ -97,8 +97,73 @@ A push to `main` that matches the workflow path filters, a manual dispatch on `m
 
 CI rechunks Development and both products with a target of 127 layers and enforces a 128-layer limit. Published image digests are signed and verified with Cosign.
 
+### Release identity and publication
+
+Each Stable publication computes one identifier in the form
+`stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` using the UTC publication
+date and the first seven characters of the source commit. Both VM and HWS
+use that exact image tag, and the GitHub release uses the same Git tag.
+The exact image tags are immutable. The `:stable` channel tags listed
+above move with successful publications. Historical tags are preserved.
+
+The release job runs only on `main` in `home-server-project/justvoxel`
+after both product publications succeed, both signatures verify, and both
+exact image tags resolve to their recorded digests. With an existing public
+Stable release as a baseline, the job publishes a normal GitHub release
+marked latest.
+
+The release records the identifier, UTC publication date, full and short
+source revisions, exact VM and HWS image references and digests, the
+verified Home Server Base digest reference used by the build, and the
+Stable workflow run URL. It reports the common AlmaLinux upstream version
+and the WebUI, Management API, kernel, bootc, Podman, and systemd versions
+from the completed VM and HWS images. Kernel entries list installed RPM
+versions. Booting a particular kernel is a separate runtime observation.
+
+### First public Stable release
+
+1. Open a successful official Stable workflow run on `main`. The release
+   job summary supplies the suggested title and verified metadata for that
+   run. With no previous public Stable release, CI stops at this summary.
+2. Verify both exact image tags and signed digests from the summary.
+   Use the shared identifier as the Git tag and target the **full source
+   revision** from that same run. If the tag already exists, verify that
+   it resolves to that revision before using it. Leave conflicting tags
+   intact and investigate any mismatch.
+3. Publish a normal GitHub release in the official repository with that
+   tag and suggested title. Include the verified metadata and any
+   maintainer-written first-release notes. Mark it as latest.
+
+### Subsequent changelogs and recovery
+
+CI selects the most recently published Stable release by GitHub publication
+time, resolves its Git tag to a commit and verifies ancestry. The changelog
+uses all non-merge commits in `previous_release_commit..current_build_commit`,
+including ordinary commits introduced through promotion merges. Commit
+subjects follow the [commit message conventions](../README-DEV.md#commit-message-conventions).
+When both revisions are identical, the notes identify a Stable appliance
+rebuild with no JustVoxel source changes and list the installed versions.
+
+An API error, invalid metadata, unresolved or inconsistent Git history,
+or a conflicting tag stops release publication. Published appliance
+images remain available. Inspect the release job log and summary, verify
+the reported source and image digests, then correct the publication failure.
+A matching published release is accepted on retry. If a Git tag was created
+before release publication failed, a maintainer can verify the tag's exact
+commit and finish publishing the release using the notes in the summary.
+An orphaned tag requires maintainer review. A new Stable build attempt
+gets its own identifier.
+
+If GitHub rejects tag creation because the built revision includes workflow
+changes relative to the current default branch, a maintainer can publish
+against the verified build revision using the same summary. The workflow
+uses the built-in token and keeps the release target on the exact build.
+
 ## ISO
 
 After Stable publishes both products, manually dispatch **ISO** from `main`. The workflow builds the installer from this repository’s `installer/` at the dispatched revision. It checks both current stable tags with `cosign.pub` before building. At installation time, the wizard downloads the selected VM or HWS `:stable` image from GHCR. A later installation can therefore receive a newer stable image.
 
-The workflow uploads one Actions artifact containing the ISO and its SHA256 checksum for 90 days. See the [installation guide](INSTALLER.md) and [installer design](INSTALLER-DESIGN.md).
+The online installer is published separately from the appliance GitHub
+releases. The ISO workflow uploads one Actions artifact containing the ISO
+and its SHA256 checksum for 90 days. See the [installation guide](INSTALLER.md)
+and [installer design](INSTALLER-DESIGN.md).

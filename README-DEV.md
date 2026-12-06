@@ -228,7 +228,43 @@ These branch protections and release policies govern official upstream JustVoxel
 
 `testing` is the upstream integration branch. `main` is reserved for stable promotion. After source validation, image validation, and real appliance testing, promote through a pull request from the upstream `testing` branch to `main`. The required `promotion` check rejects promotion from contributor branches and forks. The **Protect main** ruleset requires a pull request and a passing `promotion` check, blocks force pushes and branch deletion, and has no bypass actors.
 
-See the [build guide](docs/BUILD.md) for image composition, signing, and release triggers.
+The official Stable workflow publishes and verifies both images under a shared
+`stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` tag and updates the moving
+`:stable` channels. A separate job uses the same tag for the GitHub release.
+A maintainer publishes the first release using the exact build metadata in the
+workflow summary. Later releases use Git history between published releases
+and report the versions installed in the completed VM and HWS images. The
+online ISO has its own workflow and artifact.
+
+See the [build guide](docs/BUILD.md#official-stable-releases) for the first
+release procedure and publication recovery.
+
+### Commit message conventions
+
+Use `type(optional-scope): short descriptive subject` where practical. Scopes
+are optional. Prefer one coherent purpose per commit and describe the actual
+change. Existing descriptive subjects remain supported, including historical
+commits.
+
+Supported types are `feat`, `fix`, `improve`, `perf`, `security`, `docs`,
+`i18n`, `refactor`, `deps`, `build`, `ci`, `test`, `chore`, and `revert`.
+
+```text
+feat(network): add managed MikroTik port forwarding
+fix(minecraft): resolve current container image
+improve(webui): simplify server management dialogs
+docs: update project comparison
+i18n: improve Ukrainian translations
+security(api): strengthen token validation
+build: update Go toolchain
+test: extend migration regression coverage
+```
+
+Mark a breaking change with `!` immediately before the colon, as in
+`feat(api)!: change the token format`, or add a
+`BREAKING CHANGE: description` footer that explains the impact.
+`BREAKING-CHANGE:` is also accepted as a footer marker. The release notes
+generator uses these conventions to group changes.
 
 ## License
 

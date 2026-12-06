@@ -32,6 +32,16 @@ jobs:
 
   build:
     needs: source-tests
+    outputs:
+      release-id: ${{ steps.publish.outputs.release-id }}
+      publication-date: ${{ steps.publish.outputs.publication-date }}
+      source-revision: ${{ steps.publish.outputs.source-revision }}
+      short-revision: ${{ steps.publish.outputs.short-revision }}
+      vm-image: ${{ steps.publish.outputs.vm-image }}
+      hws-image: ${{ steps.publish.outputs.hws-image }}
+      vm-digest: ${{ steps.publish.outputs.vm-digest }}
+      hws-digest: ${{ steps.publish.outputs.hws-digest }}
+      release-metadata: ${{ steps.publish.outputs.release-metadata }}
     env:
       JUSTVOXEL_GO_TOOLCHAIN: ${{ needs.source-tests.outputs.go-toolchain }}
     runs-on: ubuntu-24.04
@@ -77,6 +87,78 @@ jobs:
         uses: ./.github/actions/build-products
 
       - name: Publish both products
+        id: publish
         uses: ./.github/actions/publish-products
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+
+  release:
+    name: Publish Stable GitHub release
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.repository == 'home-server-project/justvoxel'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the successful build revision and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.build.outputs.source-revision }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Test Stable release notes and publication safeguards
+        run: python3 tests/test-release-notes.py
+
+      - name: Plan and publish the Stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          METADATA: ${{ needs.build.outputs.release-metadata }}
+          SOURCE_REVISION: ${{ needs.build.outputs.source-revision }}
+          RELEASE_ID: ${{ needs.build.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Stable GitHub release publication failed. Published appliance images remain available."; echo "Stable GitHub release publication failed. See the job log for details. Published appliance images remain available." >> "${GITHUB_STEP_SUMMARY}"' ERR
+          work="$(mktemp -d)"
+          if [[ "${SOURCE_REVISION}" != "${GITHUB_SHA}" || "$(git rev-parse HEAD)" != "${SOURCE_REVISION}" ]]; then
+            echo "Stable build source does not match the release checkout and workflow revision." >&2
+            exit 1
+          fi
+          printf '%s\n' "${METADATA}" > "${work}/metadata.json"
+          jq -e --arg tag "${RELEASE_ID}" '.release_id == $tag' "${work}/metadata.json" >/dev/null
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "${work}/releases.json"
+          action="$(python3 build_files/generate-release-notes.py \
+            --metadata "${work}/metadata.json" --current "${SOURCE_REVISION}" \
+            --release-inventory "${work}/releases.json" \
+            --title-file "${work}/title" --notes-file "${work}/notes.md")"
+
+          case "${action}" in
+            existing)
+              echo "Stable release ${RELEASE_ID} already exists for ${SOURCE_REVISION}." >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            first)
+              cat "${work}/notes.md" >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            publish)
+              {
+                printf '## Stable GitHub release\n\n**'
+                tr -d '\n' < "${work}/title"
+                printf '**\n\n'
+                cat "${work}/notes.md"
+              } >> "${GITHUB_STEP_SUMMARY}"
+              # Create the ref with a create-only API call. A concurrent tag creation must fail.
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                -f "ref=refs/tags/${RELEASE_ID}" -f "sha=${SOURCE_REVISION}" |
+                jq -e --arg ref "refs/tags/${RELEASE_ID}" --arg source "${SOURCE_REVISION}" \
+                  '.ref == $ref and .object.type == "commit" and .object.sha == $source' >/dev/null
+              gh release create "${RELEASE_ID}" --repo "${GITHUB_REPOSITORY}" \
+                --verify-tag --target "${SOURCE_REVISION}" --latest \
+                --title "$(cat "${work}/title")" --notes-file "${work}/notes.md"
+              ;;
+            *)
+              echo "Unexpected Stable release publication decision." >&2
+              exit 1
+              ;;
+          esac
