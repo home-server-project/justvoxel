@@ -14,7 +14,8 @@ if (memoryPanel) {
     const match = String(value || "").trim().match(/^([1-9][0-9]*)([mMgG])$/);
     if (!match) return 0;
     const amount = Number(match[1]);
-    return match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+    const mib = match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+    return Number.isSafeInteger(mib) ? mib : 0;
   };
 
   const memoryValue = (mib) => {
@@ -23,45 +24,118 @@ if (memoryPanel) {
   };
 
   const formatRemaining = (mib) => {
-    if (mib >= 1024) return `${(mib / 1024).toFixed(mib % 1024 === 0 ? 0 : 1)} GB`;
-    return `${Math.max(0, Math.round(mib))} MB`;
+    if (mib >= 1024) return `${(mib / 1024).toFixed(mib % 1024 === 0 ? 0 : 1)} GiB`;
+    return `${Math.max(0, Math.round(mib))} MiB`;
   };
 
   const markPreset = (name) => {
     buttons.forEach((button) => button.classList.toggle("is-selected", button.dataset.memoryPreset === name));
   };
 
+  const reservation = (value) => {
+    if (value === "" || value === undefined) return null;
+    const mib = Number(value);
+    return Number.isSafeInteger(mib) && mib >= 0 ? mib : null;
+  };
+  const runningMiB = reservation(memoryPanel.dataset.runningMemoryMib);
+  const bootMiB = reservation(memoryPanel.dataset.bootMemoryMib);
+  const installedMiB = reservation(memoryPanel.dataset.otherMemoryMib);
+  const networkMiB = reservation(memoryPanel.dataset.networkMemoryMib);
+  const installedStatus = document.getElementById("installed-memory-status");
+
+  const startupOptions = [
+    {id: "start-after-setup", prefix: "start-after", reserved: runningMiB},
+    {id: "start-on-boot", prefix: "start-boot", reserved: bootMiB},
+  ].map(({id, prefix, reserved}) => ({
+    reserved,
+    toggle: document.getElementById(id),
+    preference: document.getElementById(`${prefix}-preference`),
+    warning: document.getElementById(`${prefix}-warning`),
+    headroom: document.getElementById(`${prefix}-headroom`),
+  })).filter(({toggle}) => toggle);
+
+  const revision = memoryPanel.dataset.memoryRevision;
+  const saved = typeof history !== "undefined" ? history.state?.setupMemory : null;
+  const restored = revision && saved?.revision === revision;
+  if (restored) {
+    if (gameMemory) gameMemory.value = saved.heap;
+    if (maxMemory) maxMemory.value = saved.limit;
+    startupOptions.forEach(({toggle, preference}) => { preference.value = saved[toggle.id]; });
+  }
+  const remember = () => {
+    if (!revision || typeof history === "undefined") return;
+    const setupMemory = {revision, heap: gameMemory?.value, limit: maxMemory?.value};
+    startupOptions.forEach(({toggle, preference}) => { setupMemory[toggle.id] = preference.value; });
+    history.replaceState({...history.state, setupMemory}, "");
+  };
+
+  const updateStartup = (maximumMiB) => {
+    startupOptions.forEach(({reserved, toggle, preference, warning, headroom}) => {
+      const known = totalMiB > 0 && reserved !== null;
+      const remaining = totalMiB - maximumMiB - (reserved ?? 0);
+      const unavailable = !known || totalMiB < 2048 || totalMiB > 16777216 ||
+        maximumMiB < 512 || maximumMiB > 1048576 || remaining < minimumReserveMiB;
+      toggle.disabled = unavailable;
+      toggle.checked = !unavailable && preference.value === "on";
+      preference.disabled = !unavailable;
+      warning.hidden = !unavailable;
+      if (!headroom) return;
+      const tight = !unavailable && remaining < recommendedReserveMiB;
+      headroom.hidden = !maximumMiB || !known;
+      headroom.classList.toggle("warning", tight);
+      headroom.textContent = jvT(tight ? "ui.40d2cf5cc58b" : "ui.e2fd4a3064c9", {v0: formatRemaining(remaining)});
+    });
+  };
+
   const updateStatus = () => {
     if (!status || !maxMemory) return;
     const maximumMiB = parseMemoryMiB(maxMemory.value);
+    updateStartup(maximumMiB);
     status.classList.remove("warning", "danger");
+    const standaloneRemaining = totalMiB - maximumMiB;
+    const installedHeadroom = standaloneRemaining - installedMiB;
+    const installedOverCapacity = totalMiB > 0 && maximumMiB > 0 && installedMiB > 0 &&
+      (installedHeadroom < minimumReserveMiB ||
+        (networkMiB !== null && installedHeadroom - networkMiB < minimumReserveMiB));
+    if (installedStatus) {
+      installedStatus.hidden = !installedOverCapacity;
+      if (installedOverCapacity) {
+        installedStatus.textContent = jvT("ui.93dab088e9c4", {v0: formatRemaining(installedMiB)});
+      }
+    }
     if (!totalMiB) {
       status.textContent = jvT("ui.1ff4a1e67aae");
       status.classList.add("warning");
-      return;
-    }
-    if (!maximumMiB) {
+    } else if (!maximumMiB) {
       status.textContent = jvT("ui.e9efdcb72877");
       status.classList.add("warning");
-      return;
-    }
-    const otherMemoryMiB = Number(memoryPanel.dataset.otherMemoryMib || 0);
-    const remaining = totalMiB - maximumMiB;
-    if (remaining < minimumReserveMiB) {
-      status.textContent = jvT("ui.f48134d2c849", {v0: (formatRemaining(remaining))});
+    } else if (standaloneRemaining < minimumReserveMiB) {
+      status.textContent = jvT("ui.f48134d2c849", {v0: formatRemaining(standaloneRemaining)});
       status.classList.add("danger");
-    } else if (otherMemoryMiB > 0 && remaining - otherMemoryMiB < minimumReserveMiB) {
-      status.textContent = jvT("ui.93dab088e9c4", {v0: (formatRemaining(otherMemoryMiB))});
-      status.classList.add("warning");
-    } else if (remaining < recommendedReserveMiB) {
-      status.textContent = jvT("ui.40d2cf5cc58b", {v0: (formatRemaining(remaining))});
+    } else if (runningMiB === null && startupOptions.length) {
+      status.textContent = jvT("ui.ca1844969742");
       status.classList.add("warning");
     } else {
-      status.textContent = jvT("ui.07b31ffcb6cd", {v0: (formatRemaining(remaining))});
+      const remaining = standaloneRemaining - (runningMiB ?? 0);
+      if (remaining < minimumReserveMiB) {
+        status.textContent = jvT("ui.e2fd4a3064c9", {v0: formatRemaining(remaining)});
+        status.classList.add("warning");
+      } else if (remaining < recommendedReserveMiB) {
+        status.textContent = jvT("ui.40d2cf5cc58b", {v0: formatRemaining(remaining)});
+        status.classList.add("warning");
+      } else {
+        status.textContent = jvT("ui.07b31ffcb6cd", {v0: formatRemaining(remaining)});
+      }
     }
   };
 
   const presetValues = (name) => {
+    if (containerOnly) {
+      const targetMiB = {light: 1024, recommended: 2048, high: 4096}[name];
+      const maximumMiB = totalMiB > 0 ? Math.min(targetMiB, totalMiB - minimumReserveMiB) : targetMiB;
+      return maximumMiB >= 512 ? {maximumMiB} : null;
+    }
+
     // Match suggest_memory_values: round the sizing class, not the reserve.
     const totalGiB = totalMiB > 0 ? Math.round(totalMiB / 1024) : 8;
 
@@ -118,6 +192,7 @@ if (memoryPanel) {
     maxMemory.value = memoryValue(values.maximumMiB);
     markPreset(name);
     updateStatus();
+    remember();
   };
 
   buttons.forEach((button) => {
@@ -129,9 +204,17 @@ if (memoryPanel) {
     const memoryChanged = () => {
       detectPreset();
       updateStatus();
+      remember();
     };
     input.addEventListener("input", memoryChanged);
     input.addEventListener("change", memoryChanged);
+  });
+
+  startupOptions.forEach(({toggle, preference}) => {
+    toggle.addEventListener("change", () => {
+      preference.value = toggle.checked ? "on" : "off";
+      remember();
+    });
   });
 
   if (maxPlayers) {

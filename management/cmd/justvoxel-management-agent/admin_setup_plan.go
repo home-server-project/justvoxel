@@ -438,7 +438,7 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 		for _, boot := range []bool{false, true} {
 			if (!boot && request.StartAfterSetup) || (boot && request.StartOnBoot) {
 				if err := instanceRuntimes.admitMemory(parent, snapshot.TotalMemoryMiB, records, candidate, boot); err != nil {
-					return out, &adminSetupPlanningError{status: http.StatusConflict, message: err.Error() + " Return to Server to disable the selected startup option, or reduce memory."}
+					return out, &adminSetupPlanningError{status: http.StatusConflict, message: err.Error()}
 				}
 			}
 		}

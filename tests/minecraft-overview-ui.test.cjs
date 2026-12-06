@@ -812,11 +812,11 @@ test('Reviewed settings reuse confirmed graceful lifecycle and preserve protecte
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "stop", confirm\)/);
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "start", false\)/);
   assert.doesNotMatch(backend, /"kill"|"force"|exec\.Command/);
-  // Pin the b790f590 versions, including the committed Crossplay and runtime changes.
+  // Pin the shared setup and runtime memory policy, including the native Bedrock defaults.
   const {createHash} = require('node:crypto');
   const protectedFiles = {
-    'webui/internal/server/static/settings.js': '7a968785d193b9c6b5eba5be7879eee00ccc7ea741992679afdaaea2d9d98e2e',
-    'mjust/libexec/common.sh': 'bb3ca4dfa5fc3dcd27a52f6e1bd3f4106f83696e44e0938f090b8f81934c8ea8',
+    'webui/internal/server/static/settings.js': '9ab8cc813620053ed3f831d19e59c8837895ebef631fd1209f7439100119d5ec',
+    'mjust/libexec/common.sh': 'de6465e900431268767ac90a065960db3c6fc6ee2d6adb5b7c02fbe4f7239201',
   };
   for (const [path, expected] of Object.entries(protectedFiles)) {
     const data = readFileSync(`${__dirname}/../${path}`);

@@ -705,7 +705,7 @@ func TestSetupWizardServerStepValidatesAndPersistsChoices(t *testing.T) {
 			t.Fatalf("Resources step missing %q: %s", want, body)
 		}
 	}
-	for _, forbidden := range []string{"Container updates", "<h2>Version</h2>", "Timezone follows"} {
+	for _, forbidden := range []string{"Container updates", "<h2>Version</h2>", "Timezone follows", `name="start_after_setup"`, `name="start_on_boot"`} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("Cross-play contains %q", forbidden)
 		}
@@ -716,7 +716,7 @@ func TestSetupWizardServerStepValidatesAndPersistsChoices(t *testing.T) {
 	}
 	page = httptestResponse(app, authenticatedAdminRequest(http.MethodGet, "http://example/setup", ""))
 	body = page.Body.String()
-	for _, want := range []string{"<h2>Memory</h2>", "Memory", "Minecraft game memory", "Technical name: Java heap", "Maximum Minecraft memory", "container memory limit", "8.0 GiB detected", "1.5 GiB", "1.0 GiB", "Presets are starting points based on system memory and headroom. Larger servers or heavier plugins may need High memory or Custom settings.", "Recommended", "High memory", "/static/settings.js"} {
+	for _, want := range []string{"<h2>Memory</h2>", "Memory", "Minecraft game memory", "Technical name: Java heap", "Maximum Minecraft memory", "container memory limit", "8.0 GiB detected", "1.5 GiB", "1.0 GiB", `name="start_after_setup"`, `name="start_on_boot"`, "Presets are starting points based on system memory and headroom. Larger servers or heavier plugins may need High memory or Custom settings.", "Recommended", "High memory", "/static/settings.js"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("Resources step missing %q: %s", want, body)
 		}

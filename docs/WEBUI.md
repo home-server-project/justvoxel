@@ -84,6 +84,18 @@ native Bedrock use the exact pinned runtime described in
 compatible, Continue and setup planning are blocked without discarding the
 administrator's selections. Review shows the resolved version and policy.
 
+Advanced Step 3 Memory contains **Start after setup** and **Start on Boot**.
+For Add Server, each option has its own memory budget. Simultaneous startup
+counts running and starting servers. The boot budget counts boot-enabled
+servers and Minecraft Network members. Both budgets include the Velocity
+reservation when Minecraft Network is enabled. Review refreshes the budgets
+before showing the startup choices that will be applied. You can install a
+server with startup options off when the installed servers cannot all run
+together. Native Bedrock uses a container limit of 1 GiB for Light, 2 GiB for
+Recommended, or 4 GiB for High memory, reduced on smaller systems to preserve
+the appliance reserve. Simple setup uses the Recommended limit. First Setup still
+starts the first server for readiness verification and enables it at boot.
+
 Selecting **Configure JustVoxel** requests an SMB password in a modal when the backup destination requires one, then opens the Minecraft EULA dialog if acceptance has not yet been recorded for the exact validated plan. **Accept and continue** records acceptance for that plan and starts the existing setup operation. **Decline** and **Cancel** return to Review without starting setup. A changed plan requires fresh acceptance. The SMB password remains outside the draft and operation journal.
 
 The progress page follows the persistent setup operation through Storage, Configuration, Minecraft, Verification, and Complete. During Minecraft startup it explains that downloads and initialization can take several minutes. Refreshing or reopening the page reconnects to the same operation.

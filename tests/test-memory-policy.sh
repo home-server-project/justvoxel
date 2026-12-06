@@ -72,4 +72,13 @@ for TEST_SWAP_KIB in 0 $((64 * 1024 * 1024)); do
     [[ $(physical_ram_gib) == 4 ]] || fail 'swap/zram influenced physical RAM used by player guidance'
 done
 
+# Native Bedrock uses a container limit only, capped by the actual hard reserve.
+[[ $(suggest_bedrock_memory 23962) == '2G' ]] || fail 'Bedrock recommendation must be 2 GiB on the live system'
+[[ $(suggest_bedrock_memory 3072) == '2G' ]] || fail 'Bedrock recommendation should preserve exactly 1 GiB at the boundary'
+[[ $(suggest_bedrock_memory 2560) == '1536M' ]] || fail 'Bedrock recommendation exceeded its low-memory budget'
+[[ $(suggest_bedrock_memory 1536) == '512M' ]] || fail 'Bedrock minimum container limit should fit at 1536 MiB'
+if suggest_bedrock_memory 1535 >/dev/null; then
+    fail 'Bedrock recommendation must fail when 512 MiB cannot preserve the hard reserve'
+fi
+
 echo 'Minecraft physical-RAM recommendation tests passed.'

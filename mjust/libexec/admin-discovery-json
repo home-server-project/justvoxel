@@ -193,16 +193,18 @@ storage_json() {
 }
 
 setup_defaults_json() {
-    local suggested_java suggested_container timezone total_mib
-    read -r suggested_java suggested_container < <(suggest_memory_values)
+    local suggested_java suggested_container suggested_bedrock timezone total_mib
+    read -r suggested_java suggested_container < <(suggest_memory_values) || true
     timezone="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
     timezone="${timezone:-UTC}"
     total_mib="$(system_memory_mib)"
+    suggested_bedrock="$(suggest_bedrock_memory "${total_mib:-0}" || true)"
     jq -n \
         --arg data_path '/var/lib/justvoxel/minecraft' \
         --arg backup_path '/var/lib/justvoxel/backups' \
         --arg java_memory "${suggested_java}" \
         --arg container_memory "${suggested_container}" \
+        --arg bedrock_container_memory "${suggested_bedrock}" \
         --argjson java_port 25565 \
         --argjson bedrock_port 19132 \
         --arg timezone "${timezone}" \
@@ -213,7 +215,7 @@ setup_defaults_json() {
         --argjson backup_keep 7 \
         --arg backup_daily_time '04:30' \
         --argjson system_memory_mib "${total_mib:-0}" \
-        '{data_path:$data_path,backup_path:$backup_path,java_memory:$java_memory,container_memory:$container_memory,
+        '{data_path:$data_path,backup_path:$backup_path,java_memory:$java_memory,container_memory:$container_memory,bedrock_container_memory:$bedrock_container_memory,
           java_port:$java_port,bedrock_enabled:false,bedrock_port:$bedrock_port,timezone:$timezone,max_players:$max_players,
           motd:$motd,image_tag:$image_tag,version_mode:$version_mode,backup_keep:$backup_keep,backup_daily_time:$backup_daily_time,
           system_memory_mib:$system_memory_mib,system_reserve_minimum_mib:1024,system_reserve_recommended_mib:1536}'

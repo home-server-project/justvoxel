@@ -141,10 +141,8 @@ func TestSharedWizardPresentationAndAllSoftware(t *testing.T) {
 				if !reflect.DeepEqual(got, []string{"paper", "purpur", "spigot", "pufferfish", "leaf", "fabric", "neoforge", "forge", "quilt", "vanilla", "bedrock"}) {
 					t.Fatalf("Advanced order: %v", got)
 				}
-				for _, field := range []string{"display_name", "start_after_setup", "start_on_boot"} {
-					if !strings.Contains(body, `name="`+field+`"`) {
-						t.Fatalf("server control missing: %s", field)
-					}
+				if !strings.Contains(body, `name="display_name"`) || strings.Contains(body, `name="start_after_setup"`) || strings.Contains(body, `name="start_on_boot"`) {
+					t.Fatal("Server must contain the instance name and leave startup choices to Memory")
 				}
 			})
 		}
@@ -193,10 +191,11 @@ func TestSharedWizardFirstSetupDiagnosticsAndStartup(t *testing.T) {
 			t.Fatal("fresh First Setup startup defaults lost")
 		}
 		if !simple {
-			// Both controls persist through the same Advanced handler and plan contract.
-			values := validServerValues()
+			// Both controls persist through the shared Memory handler and plan contract.
+			values := validResourceValues()
+			values.Set("startup_preferences", "1")
 			values.Set("start_after_setup", "on")
-			rr = sharedWizardRequest(app, http.MethodPost, "/setup", "/server", values)
+			rr = sharedWizardRequest(app, http.MethodPost, "/setup", "/resources", values)
 			if rr.Code != http.StatusSeeOther {
 				t.Fatal(rr.Code, rr.Body.String())
 			}

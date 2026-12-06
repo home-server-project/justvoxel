@@ -290,11 +290,24 @@ func (a *App) setupWizardReviewBack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) setupReviewState(ctx context.Context, session string, client adminDiscoveryAPI, draft setupDraft) (setupReviewState, error, int, bool) {
+	cached, hasCached := setupReviews.get(a, session)
+	cacheCurrent := hasCached && cached.DraftUpdatedAt.Equal(draft.UpdatedAt) && validSetupPlanFingerprint(cached.Plan.PlanFingerprint)
+	if draft.CreationAttempted && cacheCurrent && cached.Plan.PlanFingerprint == draft.CreationFingerprint {
+		return cached, nil, http.StatusOK, true
+	}
+	if draft.AddServer && !draft.CreationAttempted && !draft.CoreCreated {
+		a.refreshSetupMemory(ctx, session, client, &draft)
+		afterUnavailable, bootUnavailable := draft.startupUnavailable()
+		// Resolve effective choices on this review copy only. Revisiting Memory
+		// still shows the user's preferences when there is enough capacity.
+		draft.StartAfterSetup = draft.StartAfterSetup && !afterUnavailable
+		draft.StartOnBoot = draft.StartOnBoot && !bootUnavailable
+	}
 	request, err := setupPlanRequestFromDraft(draft)
 	if err != nil {
 		return setupReviewState{}, err, http.StatusBadRequest, false
 	}
-	if cached, ok := setupReviews.get(a, session); ok && cached.DraftUpdatedAt.Equal(draft.UpdatedAt) && cached.Request == request && validSetupPlanFingerprint(cached.Plan.PlanFingerprint) {
+	if cacheCurrent && cached.Request == request {
 		return cached, nil, http.StatusOK, true
 	}
 	planner, ok := client.(setupPlanningAPI)

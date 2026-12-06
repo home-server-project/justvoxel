@@ -82,6 +82,34 @@ func TestManyInstalledMemoryRendersAndAdmitsOne(t *testing.T) {
 	}
 }
 
+func TestSetupMemoryReservationsIncludeNetworkOnce(t *testing.T) {
+	f, config := networkTransactionFixture(t)
+	ctx := context.Background()
+	if err := networkApply(ctx, f.backend, config); err != nil {
+		t.Fatal(err)
+	}
+	member, standalone := f.configs[0], f.configs[1]
+	memberMiB, _ := instanceRuntimeMemoryMiB(member.ContainerMemory)
+	standaloneMiB, _ := instanceRuntimeMemoryMiB(standalone.ContainerMemory)
+	f.states[member.ID], f.containers[member.ID] = "activating", ""
+	f.states[standalone.ID], f.containers[standalone.ID] = "inactive", ""
+	wantBoot := memberMiB + minecraftNetworkProxyMemoryMiB
+	if standalone.StartOnBoot {
+		wantBoot += standaloneMiB
+	}
+	got := f.backend.setupMemoryReservations(ctx)
+	if got.InstalledMiB == nil || *got.InstalledMiB != memberMiB+standaloneMiB ||
+		got.RunningMiB == nil || *got.RunningMiB != memberMiB+minecraftNetworkProxyMemoryMiB ||
+		got.BootMiB == nil || *got.BootMiB != wantBoot || got.NetworkMiB == nil || *got.NetworkMiB != minecraftNetworkProxyMemoryMiB {
+		t.Fatalf("incorrect Network budget: %+v", got)
+	}
+	f.states[standalone.ID] = "deactivating"
+	got = f.backend.setupMemoryReservations(ctx)
+	if got.RunningMiB != nil || got.BootMiB == nil || *got.BootMiB != wantBoot {
+		t.Fatalf("unknown live evidence affected boot or was reported as zero: %+v", got)
+	}
+}
+
 func TestManualMemoryStartRestartAndStop(t *testing.T) {
 	f := newInstanceActivationFixture(t)
 	f.snapshot.TotalMemoryMiB = 7867

@@ -80,23 +80,32 @@ type AdminStorageDiscovery struct {
 }
 
 type AdminSetupDefaults struct {
-	DataPath                    string `json:"data_path"`
-	BackupPath                  string `json:"backup_path"`
-	JavaMemory                  string `json:"java_memory"`
-	ContainerMemory             string `json:"container_memory"`
-	JavaPort                    int    `json:"java_port"`
-	BedrockEnabled              bool   `json:"bedrock_enabled"`
-	BedrockPort                 int    `json:"bedrock_port"`
-	Timezone                    string `json:"timezone"`
-	MaxPlayers                  int    `json:"max_players"`
-	MOTD                        string `json:"motd"`
-	ImageTag                    string `json:"image_tag"`
-	VersionMode                 string `json:"version_mode"`
-	BackupKeep                  int    `json:"backup_keep"`
-	BackupDailyTime             string `json:"backup_daily_time"`
-	SystemMemoryMiB             int    `json:"system_memory_mib"`
-	SystemReserveMinimumMiB     int    `json:"system_reserve_minimum_mib"`
-	SystemReserveRecommendedMiB int    `json:"system_reserve_recommended_mib"`
+	DataPath                    string                   `json:"data_path"`
+	BackupPath                  string                   `json:"backup_path"`
+	JavaMemory                  string                   `json:"java_memory"`
+	ContainerMemory             string                   `json:"container_memory"`
+	BedrockContainerMemory      string                   `json:"bedrock_container_memory"`
+	JavaPort                    int                      `json:"java_port"`
+	BedrockEnabled              bool                     `json:"bedrock_enabled"`
+	BedrockPort                 int                      `json:"bedrock_port"`
+	Timezone                    string                   `json:"timezone"`
+	MaxPlayers                  int                      `json:"max_players"`
+	MOTD                        string                   `json:"motd"`
+	ImageTag                    string                   `json:"image_tag"`
+	VersionMode                 string                   `json:"version_mode"`
+	BackupKeep                  int                      `json:"backup_keep"`
+	BackupDailyTime             string                   `json:"backup_daily_time"`
+	SystemMemoryMiB             int                      `json:"system_memory_mib"`
+	SystemReserveMinimumMiB     int                      `json:"system_reserve_minimum_mib"`
+	SystemReserveRecommendedMiB int                      `json:"system_reserve_recommended_mib"`
+	Reservations                *SetupMemoryReservations `json:"reservations,omitempty"`
+}
+
+type SetupMemoryReservations struct {
+	InstalledMiB *int `json:"installed_mib"`
+	RunningMiB   *int `json:"running_mib"`
+	BootMiB      *int `json:"boot_mib"`
+	NetworkMiB   *int `json:"network_mib"`
 }
 
 func (c *Client) AdminConfiguration(ctx context.Context, session string) (AdminConfigurationDiscovery, error) {
@@ -114,5 +123,11 @@ func (c *Client) AdminStorage(ctx context.Context, session string) (AdminStorage
 func (c *Client) AdminSetupDefaults(ctx context.Context, session string) (AdminSetupDefaults, error) {
 	var out AdminSetupDefaults
 	err := c.do(ctx, http.MethodGet, "/v1/admin/setup-defaults", session, nil, &out)
+	return out, err
+}
+
+func (c *Client) AdminSetupMemory(ctx context.Context, session string) (AdminSetupDefaults, error) {
+	var out AdminSetupDefaults
+	err := c.do(ctx, http.MethodGet, "/v1/admin/setup-defaults?reservations=1", session, nil, &out)
 	return out, err
 }

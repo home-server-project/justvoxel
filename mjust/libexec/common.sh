@@ -217,6 +217,19 @@ suggest_memory_values() {
     printf '%s %s\n' "${heap}" "${maximum}"
 }
 
+suggest_bedrock_memory() {
+    local total_mib="$1" limit_mib=2048
+    if (( total_mib > 0 && total_mib - 1024 < limit_mib )); then
+        limit_mib=$((total_mib - 1024))
+    fi
+    (( limit_mib >= 512 )) || return 1
+    if (( limit_mib % 1024 == 0 )); then
+        printf '%dG\n' "$((limit_mib / 1024))"
+    else
+        printf '%dM\n' "${limit_mib}"
+    fi
+}
+
 normalize_daily_backup_time() {
     local value="$1" hour minute
     [[ ${value} =~ ^([0-9]{1,2}):([0-9]{2})$ ]] || return 1

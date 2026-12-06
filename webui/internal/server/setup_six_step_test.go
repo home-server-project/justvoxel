@@ -421,6 +421,8 @@ func TestSixStepBackRoutesPreserveMemoryStorageAndBackups(t *testing.T) {
 	memory := validResourceValues()
 	memory.Set("java_memory", "5G")
 	memory.Set("container_memory", "7G")
+	memory.Set("startup_preferences", "1")
+	memory.Set("start_on_boot", "on")
 	memory.Set("direction", "back")
 	if rr := saveResourcesStep(t, app, memory); rr.Code != http.StatusSeeOther {
 		t.Fatal(rr.Code)
@@ -430,6 +432,12 @@ func TestSixStepBackRoutesPreserveMemoryStorageAndBackups(t *testing.T) {
 		t.Fatal("Memory Back lost values or skipped Cross-play")
 	}
 	_ = saveConnectionsStep(t, app, validConnectionValues())
+	for range 2 {
+		body := httptestResponse(app, authenticatedAdminRequest(http.MethodGet, "http://example/setup", "")).Body.String()
+		if !strings.Contains(body, `name="start_after_setup_preference" value="off"`) || !strings.Contains(body, `name="start_on_boot_preference" value="on"`) {
+			t.Fatal("Back or refresh lost explicit startup preferences")
+		}
+	}
 	memory.Set("direction", "next")
 	_ = saveResourcesStep(t, app, memory)
 	rr := httptestResponse(app, authenticatedAdminRequest(http.MethodPost, "http://example/setup/storage", "csrf=csrf-token&storage_type=system&direction=back"))

@@ -720,22 +720,96 @@ test('Recommended memory tiers agree in both forms and do not grow with player c
   }
 });
 
-test('installed memory above simultaneous capacity is informational', () => {
-  const classes = new Set();
-  const status = { classList: { remove: (...names) => names.forEach(name => classes.delete(name)), add: name => classes.add(name) } };
-  const game = { value: '4G', addEventListener() {} };
-  const max = { value: '6G', addEventListener() {} };
-  const panel = { dataset: { systemMemoryMib: '7867', otherMemoryMib: '6144' }, querySelectorAll: () => [] };
-  const context = vm.createContext({ document: {
+function openSetupMemory({total = 23962, running = 16384, boot = 4096, installed = 20480,
+  limit = '8G', history = {replaceState(state) { this.state = state; }}} = {}) {
+  const node = (id, value = '') => {
+    const classes = new Set();
+    return {
+      id, value, classes, events: {},
+      addEventListener(name, listener) { this.events[name] = listener; },
+      classList: {
+        remove(...names) { names.forEach(name => classes.delete(name)); },
+        add(name) { classes.add(name); },
+        toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+      },
+    };
+  };
+  const fields = {};
+  for (const [id, value] of [
+    ['java-memory', '1G'], ['container-memory', limit], ['memory-status'],
+    ['installed-memory-status'], ['start-after-setup'], ['start-on-boot'],
+    ['start-after-preference', 'on'], ['start-boot-preference', 'on'],
+    ['start-after-warning'], ['start-boot-warning'], ['start-boot-headroom'],
+  ]) fields[id] = node(id, value);
+  const panel = {dataset: {
+    systemMemoryMib: String(total), runningMemoryMib: running === null ? '' : String(running),
+    bootMemoryMib: boot === null ? '' : String(boot), otherMemoryMib: String(installed),
+    networkMemoryMib: '0', memoryRevision: '123',
+  }, querySelectorAll: () => []};
+  const context = vm.createContext({history, document: {
     querySelectorAll: () => [],
     querySelector: selector => selector === '[data-memory-settings]' ? panel : null,
-    getElementById: id => ({ 'java-memory': game, 'container-memory': max, 'memory-status': status })[id] || null,
-  }, window: { location: { hash: '' } } });
+    getElementById: id => fields[id] || null,
+  }, window: {location: {hash: ''}}});
   vm.runInContext(read('webui/internal/server/static/settings.js'), context);
-  assert.equal(classes.has('danger'), false);
-  assert.equal(classes.has('warning'), true);
-  assert.match(status.textContent, /can remain installed/);
-  assert.match(status.textContent, /cannot all run at the same time/);
+  return {
+    after: fields['start-after-setup'], boot: fields['start-on-boot'], status: fields['memory-status'],
+    installed: fields['installed-memory-status'], bootHeadroom: fields['start-boot-headroom'], history,
+    afterPreference: fields['start-after-preference'],
+    changeLimit(value) {
+      fields['container-memory'].value = value;
+      fields['container-memory'].events.input();
+    },
+  };
+}
+
+test('Advanced Memory changes start availability without losing the explicit OFF preference', () => {
+  const memory = openSetupMemory();
+  assert.equal(memory.after.disabled, true);
+  assert.equal(memory.boot.disabled, false);
+  assert.equal(memory.afterPreference.value, 'on');
+  memory.changeLimit('2G');
+  assert.equal(memory.after.disabled, false);
+  assert.equal(memory.after.checked, true);
+  assert.match(memory.status.textContent, /5\.4 GiB/);
+  memory.after.checked = false;
+  memory.after.events.change();
+  memory.changeLimit('8G');
+  assert.equal(memory.after.disabled, true);
+  assert.equal(memory.afterPreference.value, 'off');
+  const refreshed = openSetupMemory({history: memory.history});
+  refreshed.changeLimit('2G');
+  assert.equal(refreshed.after.disabled, false);
+  assert.equal(refreshed.after.checked, false);
+  assert.equal(refreshed.boot.checked, true);
+});
+
+test('installed memory above simultaneous capacity is informational', () => {
+  const memory = openSetupMemory({limit: '4G'});
+  assert.equal(memory.after.disabled, false);
+  assert.equal(memory.boot.disabled, false);
+  assert.equal(memory.status.classes.has('danger'), false);
+  assert.equal(memory.installed.hidden, false);
+  assert.match(memory.installed.textContent, /20 GiB/);
+  assert.match(memory.installed.textContent, /can remain installed/);
+  assert.match(memory.installed.textContent, /cannot all run at the same time/);
+});
+
+test('Advanced Memory independently enforces startup reserve thresholds and unknown evidence', () => {
+  for (const remaining of [1023, 1024, 1535, 1536]) {
+    const reserved = 8192 - 2048 - remaining;
+    const live = openSetupMemory({total: 8192, limit: '2G', running: reserved, boot: 0});
+    const reboot = openSetupMemory({total: 8192, limit: '2G', running: 0, boot: reserved});
+    assert.equal(live.after.disabled, remaining < 1024);
+    assert.equal(live.boot.disabled, false);
+    assert.equal(reboot.boot.disabled, remaining < 1024);
+    assert.equal(reboot.after.disabled, false);
+    assert.equal(reboot.bootHeadroom.classes.has('warning'), remaining >= 1024 && remaining < 1536);
+  }
+  const unknown = openSetupMemory({limit: '2G', running: null});
+  assert.equal(unknown.after.disabled, true);
+  assert.equal(unknown.boot.disabled, false);
+  assert.doesNotMatch(unknown.status.textContent, /21\.4 GiB/);
 });
 
 test('System accepts bounded dynamic Logs navigation and preserves exact Plugins diagnostic IDs', async () => {
