@@ -221,7 +221,7 @@ func setupDiagnosticSELinuxType(path string) string {
 	if strings.TrimSpace(path) == "" {
 		return "<unavailable>"
 	}
-	output, err := setupDiagnosticRunCommand(4*time.Second, "ls", "-Zd", "--", path)
+	output, err := setupStorageDiagnosticRunCommand("ls", "-Zd", "--", path)
 	if err != nil {
 		return "<unavailable>"
 	}

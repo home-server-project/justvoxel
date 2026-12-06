@@ -56,8 +56,10 @@ func captureSetupRuntimeEvidenceCommands(t *testing.T) *[]string {
 				return []byte("LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\n"), nil
 			}
 			return []byte("active\n"), nil
-		case "ls":
-			return []byte("system_u:object_r:container_file_t:s0 path\n"), nil
+		case "nsenter":
+			if len(args) >= 3 && args[0] == "--mount=/proc/1/ns/mnt" && args[1] == "--" && args[2] == "ls" {
+				return []byte("system_u:object_r:container_file_t:s0 path\n"), nil
+			}
 		case "journalctl":
 			return []byte("selected runtime journal\n"), nil
 		}
@@ -296,17 +298,17 @@ func TestFirstSetupVerificationEvidenceSurvivesRollback(t *testing.T) {
 	runSetupInstanceRuntimeAction = runSetupInstanceAction
 	oldStorage := runAdminSetupStorageTransactionHelper
 	t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		switch action {
 		case "validate":
-			return []byte(`{"ok":true,"phase":"storage_preflight","rollback_state":"not_started"}`), nil
+			return []byte(`{"ok":true,"phase":"storage_preflight","rollback_state":"not_started"}`), nil, nil
 		case "apply":
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started"}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started"}`), nil, nil
 		case "rollback":
-			return []byte(`{"ok":true,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+			return []byte(`{"ok":true,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 		}
 		t.Fatal(action)
-		return nil, nil
+		return nil, nil, nil
 	}
 	var record instanceRuntimeRecord
 	runFirstSetupStackVerifier = func(_ context.Context, id, version string) ([]byte, error) {

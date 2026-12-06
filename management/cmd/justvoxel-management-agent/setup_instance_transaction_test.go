@@ -347,15 +347,15 @@ func TestSetupSlowStartReachesNormalCommit(t *testing.T) {
 	id := e.Record.Runtime.ID
 	oldStorage := runAdminSetupStorageTransactionHelper
 	t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		if action == "validate" {
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		}
 		if action == "apply" {
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 		}
 		t.Fatal(action)
-		return nil, nil
+		return nil, nil, nil
 	}
 	// Publication is covered above; run the real Verify and Commit under the
 	// actual persistent-operation orchestrator, including its action deadlines.
@@ -592,11 +592,11 @@ func TestExplicitSetupRecoveryStopsTrackedInstanceBeforeActivationRecovery(t *te
 			}
 			oldStorage := runAdminSetupStorageTransactionHelper
 			t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
-			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 				if action != "recover" || !stopped || !d.removed {
 					t.Fatal("storage recovery before runtime rollback")
 				}
-				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 			}
 			rr := httptest.NewRecorder()
 			server.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+r.OperationID+`","retry_recovery":true}`))

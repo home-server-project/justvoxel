@@ -1,7 +1,7 @@
 _a53_apply_failure() {
     local message="$1"
     if [[ -n ${A53_MANIFEST} && -f ${A53_MANIFEST} ]]; then
-        if _a53_rollback immediate; then
+        if _a53_rollback immediate >&2; then
             _a53_evidence_set rollback_result succeeded
             _a53_evidence_from_manifest
             _a53_json false false storage_failed succeeded rolled_back "${message}"
@@ -110,7 +110,7 @@ a53_rollback_action() {
         return 0
     fi
     _a53_evidence_from_manifest
-    if _a53_rollback explicit; then
+    if _a53_rollback explicit >&2; then
         _a53_evidence_set rollback_result succeeded
         _a53_evidence_from_manifest
         _a53_json true false storage_rolled_back succeeded rolled_back ''
@@ -157,7 +157,7 @@ a53_recover_action() {
         return 0
     fi
 
-    if ! _a53_rollback recovery; then
+    if ! _a53_rollback recovery >&2; then
         _a53_recovery_fail
         return 0
     fi

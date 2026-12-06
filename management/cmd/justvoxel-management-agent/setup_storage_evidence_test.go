@@ -12,7 +12,10 @@ import (
 func TestSetupStorageEvidenceDoesNotExposeExpectedIdentity(t *testing.T) {
 	originalCommand := runSetupDiagnosticCommand
 	runSetupDiagnosticCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		key := name + " " + strings.Join(args, " ")
+		key, ok := strings.CutPrefix(name+" "+strings.Join(args, " "), "nsenter --mount=/proc/1/ns/mnt -- ")
+		if !ok {
+			t.Fatal("storage diagnostic ran outside PID 1's mount namespace")
+		}
 		switch key {
 		case "findmnt -n -o FSTYPE --target /var/lib/justvoxel/minecraft":
 			return []byte("xfs\n"), nil
@@ -22,7 +25,7 @@ func TestSetupStorageEvidenceDoesNotExposeExpectedIdentity(t *testing.T) {
 			return []byte("private-uuid\nprivate-uuid\n"), nil
 		case "findmnt -rn -o SOURCE --mountpoint /var/lib/justvoxel/minecraft":
 			return []byte("/dev/vdb1\n/dev/vdb1\n"), nil
-		case "df -Pm --output=size,avail -- /var/lib/justvoxel/minecraft":
+		case "df -m --output=size,avail -- /var/lib/justvoxel/minecraft":
 			return []byte("1M-blocks Available\n102400 51200\n"), nil
 		case "stat -c %a:%u:%g -- /var/lib/justvoxel/minecraft":
 			return []byte("750:1000:1000\n"), nil
@@ -102,7 +105,10 @@ func TestSetupStorageManifestEvidenceSummarizesWithoutRawValues(t *testing.T) {
 func TestSetupDiagnosticExactMountIdentityRejectsConflictingRows(t *testing.T) {
 	originalCommand := runSetupDiagnosticCommand
 	runSetupDiagnosticCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		key := name + " " + strings.Join(args, " ")
+		key, ok := strings.CutPrefix(name+" "+strings.Join(args, " "), "nsenter --mount=/proc/1/ns/mnt -- ")
+		if !ok {
+			t.Fatal("mount identity diagnostic ran outside PID 1's mount namespace")
+		}
 		switch key {
 		case "findmnt -rn -o TARGET --target /var/lib/justvoxel/minecraft", "findmnt -rn -o TARGET --mountpoint /var/lib/justvoxel/minecraft":
 			return []byte("/var/lib/justvoxel/minecraft\n/var/lib/justvoxel/minecraft\n"), nil
@@ -112,7 +118,7 @@ func TestSetupDiagnosticExactMountIdentityRejectsConflictingRows(t *testing.T) {
 		return nil, errors.New("unexpected command")
 	}
 	t.Cleanup(func() { runSetupDiagnosticCommand = originalCommand })
-	if _, err := setupDiagnosticExactMountIdentity("UUID", "/var/lib/justvoxel/minecraft"); err == nil {
+	if _, err := setupDiagnosticExactMountIdentity("UUID", "/var/lib/justvoxel/minecraft", "--target"); err == nil {
 		t.Fatal("conflicting exact mount UUID rows were accepted")
 	}
 }

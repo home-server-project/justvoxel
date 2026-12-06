@@ -656,9 +656,9 @@ func TestSetupCrashPublicationCommitsForwardWithoutStorageRollback(t *testing.T)
 			}
 			oldStorage := runAdminSetupStorageTransactionHelper
 			defer func() { runAdminSetupStorageTransactionHelper = oldStorage }()
-			runAdminSetupStorageTransactionHelper = func(context.Context, string, []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(context.Context, string, []byte) ([]byte, []byte, error) {
 				t.Fatal("commit-forward entered storage rollback")
-				return nil, nil
+				return nil, nil, nil
 			}
 			// Use an actual recovery journal with matching immutable operation binding.
 			_, store, op := setupRecoveryOperation(t, operationNeedsAttention, "runtime_rollback")

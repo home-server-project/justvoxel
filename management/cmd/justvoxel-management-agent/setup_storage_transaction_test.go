@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -57,7 +61,7 @@ func TestSetupStorageRequestCarriesNFSAndTransientSMBSecret(t *testing.T) {
 
 			old := runAdminSetupStorageTransactionHelper
 			defer func() { runAdminSetupStorageTransactionHelper = old }()
-			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, payload []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, payload []byte) ([]byte, []byte, error) {
 				body := string(payload)
 				for _, want := range []string{`"type":"` + tc.backupType + `"`, `"source":"` + tc.source + `"`} {
 					if !strings.Contains(body, want) {
@@ -72,9 +76,9 @@ func TestSetupStorageRequestCarriesNFSAndTransientSMBSecret(t *testing.T) {
 					t.Fatalf("SMB password value missing from helper payload: %s", body)
 				}
 				if action == "validate" {
-					return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+					return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 				}
-				return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+				return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 			}
 			if err := executeSetupStorage(context.Background(), store, operation.OperationID, plan, tc.password); err != nil {
 				t.Fatal(err)
@@ -102,7 +106,7 @@ func TestExecuteSetupLocalStorageSuccessLeavesRunningForLaterA5Stages(t *testing
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
 	actions := []string{}
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, payload []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, payload []byte) ([]byte, []byte, error) {
 		actions = append(actions, action)
 		body := string(payload)
 		if strings.Contains(strings.ToLower(body), "password") {
@@ -115,12 +119,12 @@ func TestExecuteSetupLocalStorageSuccessLeavesRunningForLaterA5Stages(t *testing
 		}
 		switch action {
 		case "validate":
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		case "apply":
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 		default:
 			t.Fatalf("unexpected action %q", action)
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 
@@ -145,11 +149,11 @@ func TestExecuteSetupLocalStoragePreflightFailureClosesWithoutMutation(t *testin
 	plan := systemSetupPlanForStorageTest(t)
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		if action != "validate" {
 			t.Fatalf("unexpected action after rejected preflight: %q", action)
 		}
-		return []byte(`{"ok":false,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes","error":"Reviewed local storage no longer matches the current appliance state."}`), nil
+		return []byte(`{"ok":false,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes","error":"Reviewed local storage no longer matches the current appliance state."}`), nil, nil
 	}
 	if err := executeSetupLocalStorage(context.Background(), store, operation.OperationID, plan); err == nil {
 		t.Fatal("expected rejected local-storage preflight")
@@ -169,11 +173,11 @@ func TestExecuteSetupLocalStorageRollbackFailureNeedsAttention(t *testing.T) {
 	plan := systemSetupPlanForStorageTest(t)
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		if action == "validate" {
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		}
-		return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"Storage rollback could not be completed safely; recovery evidence was preserved."}`), nil
+		return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"Storage rollback could not be completed safely; recovery evidence was preserved."}`), nil, nil
 	}
 	if err := executeSetupLocalStorage(context.Background(), store, operation.OperationID, plan); err == nil {
 		t.Fatal("expected storage rollback failure")
@@ -195,16 +199,108 @@ func TestSetupStorageHelperResponseIsStrict(t *testing.T) {
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
 	for _, output := range []string{
+		`{"ok":true,`,
+		"{\"phase\":\"\xff\",\"rollback_state\":\"not_started\"}",
+		`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started"}unexpected`,
 		`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes","unexpected":true}`,
 		`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"} {}`,
 		`{"ok":true,"applied":false,"phase":"","rollback_state":"not_started","rollback_result":"no_changes"}`,
 	} {
-		runAdminSetupStorageTransactionHelper = func(_ context.Context, _ string, _ []byte) ([]byte, error) {
-			return []byte(output), nil
+		runAdminSetupStorageTransactionHelper = func(_ context.Context, _ string, _ []byte) ([]byte, []byte, error) {
+			return []byte(output), nil, nil
 		}
 		if _, err := runSetupStorageTransactionAction(context.Background(), "validate", setupStorageValidateTimeout, request); err == nil {
 			t.Fatalf("invalid helper response accepted: %s", output)
 		}
+	}
+}
+
+func TestSetupStorageActionsShareRuntimeMountNamespace(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	t.Setenv("SETUP_TEST_HOST_MOUNT", filepath.Join(root, "host-mount"))
+	// The fixture only models PID 1's mount table. It executes no production
+	// helper and uses an invalid real-helper request for every action.
+	const nsenter = `#!/bin/sh
+[ "$1" = --mount=/proc/1/ns/mnt ] && [ "$2" = -- ] || exit 31
+case "$3" in
+    /usr/libexec/justvoxel/mjust/admin-setup-storage-transaction-json)
+        read -r request && [ "$request" = fixture ] || exit 32
+        case "$4" in
+            validate) printf '%s' '{"ok":true,"phase":"storage_preflight","rollback_state":"not_started"}' ;;
+            apply) : > "$SETUP_TEST_HOST_MOUNT"
+                printf '%s' '{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started"}' ;;
+            rollback|recover) printf '%s' '{"ok":true,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}' ;;
+            *) exit 33 ;;
+        esac ;;
+    /usr/libexec/justvoxel/mjust/instance-runtime-prerequisites)
+        [ "$4" = validate ] && [ "$8" = /var/mnt/justvoxel-data ] && [ -f "$SETUP_TEST_HOST_MOUNT" ] ;;
+    *) exit 34 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "nsenter"), []byte(nsenter), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	backend := instanceRuntimeBackend{command: instanceRuntimeCommand}
+	record := instanceRuntimeRecord{
+		Runtime: minecraftInstanceRuntimeConfig{ID: "jv-a1b2c3", UID: 1000, GID: 1000},
+		Storage: instanceRuntimeStorage{
+			Root: "/var/mnt/justvoxel-data", DataPath: "/var/mnt/justvoxel-data/minecraft-instances/jv-a1b2c3/data",
+			MountPoint: "/var/mnt/justvoxel-data", UUID: "11111111-2222-3333-4444-555555555555", Source: "/dev/vdb1",
+		},
+	}
+	if err := backend.storage(ctx, "validate", record); !errors.Is(err, errInstanceRuntimeStorageIdentity) {
+		t.Fatalf("runtime preflight before Setup applies the mount: %v", err)
+	}
+	for _, action := range []string{"validate", "apply", "rollback", "recover"} {
+		response, err := runSetupStorageTransactionPayload(ctx, action, setupStorageValidateTimeout, []byte("fixture\n"), "")
+		if err != nil || !response.OK {
+			t.Fatalf("%s: response=%#v err=%v", action, response, err)
+		}
+		if action == "apply" {
+			if err := backend.storage(ctx, "validate", record); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestSetupStorageRollbackSeparatesStderrFromJSON(t *testing.T) {
+	old := runAdminSetupStorageTransactionHelper
+	t.Cleanup(func() { runAdminSetupStorageTransactionHelper = old })
+	for _, tc := range []struct {
+		name, exitCode string
+	}{
+		{name: "successful rollback", exitCode: "0"},
+		{name: "failed process with success response", exitCode: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runAdminSetupStorageTransactionHelper = func(ctx context.Context, _ string, _ []byte) ([]byte, []byte, error) {
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `
+					printf '%s\n' '{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}'
+					printf '%s\n' 'diagnostic private password with spaces' >&2
+					exit "$1"
+				`, "fixture", tc.exitCode)
+				return captureSetupRuntimeTransactionOutput(cmd)
+			}
+			response, err := runSetupStorageTransactionAction(context.Background(), "rollback", setupStorageRollbackTimeout, setupStorageTransactionRequest{SMBPassword: "private password with spaces"})
+			diagnostic := response.Evidence["helper_stderr"]
+			if tc.exitCode == "0" {
+				if err != nil || !response.OK || response.RollbackResult != "rolled_back" {
+					t.Fatalf("response=%#v err=%v", response, err)
+				}
+			} else {
+				var helperErr *setupHelperExecutionError
+				if response.OK || !errors.As(err, &helperErr) {
+					t.Fatalf("response=%#v err=%v", response, err)
+				}
+				diagnostic = helperErr.Output
+			}
+			if !strings.Contains(diagnostic, "diagnostic") || strings.Contains(diagnostic, "private") || strings.ContainsAny(diagnostic, "\r\n") {
+				t.Fatalf("unsafe or missing diagnostic: %q", diagnostic)
+			}
+		})
 	}
 }
 
@@ -263,8 +359,8 @@ func TestSetupStorageHelperResponseCarriesStructuredEvidence(t *testing.T) {
 	}
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, _ string, _ []byte) ([]byte, error) {
-		return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":"","evidence":{"data_write_probe":"passed","backup_write_probe":"passed","transaction_mount_count":"0"}}`), nil
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, _ string, _ []byte) ([]byte, []byte, error) {
+		return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":"","evidence":{"data_write_probe":"passed","backup_write_probe":"passed","transaction_mount_count":"0"}}`), nil, nil
 	}
 	response, err := runSetupStorageTransactionAction(context.Background(), "apply", setupStorageApplyTimeout, request)
 	if err != nil {

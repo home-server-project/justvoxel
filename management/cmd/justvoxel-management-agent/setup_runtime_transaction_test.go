@@ -43,15 +43,15 @@ func TestExecuteSetupTransactionSuccess(t *testing.T) {
 	}()
 
 	events := []string{}
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		events = append(events, "storage:"+action)
 		switch action {
 		case "validate":
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		case "apply":
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 		default:
-			return nil, errors.New("unexpected storage action")
+			return nil, nil, errors.New("unexpected storage action")
 		}
 	}
 	runAdminSetupRuntimeTransactionHelper = func(_ context.Context, action string, payload []byte) ([]byte, []byte, error) {
@@ -105,17 +105,17 @@ func TestExecuteSetupTransactionCrashLoopRollsBackRuntimeBeforeStorage(t *testin
 	}()
 
 	events := []string{}
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		events = append(events, "storage:"+action)
 		switch action {
 		case "validate":
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		case "apply":
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 		case "rollback":
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 		default:
-			return nil, errors.New("unexpected storage action")
+			return nil, nil, errors.New("unexpected storage action")
 		}
 	}
 	runAdminSetupRuntimeTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
@@ -178,17 +178,17 @@ func TestExecuteSetupTransactionRuntimeRollbackFailureNeedsAttention(t *testing.
 			}()
 
 			storageRollbackCalled := false
-			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 				switch action {
 				case "validate":
-					return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+					return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 				case "apply":
-					return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+					return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 				case "rollback":
 					storageRollbackCalled = true
-					return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+					return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 				default:
-					return nil, errors.New("unexpected storage action")
+					return nil, nil, errors.New("unexpected storage action")
 				}
 			}
 			runAdminSetupRuntimeTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
