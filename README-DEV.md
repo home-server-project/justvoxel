@@ -76,6 +76,90 @@ The existing artifact verification, compatibility checks, and installation safet
 
 See [AGENTS.md](AGENTS.md#curseforge-distribution-permission-is-protected) for the authoritative development requirements.
 
+## Issue classification and triage
+
+Maintainers determine priority during triage based on verified impact, who is
+affected, and available workarounds. Reported impact helps inform triage and
+does not automatically assign a priority. Assign exactly one priority label to
+each triaged issue. Priority indicates urgency without promising a completion
+date. Feature requests may receive a higher priority when the evidence justifies it.
+
+| Priority | Criteria |
+| --- | --- |
+| `P0 - Critical` | Data loss, critical security vulnerability, or widespread system failure. |
+| `P1 - High` | Essential functionality broken with no reasonable workaround. |
+| `P2 - Medium` | Significant functional problem with limited impact or a workaround. |
+| `P3 - Low` | Minor bugs, usability problems, and noncritical improvements. |
+| `P4 - Backlog` | Optional enhancements, feature requests, and cosmetic improvements. |
+
+### Component labels
+
+Apply a label for each affected component. Multiple component labels may apply
+to a single issue.
+
+| Label | Scope |
+| --- | --- |
+| `Minecraft` | Server management and game runtime. |
+| `Plugins & Mods` | Catalogs, installation, and compatibility. |
+| `Minecraft Network` | Velocity, lobby, and connected servers. |
+| `WebUI` | Control Center functionality. |
+| `Management Agent` | Backend and Management API. |
+| `System` | Operating system and services. |
+| `Networking` | Network, VPN, tunneling, and routers. |
+| `Storage` | Disks, mounts, and data management. |
+| `Backup & Migration` | Backups, restore, import, and export. |
+| `Installer` | ISO, installation, and first boot. |
+| `HWS` | Physical hardware, UPS, and laptop controls. |
+| `VM` | Virtual machine edition. |
+| `AI & API` | MCP, REST, and external integrations. |
+
+### Cross-component labels
+
+| Label | Scope |
+| --- | --- |
+| `UX` | User experience and interface usability. |
+| `security` | Security-related work. |
+| `performance` | Speed and resource consumption. |
+| `regression` | Previously working functionality is broken. |
+| `translation` | Localization and language corrections. |
+| `build` | Image composition and packaging. |
+| `ci` | GitHub Actions and automation. |
+| `refactor` | Internal restructuring. |
+| `maintenance` | Dependencies and general maintenance. |
+
+The `regression` label identifies failures covered by the existing requirement
+to [preserve working functionality](#preserve-working-functionality).
+Report suspected security vulnerabilities privately using the instructions in
+[SECURITY.md](SECURITY.md).
+
+### Development status labels
+
+| Label | Meaning |
+| --- | --- |
+| `needs triage` | Awaiting maintainer assessment. |
+| `more info needed` | Additional diagnostics required. |
+| `confirmed` | Problem reproduced or verified. |
+| `in progress` | Someone is actively working on it. |
+| `testing required` | Implementation requires human validation. |
+| `PR opened` | A related pull request exists. |
+| `blocked` | Waiting for another change or dependency. |
+
+The normal lifecycle is New issue → Triage → Investigation → Implementation →
+Human validation → Resolution.
+
+Keep status labels aligned with verified progress and remove obsolete labels as
+the issue advances. Apply `confirmed` only after reproducing the problem or
+obtaining sufficient supporting evidence. Track implementation completion
+separately from runtime verification. Verify the outcome before marking an issue
+resolved. For appliance runtime changes, have a human validate the result in the
+affected environment.
+
+### Standard labels
+
+Keep the existing GitHub standard labels, including `bug`, `enhancement`,
+`documentation`, `accessibility`, `good first issue`, `help wanted`, `duplicate`,
+`invalid`, `question`, and `wontfix`.
+
 ## AI-assisted development
 
 AI-assisted development and contributions are welcome. Contributors are free to choose their preferred development tools, environment, and workflow.

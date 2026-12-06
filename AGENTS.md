@@ -202,6 +202,14 @@ If a relevant test fails because of an unrelated area, do not chase the failure 
 
 Avoid speculative cleanup and endless test-fix-test loops.
 
+## Issue classification and triage
+
+- Follow the priority definitions in the [developer guide](README-DEV.md#issue-classification-and-triage).
+- Base classifications on verified evidence. Distinguish reported severity from confirmed priority, identify affected components, and recognize regressions in previously working functionality.
+- Distinguish completed implementation from verified resolution. Never fabricate reproduction, validation, or testing results.
+- Change GitHub issue labels, assignments, or status only with authorization covering that specific action.
+- Follow the existing workflow for issue work. Propose the scope, obtain human approval, implement, and verify.
+
 ## Skills
 
 Repository-local skills live under `.agents/skills/`.

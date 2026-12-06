@@ -12,6 +12,9 @@ Choose the issue template that matches your bug report or use **Feature
 request** for a proposal. [Open the GitHub issue template chooser](https://github.com/home-server-project/justvoxel/issues/new/choose).
 For private vulnerability reporting, see [SECURITY.md](SECURITY.md).
 
+Maintainers determine issue priority and final classification during triage.
+See [Issue classification and triage](README-DEV.md#issue-classification-and-triage).
+
 ## Submit a change
 
 Open pull requests to upstream JustVoxel against the upstream `testing` branch.

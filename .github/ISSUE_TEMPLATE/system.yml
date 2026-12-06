@@ -1,6 +1,7 @@
 name: System problem
 description: Problem with JustVoxel itself, system services, hardware, storage, networking, or other system functionality.
 title: "[System]: "
+labels: ["bug", "System", "needs triage"]
 body:
   - type: checkboxes
     id: existing-issues
@@ -28,6 +29,20 @@ body:
         - Other system issue
     validations:
       required: true
+  - type: dropdown
+    id: reported-impact
+    attributes:
+      label: How seriously does this problem affect you?
+      description: Help maintainers understand the impact. Final priority is determined during triage.
+      options:
+        - System unusable or potential data loss
+        - Essential functionality unavailable
+        - Functionality affected, but a workaround exists
+        - Minor inconvenience or visual problem
+        - Not sure
+    validations:
+      required: false
+
   - type: textarea
     id: what-happened
     attributes:
