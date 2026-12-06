@@ -1649,6 +1649,9 @@ label.server-software-card>input[type=radio]{position:absolute;width:1px;min-wid
 .version-workspace-body .version-status-grid>.version-new-minecraft{grid-column:1 / -1;border-bottom:0}
 .version-workspace-body .version-new-minecraft strong{white-space:nowrap;overflow-wrap:normal}
 .version-workspace-body .version-operation-status{border:0;background:none;box-shadow:none}
+.version-workspace-body .version-recovery-notice[data-notification]{align-items:center;flex-wrap:wrap}
+.version-workspace-body .version-recovery-notice>span{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere}
+.version-workspace-body .version-recovery-notice>.action-row{margin:0 0 0 auto;padding:0;border:0;max-width:100%}
 @media(max-width:700px){.version-workspace-body .version-container-status{flex-wrap:wrap}.version-workspace-body .version-channel-row{grid-template-columns:repeat(2,minmax(0,1fr))}.version-workspace-body .version-new-minecraft strong{white-space:normal;overflow-wrap:anywhere}}
 @media(max-width:430px){.version-workspace-body .version-channel-row{grid-template-columns:minmax(0,1fr)}}
 

@@ -255,18 +255,19 @@ test('Bedrock Apply uses the matching review and asks for interruption only for 
   assert.equal(preference.consent, undefined);
 });
 
-test('Version status warns when unverified and keeps successful notices unchanged', () => {
+test('Version status has full-width green success and yellow compatibility notices', () => {
   const start = source.indexOf('        const panel = card(', source.indexOf('  const render = async'));
   const panelSource = source.slice(start, source.indexOf('        root.appendChild(panel);', start) + '        root.appendChild(panel);'.length);
   const reason = 'Server update information could not be verified. Try again later.';
-  for (const [stackState, detail, expectedClass] of [
-    ['unavailable', reason, 'notice warning'],
-    ['up_to_date', '', 'muted compact'],
-    ['updates_available', '', 'muted compact'],
+  for (const [stackState, detail, expectedClass, expectedText, crossplayEnabled] of [
+    ['unavailable', reason, 'notice warning', reason],
+    ['up_to_date', '', 'notice success', 'Your JustVoxel server is up to date. No action needed.'],
+    ['updates_available', '', 'notice success', 'Compatible server updates are ready to review.'],
+    ['updates_available', reason, 'notice warning', reason, true],
   ]) {
     const root = new Element('div');
     vm.runInNewContext(panelSource, {
-      root, status: {stack_state: stackState, reason: detail, minecraft_state: 'up_to_date', geyser_state: 'disabled', floodgate_state: 'disabled'},
+      root, status: {stack_state: stackState, reason: detail, minecraft_state: 'up_to_date', geyser_state: 'disabled', floodgate_state: 'disabled', crossplay_enabled: crossplayEnabled, crossplay_compatible: false},
       nativeBedrock: false, preferredPolicy: 'recommended', document: {createElement: tag => new Element(tag)},
       card: () => new Element('section'), line: (label, value) => Object.assign(new Element('div'), {textContent: label + ': ' + value}),
       stackLabel: value => value === 'disabled' ? 'Cross-play off' : value,
@@ -274,7 +275,8 @@ test('Version status warns when unverified and keeps successful notices unchange
     });
     const notice = root.all().find(node => node.tag === 'p');
     assert.equal(notice.className, expectedClass);
-    if (detail) assert.equal(notice.textContent, detail);
+    assert.equal(notice.textContent, expectedText);
+    assert.equal(notice.parent, root.children[0], 'notice is a full-width sibling of the version grid');
     assert.ok(root.all().some(node => node.textContent === 'Geyser: Cross-play off'));
   }
 });
@@ -327,7 +329,38 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
   for (const state of ['failed', 'needs_attention']) {
     const frame = context.operationFrame({state, status:'Actual persistent failure message.'});
     assert.match(frame.className, /is-failed/);
-    assert.equal(frame.children[1].textContent, 'Actual persistent failure message.');
+    assert.equal(assertOperationNotice(frame, 'error').textContent, 'Actual persistent failure message.');
+  }
+});
+test('Minecraft update started is limited to active operations and cleared by terminal polling', async () => {
+  const context = operationPresentation();
+  const root = new Element('div');
+  const state = new Element('p');
+  const started = 'Minecraft update started.';
+  Object.assign(context, {
+    root, content: new Element('div'), state, failed: false, ticket: 1, sequence: 1,
+    initializePreview: undefined, settleSelectChange: async () => {},
+    justVoxelSelectionGeneration: {version: 0}, URLSearchParams, updateOperation: '', completedOperation: null,
+    request: async () => ({operation: context.operation}),
+    render: async message => assert.equal(message, ''),
+  });
+  const start = source.indexOf('      await settleSelectChange();\n      if (ticket !== sequence) return;\n      content.replaceChildren(root);');
+  const finish = source.slice(start, source.indexOf('    } catch (failure)', start));
+  const watcher = source.slice(source.indexOf('  const watchUpdate ='), source.indexOf('  // Let the native select'));
+  vm.runInContext(watcher + '\nglobalThis.watch = watchUpdate;', context);
+  for (const operationState of ['running', 'failed', 'needs_attention', 'succeeded', 'resolved', null]) {
+    context.operation = operationState ? {operation_id: 'current', state: operationState} : null;
+    context.pending = {operation: context.operation};
+    context.message = started;
+    await vm.runInContext('(async () => {\n' + finish + '\n})()', context);
+    assert.equal(state.textContent, operationState === 'running' ? started : '');
+    assert.equal(state.dataset.notification, operationState === 'running' ? 'busy' : undefined);
+    if (operationState && operationState !== 'running') {
+      // Also clear the plain startup message from an earlier rendition.
+      state.textContent = started;
+      await context.watch('current');
+      assert.equal(state.textContent, '');
+    }
   }
 });
 
@@ -465,8 +498,9 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
     const context = vm.createContext({
       root, pending:{operation:{operation_id:'persisted',state:'needs_attention',status:'Recovery evidence retained.'}},
       confirmedOperation:null,completedOperation:null,updateOperation:'',csrf:'csrf',URLSearchParams,state:{},
+      selection:0, justVoxelSelectionGeneration:{version:0},
       document:{createElement:tag=>new Element(tag)},
-      operationFrame:operation => { const panel=new Element('section'); panel.textContent=operation.status; return panel; },
+      card:() => new Element('section'), operationKinds:new Map(),
       request: async (url, options) => {
         calls.push({url, body: options.body});
         if (outcome === 'error') throw new Error('Verification failed.');
@@ -475,9 +509,21 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       render:async message=>calls.push({message}),
       watchUpdate:id=>calls.push({watch:id}),
     });
-    vm.runInContext(source.slice(start,end),context);
+    vm.runInContext(operationFrameSource + source.slice(start,end),context);
     const acknowledge = root.all().find(node=>node.tag==='button');
     assert.equal(acknowledge.textContent,'Keep current version');
+    const frame = root.children[0];
+    const notice = assertOperationNotice(frame, 'error');
+    assert.deepEqual(frame.children, [notice]);
+    assert.equal(notice.children[0].textContent, 'Recovery evidence retained.');
+    assert.equal(acknowledge.parent.className, 'action-row');
+    assert.equal(acknowledge.parent.parent, notice);
+    assert.match(cssRule('.version-workspace-body .version-recovery-notice[data-notification]'), /flex-wrap:wrap/);
+    assert.match(cssRule('.version-workspace-body .version-recovery-notice>.action-row'), /margin:0 0 0 auto/);
+    context.justVoxelSelectionGeneration.version++;
+    await acknowledge.listeners.click();
+    assert.equal(calls.length, 0);
+    context.justVoxelSelectionGeneration.version--;
     await acknowledge.listeners.click();
     assert.equal(calls[0].url,'/api/version/workspace/update');
     assert.equal(calls[0].body.get('operation_id'),'persisted');

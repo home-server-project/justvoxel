@@ -1,14 +1,87 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestJavaVersionLogsOriginalAndRecoveryFailuresWithoutRawOutput(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	output := strings.Join([]string{
+		"RCON_PASSWORD=example-secret",
+		"PRIVATE_ENV_VALUE=original-raw-env",
+		"ERROR: Minecraft candidate startup failed (exit 23).",
+		minecraftVersionRecoveryMarker,
+		"Authorization: Bearer example-token",
+		"ERROR: http://user:private-url-password@example.test",
+		"ERROR: Minecraft rollback startup failed (exit 24).",
+		"ERROR: previous runtime recovery is incomplete; operation requires attention. Recovery files: /tmp/private-recovery-location",
+	}, "\n")
+	logMinecraftVersionFailure("jv-a1b2c3", output, 23)
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 2 ||
+		!strings.Contains(lines[0], "update failed for jv-a1b2c3 (exit 23)") ||
+		!strings.Contains(lines[0], "candidate startup failed (exit 23)") ||
+		!strings.Contains(lines[1], "recovery failed for jv-a1b2c3") ||
+		!strings.Contains(lines[1], "rollback startup failed (exit 24)") {
+		t.Fatalf("expected separate update and recovery diagnostics: %q", logs.String())
+	}
+	for _, private := range []string{"example-secret", "original-raw-env", "example-token", "private-url-password", "private-recovery-location"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatalf("private diagnostic value leaked: %q", private)
+		}
+	}
+	logs.Reset()
+	original, _, _ := strings.Cut(output, minecraftVersionRecoveryMarker)
+	logMinecraftVersionFailure("jv-a1b2c3", original+minecraftVersionRecoveryMarker+"\n", 23)
+	if strings.Contains(logs.String(), "recovery failed") {
+		t.Fatal("successful rollback reported as a recovery failure")
+	}
+}
+
+func TestJavaVersionLockLossKeepsMaintenanceReservedWithoutVerification(t *testing.T) {
+	fixture := newFailedUpdateSafetyFixture(t, "healthy")
+	fixture.beforeCommand = func(context.Context) {
+		t.Fatal("attempted runtime verification after losing the maintenance lock")
+	}
+	oldRun := runMinecraftStackUpdate
+	t.Cleanup(func() { runMinecraftStackUpdate = oldRun })
+	s := surfaceTestServer(t, roleAdministrator)
+	s.operations = openTestOperationStore(t)
+	journal, _, err := s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, fixture.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMinecraftStackUpdate = func(ctx context.Context, _ string, _ bool, _, _ string) error {
+		reservation, _ := ctx.Value(minecraftVersionReservationKey{}).([]*os.File)
+		if len(reservation) != 4 || reservation[0] != s.operations.lockFile ||
+			reservation[1] != s.operations.restoreLockFile || reservation[2] != s.operations.dataMigrationLockFile ||
+			reservation[3] != s.operations.migrationLockFile {
+			t.Fatal("worker did not retain the existing reservation")
+		}
+		assertStartupUpdateLocks(t, s.operations, true)
+		return &minecraftStackMaintenanceError{message: "Previous server recovery is incomplete.", lockLost: true}
+	}
+	err = executeMinecraftStackUpdate(context.Background(), s, journal.OperationID, minecraftStackUpdateRequest{
+		InstanceID: fixture.id, PlanFingerprint: testMinecraftResetFingerprint,
+	}, session{})
+	current, readErr := s.operations.currentMinecraftMaintenance()
+	if err == nil || readErr != nil || current == nil || current.State != operationNeedsAttention || current.Stage != "update_failed" {
+		t.Fatalf("lock loss did not preserve the active recovery journal: %+v %v %v", current, err, readErr)
+	}
+	assertStartupUpdateLocks(t, s.operations, true)
+}
 
 func TestMinecraftStackStatusStatesAndPrivateArtifactMetadata(t *testing.T) {
 	whitelistSurfaceFixture(t)

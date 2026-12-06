@@ -58,8 +58,8 @@ if (versionLauncher && versionDialog) {
     const container = kind === "container";
     const warning = container && succeeded && operation.status?.includes("previous-image history needs attention");
     const variant = warning ? "warning" : failed ? "error" : succeeded || resolved ? "success" : "busy";
-    const heading = container ? "" : succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : jvT("ui.20aaf566fb86")
-      : failed ? jvT("ui.6f8f3eb32fa4") : resolved ? jvT("ui.9ca3ce3d4866") : jvT("ui.b852972dcfed");
+    const heading = container || failed ? "" : succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : jvT("ui.20aaf566fb86")
+      : resolved ? jvT("ui.9ca3ce3d4866") : jvT("ui.b852972dcfed");
     let text = operation.status || (failed ? jvT("ui.797a6281f280") : variant === "busy" ? jvT("ui.d17ed1a46e05") : "");
     if (container) {
       if (succeeded) text = warning ? jvT("ui.bc08501e054c") : jvT("ui.d5573785cee5");
@@ -75,6 +75,18 @@ if (versionLauncher && versionDialog) {
     progress.appendChild(notice);
     return progress;
   };
+  const placeRecoveryAction = (progress, button) => {
+    const notice = document.createElement("div");
+    jvNotify(notice, "error", progress.firstChild.textContent);
+    const message = document.createElement("span");
+    message.textContent = notice.textContent;
+    const actions = document.createElement("div");
+    actions.className = "action-row";
+    actions.appendChild(button);
+    notice.classList.add("version-recovery-notice");
+    notice.replaceChildren(message, actions);
+    progress.replaceChildren(notice);
+  };
   const watchUpdate = async (id, selection = globalThis.justVoxelSelectionGeneration.version) => {
     if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
     updateOperation = id;
@@ -89,7 +101,7 @@ if (versionLauncher && versionDialog) {
         progress.className = refreshed.className;
         progress.replaceChildren(...refreshed.children);
       }
-      if (state.dataset.notification === "busy") jvNotify(state);
+      if (state.dataset.notification === "busy" || state.textContent === jvT("ui.4c22f03fc5d1")) jvNotify(state);
       if (["succeeded", "resolved", "needs_attention", "failed"].includes(operation.state)) {
         updateOperation = "";
         completedOperation = operation;
@@ -234,7 +246,7 @@ if (versionLauncher && versionDialog) {
           if (!result.operation?.operation_id) throw new Error(jvT("ui.95e6869063f9"));
           review.remove();
           updateOperation = result.operation.operation_id;
-          await render(jvT("ui.4c22f03fc5d1"));
+          await render(jvT("ui.4c22f03fc5d1"), result.operation);
           watchUpdate(result.operation.operation_id, selection);
           return;
         } catch (failure) {
@@ -279,7 +291,7 @@ if (versionLauncher && versionDialog) {
   let containerCompleted = null;
   let containerSubmitted = null;
   const containerLabel = (value) => ({ up_to_date: jvT("ui.ce29b7f85b9e"), update_available: jvT("ui.ff8b555d818f"), image_missing: jvT("ui.146af0ad069a"), restart_needed: jvT("ui.b46871152667"), unavailable: jvT("ui.9f52572c6702") })[value] || jvT("ui.9f52572c6702");
-  const renderContainer = async (ticket, selection, message, failed) => {
+  const renderContainer = async (ticket, selection, message, failed, confirmedOperation = completedOperation) => {
     const current = () => ticket === sequence && selection === globalThis.justVoxelSelectionGeneration.version && currentTab === "container";
     const root = document.createElement("div"); root.className = "version-container-workspace";
     const panel = card(jvT("ui.05026dd1de3c"));
@@ -636,7 +648,7 @@ if (versionLauncher && versionDialog) {
           historyActions.replaceChildren(...(operation.state === "needs_attention" ? [stop, acknowledge] : [acknowledge]));
         } else if (!["succeeded", "resolved"].includes(operation.state)) void watch(operation.operation_id);
       }
-      const reviewedOperation = reviewedPending.operation || completedOperation;
+      const reviewedOperation = reviewedPending.operation || confirmedOperation;
       if (reviewedOperation) {
         const reviewedProgress = operationFrame(reviewedOperation);
         progress.appendChild(reviewedProgress);
@@ -655,11 +667,13 @@ if (versionLauncher && versionDialog) {
               completedOperation = null; await render();
             } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
           });
-          reviewedProgress.appendChild(acknowledge);
+          placeRecoveryAction(reviewedProgress, acknowledge);
         } else if (unresolved && !updateOperation) void watchUpdate(reviewedOperation.operation_id, selection);
       }
       sync();
-      if (message || state.dataset.notification === "busy") jvNotify(state, failed ? "error" : "", message);
+      const starting = message === jvT("ui.4c22f03fc5d1");
+      if (starting && (!reviewedPending.operation || ["succeeded", "resolved", "needs_attention", "failed", "rolled_back"].includes(reviewedPending.operation.state))) message = "";
+      if (message || state.dataset.notification === "busy") jvNotify(state, starting ? "busy" : failed ? "error" : "", message);
     } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); statusLine.replaceChildren(...line(jvT("ui.920e413c7d41"), jvT("ui.9f52572c6702")).children); }
   };
 
@@ -669,7 +683,7 @@ if (versionLauncher && versionDialog) {
     jvNotify(state, "busy", jvT("ui.a7d51be33cff"));
     await settleSelectChange();
     if (ticket !== sequence) return;
-    if (currentTab === "container") return renderContainer(ticket, selection, message, failed);
+    if (currentTab === "container") return renderContainer(ticket, selection, message, failed, confirmedOperation);
     try {
       const [settings, status, pending] = await Promise.all([
         request("/api/minecraft/workspace/settings"), request(statusURL()),
@@ -692,6 +706,7 @@ if (versionLauncher && versionDialog) {
           acknowledge.type = "button";
           acknowledge.textContent = jvT("ui.3ae61697a3ce");
           acknowledge.addEventListener("click", async () => {
+            if (selection !== globalThis.justVoxelSelectionGeneration.version || acknowledge.disabled) return;
             acknowledge.disabled = true;
             try {
               const body = new URLSearchParams({ csrf, acknowledge: "yes", operation_id: operation.operation_id });
@@ -700,7 +715,7 @@ if (versionLauncher && versionDialog) {
               await render(result.operation?.state === "rolling_back" ? "" : jvT("ui.ba2e340be87a"));
             } catch (failure) { if (failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
           });
-          progress.appendChild(acknowledge);
+          placeRecoveryAction(progress, acknowledge);
         } else if (!["succeeded", "resolved"].includes(operation.state) && !updateOperation) {
           watchUpdate(operation.operation_id);
         }
@@ -723,9 +738,10 @@ if (versionLauncher && versionDialog) {
         }
         panel.appendChild(grid);
         const compatibility = document.createElement("p");
-        const unverified = status.stack_state === "unavailable";
-        compatibility.className = unverified || (status.crossplay_enabled && !status.crossplay_compatible) ? "notice warning" : "muted compact";
-        compatibility.textContent = status.reason || (status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : jvT("ui.24be41e9e99d"));
+        const unverified = status.stack_state === "unavailable" || (status.crossplay_enabled && !status.crossplay_compatible);
+        const success = status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : "";
+        compatibility.className = unverified ? "notice warning" : success ? "notice success" : "muted compact";
+        compatibility.textContent = (!unverified && success) || (status.reason && jvS(status.reason)) || jvT("ui.24be41e9e99d");
         panel.appendChild(compatibility);
         root.appendChild(panel);
       }
@@ -795,14 +811,16 @@ if (versionLauncher && versionDialog) {
         form.querySelector("[data-version-specific]").hidden = form.elements.policy.value !== "pinned";
         form.elements.version.required = form.elements.policy.value === "pinned";
       }
-      if (pending.operation) {
+      if (pending.operation || (operation && !["succeeded", "resolved"].includes(operation.state))) {
         root.querySelectorAll("form input, form select, form button").forEach((control) => { control.disabled = true; });
       }
       await settleSelectChange();
       if (ticket !== sequence) return;
       content.replaceChildren(root);
       initializePreview?.();
-      jvNotify(state, failed ? "error" : "", operation && message === operation.status ? "" : message);
+      const starting = message === jvT("ui.4c22f03fc5d1");
+      if (starting && (!pending.operation || ["succeeded", "resolved", "needs_attention", "failed", "rolled_back"].includes(pending.operation.state))) message = "";
+      jvNotify(state, starting ? "busy" : failed ? "error" : "", operation && message === operation.status ? "" : message);
     } catch (failure) { if (failure.staleSelection) return; if (ticket === sequence) jvNotify(state, "warning", failure.message); }
   };
   window.addEventListener("justvoxel:server-selection-changed", (event) => {

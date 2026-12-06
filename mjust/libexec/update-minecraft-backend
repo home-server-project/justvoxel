@@ -4,6 +4,31 @@ source /usr/libexec/justvoxel/mjust/common.sh
 source /usr/libexec/justvoxel/mjust/update-policy.sh
 require_root
 [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || { echo 'ERROR: first-run Setup or its recovery is active.' >&2; exit 1; }
+reserve_maintenance_operation() {
+    local directory="${JV_SETUP_IN_PROGRESS%/*}" lock old_umask
+    # The Agent passes its existing operation lock descriptors. Direct root
+    # callers take those same locks themselves.
+    if [[ /dev/fd/3 -ef ${directory}/setup.lock &&
+          /dev/fd/4 -ef ${directory}/restore.lock &&
+          /dev/fd/5 -ef ${directory}/data-migration.lock &&
+          /dev/fd/6 -ef ${directory}/server-migration.lock ]]; then
+        flock -n 3 && flock -n 4 && flock -n 5 && flock -n 6
+        return
+    fi
+    for lock in setup restore data-migration server-migration; do
+        [[ ! -L ${directory}/${lock}.lock ]] || return 1
+    done
+    old_umask="$(umask)"
+    umask 0077
+    exec 5>>"${directory}/setup.lock" 6>>"${directory}/restore.lock" \
+        7>>"${directory}/data-migration.lock" 8>>"${directory}/server-migration.lock" || return 1
+    umask "${old_umask}"
+    flock -n 5 && flock -n 6 && flock -n 7 && flock -n 8
+}
+if ! reserve_maintenance_operation; then
+    echo 'ERROR: another JustVoxel maintenance operation is already running.' >&2
+    exit 1
+fi
 exec 9>"${JV_MAINTENANCE_LOCK}"
 if ! flock -n 9; then
     echo 'ERROR: another JustVoxel maintenance operation is already running.' >&2
@@ -223,10 +248,31 @@ config_only=no
 game_config_changed=no
 component_staging="$(mktemp -d)"
 
+start_selected_server() {
+    local phase="$1" rc=0
+    # ExecStartPre needs the runtime lock. The operation reservation stays held.
+    if ! flock -u 9; then
+        trap - EXIT
+        echo 'ERROR: Unable to release maintenance lock for startup; operation requires attention.' >&2
+        exit "${2:-1}"
+    fi
+    systemctl start "${JV_INSTANCE_UNIT}" || rc=$?
+    if (( rc != 0 )); then
+        printf 'ERROR: Minecraft %s startup failed (exit %d).\n' "${phase}" "${rc}" >&2
+    fi
+    if ! flock -w 5 9; then
+        trap - EXIT
+        echo 'ERROR: Unable to reacquire maintenance lock; operation requires attention.' >&2
+        exit "${2:-$(( rc == 0 ? 1 : rc ))}"
+    fi
+    return "${rc}"
+}
+
 cleanup() {
     local result=$? recovery_ok=yes
     trap - EXIT
     if (( result != 0 )) && [[ ${maintenance_started} == yes ]]; then
+        echo 'Starting previous Minecraft runtime recovery.' >&2
         # Never replace JARs underneath a running failed runtime.
         if [[ ${config_only} == yes ]]; then
             MINECRAFT_VERSION_MODE="${old_game_mode}"
@@ -270,7 +316,12 @@ cleanup() {
                 recovery_ok=no
             fi
             if [[ ${recovery_ok} == yes && ${was_active} == yes ]]; then
-                if ! systemctl start "${JV_INSTANCE_UNIT}" || ! wait_for_rcon 900 || [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) != "${old_running_id:-${old_local_id}}" ]] || ! verify_runtime "${old_game_version}"; then recovery_ok=no; fi
+                if ! start_selected_server rollback "${result}"; then
+                    recovery_ok=no
+                elif ! wait_for_rcon 900 || [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) != "${old_running_id:-${old_local_id}}" ]] || ! verify_runtime "${old_game_version}"; then
+                    echo 'ERROR: Previous Minecraft runtime verification failed.' >&2
+                    recovery_ok=no
+                fi
             fi
         fi
         if [[ ${recovery_ok} != yes ]]; then
@@ -438,7 +489,7 @@ render_runtime
 
 # A startup pass refreshes ViaVersion through the existing Modrinth integration.
 # Stopped servers start temporarily for verification, then return to stopped.
-systemctl start "${JV_INSTANCE_UNIT}"
+start_selected_server candidate
 if ! wait_for_rcon 900; then
     echo 'ERROR: Minecraft did not become ready after the update.' >&2
     echo "Previous image ID retained for rollback: ${old_running_id:-${old_local_id:-unknown}}" >&2
@@ -451,7 +502,11 @@ if [[ ${new_running_id} != ${new_local_id} ]]; then
     exit 1
 fi
 
-verify_runtime "${latest_mc}"
+verify_runtime "${latest_mc}" || {
+    verification_result=$?
+    echo 'ERROR: Candidate Minecraft runtime verification failed.' >&2
+    exit "${verification_result}"
+}
 if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
     jv_crossplay_verify "${component_staging}"
 fi

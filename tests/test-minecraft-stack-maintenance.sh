@@ -72,7 +72,27 @@ podman() {
 systemctl() {
     if [[ $1 == is-active ]]; then [[ $(cat "${FIXTURE}/service") == active ]]; return; fi
     if [[ $1 == stop ]]; then printf stopped > "${FIXTURE}/service"; printf stop >> "${FIXTURE}/actions"; return 0; fi
-    if [[ $1 == start ]]; then printf active > "${FIXTURE}/service"; printf start >> "${FIXTURE}/actions";
+    if [[ $1 == start ]]; then
+        if [[ ${CHECK_HANDOFF:-no} == yes ]]; then
+            local phase=candidate lock rc
+            [[ ! -e ${FIXTURE}/rollback-started ]] || phase=rollback
+            # Model ExecStartPre with its own open description of the real lock.
+            flock -w 1 "${FIXTURE}/lock" true || return 90
+            for lock in setup restore data-migration server-migration; do
+                rc=0
+                flock -n -E 42 "${FIXTURE}/${lock}.lock" true || rc=$?
+                [[ ${rc} == 42 ]] || return 91
+            done
+            printf '%s\n' "${phase}" >> "${FIXTURE}/startup-handoffs"
+            if [[ ${BLOCK_REACQUIRE:-} == "${phase}" ]]; then
+                # A separate open description holds the lock past the worker's
+                # reacquire deadline and is closed when the fixture worker exits.
+                exec {fixture_blocker}>>"${FIXTURE}/lock"
+                flock -n "${fixture_blocker}" || return 92
+            fi
+            if [[ ${FAIL_CANDIDATE_START:-no} == yes && ${phase} == candidate ]]; then return 23; fi
+        fi
+        printf active > "${FIXTURE}/service"; printf start >> "${FIXTURE}/actions"
         if [[ ${IMAGE_CHANGE:-no} == yes ]]; then
             # Start the published digest, independently of its channel alias.
             podman image inspect "$(cat "${FIXTURE}/published-image-ref")" --format '{{.Id}}' > "${FIXTURE}/running-image" || return 1
@@ -142,6 +162,11 @@ cat > "${fixture_dir}/verify" <<'STUB'
 [[ $# == 3 && $1 == --instance && $2 == jv-fixture1 ]] || exit 1
 shift 2
 [[ $1 == 26.2 && $(cat "${FIXTURE}/service") == active ]] || exit 1
+if [[ ${CHECK_HANDOFF:-no} == yes ]]; then
+    rc=0
+    flock -n -E 42 "${FIXTURE}/lock" true || rc=$?
+    [[ ${rc} == 42 ]] || exit 93
+fi
 if [[ ${IMAGE_CHANGE:-no} == yes && $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == old-geyser && $(cat "${DATA_PATH}/plugins/floodgate-spigot.jar") == old-floodgate ]]; then
     # Verify the restored runtime separately from an injected new-runtime failure.
     [[ $(cat "${FIXTURE}/running-image") == old-image && $(cat "${FIXTURE}/software") == paper ]] || exit 1
@@ -242,10 +267,66 @@ reset_runtime() {
     rm -f -- "${fixture_dir}/actions" "${fixture_dir}/podman-actions" "${fixture_dir}/config-actions" "${fixture_dir}/version" "${fixture_dir}/downloads" "${fixture_dir}/rollback-started" "${fixture_dir}/status-read" "${fixture_dir}/image-tag" "${fixture_dir}/pulled" "${fixture_dir}/render-failed"
     printf old-image > "${fixture_dir}/running-image"
     rm -f -- "${fixture_dir}/state-install" "${fixture_dir}/image-removed"
+    rm -f -- "${fixture_dir}/startup-handoffs"
 }
 assert_preserved() {
     [[ $(sha256sum "${DATA_PATH}/plugins/KeepMe.jar" "${DATA_PATH}/plugins/Geyser-Spigot/config.yml" "${DATA_PATH}/plugins/floodgate/config.yml" "${DATA_PATH}/plugins/floodgate/key.pem" "${DATA_PATH}/plugins/ViaVersion/config.yml") == "${preserved}" ]]
 }
+# Candidate verification runs with the runtime lock, and a stopped server
+# returns to stopped after the temporary verification startup.
+for initial in active stopped; do
+    reset_runtime "${initial}"
+    CHECK_HANDOFF=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+    [[ $(cat "${fixture_dir}/service") == "${initial}" ]]
+    [[ $(cat "${fixture_dir}/actions") == *startverified* ]]
+done
+# Model the Agent's four retained locks and their inherited descriptors.
+reset_runtime active
+(
+    exec 10>>"${fixture_dir}/setup.lock" 11>>"${fixture_dir}/restore.lock" \
+        12>>"${fixture_dir}/data-migration.lock" 13>>"${fixture_dir}/server-migration.lock"
+    flock -n 10 && flock -n 11 && flock -n 12 && flock -n 13
+    if bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"; then
+        echo 'A direct update bypassed the Agent operation reservation' >&2; exit 1
+    fi
+    [[ ! -e ${fixture_dir}/status-read && ! -e ${fixture_dir}/actions ]]
+    CHECK_HANDOFF=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" 3>&10 4>&11 5>&12 6>&13
+    [[ $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+    [[ $(cat "${fixture_dir}/actions") == *startverified* ]]
+    rc=0
+    flock -n -E 42 "${fixture_dir}/setup.lock" true || rc=$?
+    [[ ${rc} == 42 ]]
+)
+# Keep the original systemctl status after a separately verified rollback.
+reset_runtime active
+rc=0
+IMAGE_CHANGE=yes CHECK_HANDOFF=yes FAIL_CANDIDATE_START=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+[[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == $'candidate\nrollback' ]]
+[[ $(cat "${fixture_dir}/actions") == *startrollback-verified && $(cat "${fixture_dir}/service") == active ]]
+[[ $(cat "${fixture_dir}/running-image") == old-image ]]
+grep -Fq 'Minecraft candidate startup failed (exit 23).' "${fixture_dir}/output"
+! grep -q 'operation requires attention' "${fixture_dir}/output"
+assert_preserved
+
+for phase in candidate rollback; do
+    reset_runtime active
+    rc=0
+    IMAGE_CHANGE=yes CHECK_HANDOFF=yes FAIL_CANDIDATE_START=yes BLOCK_REACQUIRE="${phase}" bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+    grep -Fq 'Unable to reacquire maintenance lock; operation requires attention.' "${fixture_dir}/output"
+    if [[ ${phase} == candidate ]]; then
+        [[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+        [[ $(cat "${fixture_dir}/actions") == backuprender && ! -e ${fixture_dir}/rollback-started ]]
+        [[ $(cat "${fixture_dir}/config-actions") == config ]]
+    else
+        [[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == $'candidate\nrollback' ]]
+        [[ $(cat "${fixture_dir}/actions") == backuprenderstoprenderstart ]]
+        [[ $(cat "${fixture_dir}/config-actions") == configconfig ]]
+    fi
+    ! grep -q 'maintenance completed' "${fixture_dir}/output"
+    flock -n "${fixture_dir}/lock" true
+    assert_preserved
+done
 for initial in active stopped; do
     reset_runtime "${initial}"
     bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,57 @@ type minecraftStackUpdateRequest struct {
 	PlanFingerprint           string `json:"plan_fingerprint"`
 	ConfirmPlayers            bool   `json:"confirm_players"`
 	PreserveVersionPreference bool   `json:"preserve_version_preference,omitempty"`
+}
+
+type minecraftVersionReservationKey struct{}
+
+const minecraftVersionRecoveryMarker = "Starting previous Minecraft runtime recovery."
+const minecraftVersionLockLost = "ERROR: Unable to reacquire maintenance lock; operation requires attention."
+const minecraftVersionUnlockFailed = "ERROR: Unable to release maintenance lock for startup; operation requires attention."
+
+var minecraftVersionStartupFailure = regexp.MustCompile(`^ERROR: Minecraft (candidate|rollback) startup failed \(exit [0-9]{1,3}\)\.$`)
+
+// Select fixed failure evidence from the command output. Player responses,
+// environment assignments and arbitrary subprocess output stay out of logs.
+func minecraftVersionFailureDetails(output string) string {
+	var details []string
+	for _, line := range strings.Split(output, "\n") {
+		if summary, _, ok := strings.Cut(line, " Recovery files: "); ok {
+			line = summary
+		}
+		switch line {
+		case minecraftVersionLockLost, minecraftVersionUnlockFailed,
+			"ERROR: another JustVoxel maintenance operation is already running.",
+			"ERROR: Minecraft did not become ready after the update.",
+			"ERROR: Minecraft is not running the newly selected local image.",
+			"ERROR: Candidate Minecraft runtime verification failed.",
+			"ERROR: Minecraft could not be stopped for rollback; operation requires attention.",
+			"ERROR: managed Geyser/Floodgate rollback failed; previous runtime was not restored; operation requires attention.",
+			"ERROR: Previous Minecraft runtime verification failed.",
+			"ERROR: previous runtime recovery is incomplete; operation requires attention.":
+		default:
+			if !minecraftVersionStartupFailure.MatchString(line) {
+				continue
+			}
+		}
+		details = append(details, sanitizeOperationTrace(line, nil))
+		if len(details) == 8 {
+			break
+		}
+	}
+	return strings.Join(details, " ")
+}
+
+func logMinecraftVersionFailure(id string, output string, exitCode int) {
+	original, recovery, _ := strings.Cut("\n"+output, "\n"+minecraftVersionRecoveryMarker+"\n")
+	detail := minecraftVersionFailureDetails(original)
+	if detail == "" {
+		detail = "Server update stopped before completion."
+	}
+	log.Printf("Minecraft Version update failed for %s (exit %d): %s", id, exitCode, detail)
+	if detail := minecraftVersionFailureDetails(recovery); detail != "" {
+		log.Printf("Minecraft Version recovery failed for %s: %s", id, detail)
+	}
 }
 
 var runMinecraftStackUpdate = func(ctx context.Context, fingerprint string, confirmPlayers bool, serverType, imageTag string) error {
@@ -42,11 +95,15 @@ var runMinecraftStackUpdate = func(ctx context.Context, fingerprint string, conf
 			args = append([]string{"--save-version-preference"}, args...)
 		}
 	}
-	if id, ok := ctx.Value(instanceVersionKey{}).(string); ok {
+	id, _ := ctx.Value(instanceVersionKey{}).(string)
+	if id != "" {
 		args = append([]string{"--instance", id}, args...)
 	}
 	// Output stays privileged; the operation journal exposes appliance messages.
 	command := exec.CommandContext(ctx, "/usr/libexec/justvoxel/mjust/update-minecraft-backend", args...)
+	if reservation, ok := ctx.Value(minecraftVersionReservationKey{}).([]*os.File); ok {
+		command.ExtraFiles = reservation
+	}
 	if exact, _ := ctx.Value(switchWorkerKey{}).(bool); exact {
 		content, _ := ctx.Value(switchContentKey{}).(string)
 		build, _ := ctx.Value(switchPufferfishBuildKey{}).(int)
@@ -72,7 +129,18 @@ var runMinecraftStackUpdate = func(ctx context.Context, fingerprint string, conf
 	case strings.Contains(text, "review again"):
 		message = "Server update information changed. Review updates again before applying."
 	}
-	return &minecraftStackMaintenanceError{message: message}
+	exitCode := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		exitCode = exitErr.ExitCode()
+	}
+	logMinecraftVersionFailure(id, text, exitCode)
+	outputLines := "\n" + text
+	return &minecraftStackMaintenanceError{
+		message:  message,
+		lockLost: strings.Contains(outputLines, "\n"+minecraftVersionLockLost+"\n") ||
+			strings.Contains(outputLines, "\n"+minecraftVersionUnlockFailed+"\n"),
+	}
 }
 
 func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +299,8 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	if request.NativeBedrock {
 		err = instanceRuntimes.bedrockVersionUpdate(ctx, journal, request)
 	} else {
+		reservation := []*os.File{s.operations.lockFile, s.operations.restoreLockFile, s.operations.dataMigrationLockFile, s.operations.migrationLockFile}
+		ctx = context.WithValue(ctx, minecraftVersionReservationKey{}, reservation)
 		err = runMinecraftStackUpdate(ctx, request.PlanFingerprint, request.ConfirmPlayers, request.ServerType, request.ImageTag)
 	}
 	success := err == nil
@@ -239,21 +309,25 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	} else if err != nil {
 		message := "Server update stopped. Review Minecraft state before continuing."
 		var safe *minecraftStackMaintenanceError
+		lockLost := false
 		if errors.As(err, &safe) {
 			message = safe.message
+			lockLost = safe.lockLost
 		}
 		if _, transitionErr := s.operations.transition(operationID, operationNeedsAttention, "update_failed", message); transitionErr != nil {
 			return errors.Join(err, transitionErr)
 		}
-		// A stopped update remains a failure even when its current runtime is safe.
-		verifyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		verifyErr := verifyMinecraftFailedUpdateSafeToRelease(verifyCtx, request.InstanceID)
-		cancel()
-		var transitionErr error
-		if verifyErr == nil {
-			_, transitionErr = s.operations.transition(operationID, operationResolved, "resolved", "Server update stopped. Already-running committed runtime independently verified and kept automatically. No update was retried.")
+		if !lockLost {
+			// A stopped update remains a failure even when its current runtime is safe.
+			verifyCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			verifyErr := verifyMinecraftFailedUpdateSafeToRelease(verifyCtx, request.InstanceID)
+			cancel()
+			var transitionErr error
+			if verifyErr == nil {
+				_, transitionErr = s.operations.transition(operationID, operationResolved, "resolved", "Server update stopped. Already-running committed runtime independently verified and kept automatically. No update was retried.")
+			}
+			err = errors.Join(err, verifyErr, transitionErr)
 		}
-		err = errors.Join(err, verifyErr, transitionErr)
 	} else {
 		if _, err := s.operations.transition(operationID, operationVerifying, "verifying", "Server runtime verification completed."); err != nil {
 			return err
@@ -271,7 +345,10 @@ func executeMinecraftStackUpdate(ctx context.Context, s *server, operationID str
 	return err
 }
 
-type minecraftStackMaintenanceError struct{ message string }
+type minecraftStackMaintenanceError struct {
+	message  string
+	lockLost bool
+}
 
 func (e *minecraftStackMaintenanceError) Error() string { return e.message }
 
