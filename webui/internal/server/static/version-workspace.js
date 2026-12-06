@@ -10,6 +10,7 @@ if (versionLauncher && versionDialog) {
   let updateOperation = "";
   const operationKinds = new Map();
   let completedOperation = null;
+  let maintenanceRequest = null;
   const request = async (url, options = {}) => {
     const selection = globalThis.justVoxelSelectionGeneration.version;
     const boundURL = options.method && options.method !== "GET" ? (globalThis.justVoxelSelectedURL?.(url, "version") ?? url) : null;
@@ -25,6 +26,21 @@ if (versionLauncher && versionDialog) {
       if (selection !== globalThis.justVoxelSelectionGeneration.version) throw globalThis.justVoxelStaleSelection();
       throw failure;
     }
+  };
+  const requestMaintenance = async (url, options) => {
+    const submission = {};
+    maintenanceRequest = submission;
+    try {
+      return await request(url, options);
+    } finally {
+      if (maintenanceRequest === submission) maintenanceRequest = null;
+    }
+  };
+  const operationFinished = (operation) => ["succeeded", "resolved", "rolled_back", "needs_attention", "failed"].includes(operation.state);
+  const operationBlocksMaintenance = (operation) => Boolean(operation && !["succeeded", "resolved", "rolled_back"].includes(operation.state));
+  const pendingUnavailable = (failure) => {
+    if (failure.staleSelection) throw failure;
+    return { unavailable: true };
   };
   const statusURL = (policy = "", version = "", server_type = "", image_tag = "") => "/api/version/workspace/status?" + new URLSearchParams({ policy, version, server_type, image_tag });
   const policyLabel = (policy) => ({ recommended: jvT("ui.d70604e84304"), latest: jvT("ui.8730d3c2022a"), pinned: jvT("ui.c36f2cb11a3a") })[policy] || jvT("ui.b764cdc0eab7");
@@ -53,7 +69,7 @@ if (versionLauncher && versionDialog) {
   const operationFrame = (operation) => {
     const succeeded = operation.state === "succeeded";
     const failed = ["failed", "needs_attention"].includes(operation.state);
-    const resolved = operation.state === "resolved";
+    const resolved = ["resolved", "rolled_back"].includes(operation.state);
     const kind = operationKinds.get(operation.operation_id);
     const container = kind === "container";
     const warning = container && succeeded && operation.status?.includes("previous-image history needs attention");
@@ -93,25 +109,31 @@ if (versionLauncher && versionDialog) {
     try {
       const result = await request("/api/version/workspace/update-operation?" + new URLSearchParams({ id }));
       if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
+      if (updateOperation !== id) return;
       const operation = result.operation;
       if (!operation) throw new Error(jvT("ui.13f772ac9bb2"));
-      const progress = content.querySelector("[data-version-operation]");
-      if (progress) {
-        const refreshed = operationFrame(operation);
-        progress.className = refreshed.className;
-        progress.replaceChildren(...refreshed.children);
+      const visible = currentTab === "minecraft";
+      if (visible) {
+        const progress = content.querySelector("[data-version-operation]");
+        if (progress) {
+          const refreshed = operationFrame(operation);
+          progress.className = refreshed.className;
+          progress.replaceChildren(...refreshed.children);
+        }
+        if (state.textContent === jvT("ui.4c22f03fc5d1") || (progress && state.dataset.notification === "busy")) jvNotify(state);
       }
-      if (state.dataset.notification === "busy" || state.textContent === jvT("ui.4c22f03fc5d1")) jvNotify(state);
-      if (["succeeded", "resolved", "needs_attention", "failed"].includes(operation.state)) {
+      if (operationFinished(operation)) {
         updateOperation = "";
         completedOperation = operation;
-        await render(state.textContent, operation, state.dataset.notification === "error");
+        if (visible) await render(state.textContent, operation, state.dataset.notification === "error");
+        else if (!operationBlocksMaintenance(operation)) await render("", undefined, false, true);
       } else {
         setTimeout(() => watchUpdate(id, selection), 2000);
       }
     } catch (failure) {
       if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;
-      jvNotify(state, "error", failure.message);
+      if (updateOperation !== id) return;
+      if (currentTab === "minecraft") jvNotify(state, "error", failure.message);
       updateOperation = "";
     }
   };
@@ -126,14 +148,14 @@ if (versionLauncher && versionDialog) {
   };
   const showReview = (root, form, plan, params, status, players, lifecycle = {}) => {
     const selection = globalThis.justVoxelSelectionGeneration.version;
-    const current = lifecycle.current || (() => selection === globalThis.justVoxelSelectionGeneration.version);
     const versionReview = Boolean(form.elements.policy);
+    const current = lifecycle.current || (() => selection === globalThis.justVoxelSelectionGeneration.version);
     const channelChange = !versionReview && Boolean(plan.changes?.length);
     const needsUpdate = versionReview ? requiresRuntimeUpdate(plan, status) : status?.image_state === "updates_available";
     const runtimePossible = needsUpdate || channelChange;
     const bedrockReviewChanged = versionReview && status?.server_type === "bedrock" &&
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review);
-    const blocked = bedrockReviewChanged || (lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
+    const blocked = bedrockReviewChanged || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
     root.querySelector("[data-version-review]")?.remove();
     const review = card(jvT("ui.6a47708f4e14"));
     review.dataset.versionReview = "";
@@ -226,7 +248,7 @@ if (versionLauncher && versionDialog) {
       apply.disabled = confirmationRequired && !checkbox.checked;
       checkbox.addEventListener("change", () => { apply.disabled = confirmationRequired && !checkbox.checked; });
       apply.addEventListener("click", async () => {
-        if (!current() || apply.disabled) return;
+        if (!current() || apply.disabled || maintenanceRequest) return;
         apply.disabled = true;
         cancel.disabled = true;
         checkbox.disabled = true;
@@ -242,16 +264,23 @@ if (versionLauncher && versionDialog) {
           const body = new URLSearchParams({ csrf, plan_fingerprint: status.plan_fingerprint, confirm_players: checkbox.checked ? "yes" : "no", policy: params.get("version_policy") || "", version: params.get("version") || "", image_tag: params.get("image_tag") || "" });
           if (!versionReview) body.set("preserve_version_preference", "yes");
           updateSent = true;
-          const result = await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+          const result = await requestMaintenance("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+          if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
           if (!result.operation?.operation_id) throw new Error(jvT("ui.95e6869063f9"));
           review.remove();
+          completedOperation = null;
           updateOperation = result.operation.operation_id;
-          await render(jvT("ui.4c22f03fc5d1"), result.operation);
+          if (!versionReview) selectTab("minecraft");
+          const rendered = currentTab === "minecraft"
+            ? render(jvT("ui.4c22f03fc5d1"), result.operation)
+            : render("", undefined, false, true);
           watchUpdate(result.operation.operation_id, selection);
+          await rendered;
           return;
         } catch (failure) {
-          if (!current() || failure.staleSelection) return;
-          if (lifecycle.current && updateSent) { await render(failure.message, undefined, true); return; }
+          if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;
+          if (!current()) { if (updateSent) void render("", undefined, false, true); return; }
+          if (!versionReview && lifecycle.current && updateSent) { await render(failure.message, undefined, true); return; }
           // A saved configuration is never automatically reapplied or retried.
           if (saved) await render(jvT("ui.33f2ce647b3a") + failure.message, undefined, true);
           else {
@@ -268,9 +297,10 @@ if (versionLauncher && versionDialog) {
     root.appendChild(review);
     form.hidden = true;
   };
-  const wireForm = (root, form, minecraft) => {
+  const wireForm = (root, form, minecraft, current) => {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (!current() || maintenanceRequest || form.elements.policy.disabled) return;
       jvNotify(state, "busy", jvT("ui.089810a04644"));
       const channel = form.elements.channel?.value || form.dataset.runtimeImage || minecraft.image_tag || "stable";
       const imageTag = channel === "custom" ? form.elements.custom_tag.value.trim() : channel;
@@ -283,15 +313,45 @@ if (versionLauncher && versionDialog) {
           request(statusURL(policy, version, "", imageTag)),
           request("/api/minecraft/workspace/snapshot"),
         ]);
-        showReview(root, form, plan, params, candidate, snapshot?.players);
+        if (!current()) return;
+        showReview(root, form, plan, params, candidate, snapshot?.players, { current });
         jvNotify(state);
-      } catch (failure) { if (failure.staleSelection) return; jvNotify(state, "error", failure.message); }
+      } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); }
     });
   };
   let containerCompleted = null;
   let containerSubmitted = null;
+  let containerOperation = "";
+  let showContainerProgress;
+  const watchContainer = async (id, selection) => {
+    if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
+    containerOperation = id;
+    const current = () => selection === globalThis.justVoxelSelectionGeneration.version && containerOperation === id;
+    try {
+      const result = await request("/api/version/container/operation?" + new URLSearchParams({ id }));
+      if (!current()) return;
+      const operation = result.operation;
+      if (!operation) throw new Error(jvT("ui.ae60d9f17bc7"));
+      const shown = currentTab === "container" ? showContainerProgress?.(operation) : undefined;
+      if (operationFinished(operation)) {
+        containerOperation = "";
+        containerCompleted = operation;
+        if (currentTab === "container") {
+          const message = state.dataset.notification === "busy" ? "" : state.textContent;
+          await render(message, undefined, state.dataset.notification === "error");
+        } else if (!operationBlocksMaintenance(operation)) await render("", undefined, false, true);
+      } else {
+        setTimeout(() => { if (current()) return watchContainer(id, selection); }, 2000);
+      }
+      await shown;
+    } catch (failure) {
+      if (!current() || failure.staleSelection) return;
+      containerOperation = "";
+      if (currentTab === "container") jvNotify(state, "error", failure.message);
+    }
+  };
   const containerLabel = (value) => ({ up_to_date: jvT("ui.ce29b7f85b9e"), update_available: jvT("ui.ff8b555d818f"), image_missing: jvT("ui.146af0ad069a"), restart_needed: jvT("ui.b46871152667"), unavailable: jvT("ui.9f52572c6702") })[value] || jvT("ui.9f52572c6702");
-  const renderContainer = async (ticket, selection, message, failed, confirmedOperation = completedOperation) => {
+  const renderContainer = async (ticket, selection, message, failed, quiet) => {
     const current = () => ticket === sequence && selection === globalThis.justVoxelSelectionGeneration.version && currentTab === "container";
     const root = document.createElement("div"); root.className = "version-container-workspace";
     const panel = card(jvT("ui.05026dd1de3c"));
@@ -422,38 +482,34 @@ if (versionLauncher && versionDialog) {
     });
     backup.addEventListener("change", () => { if (backup.checked) restart.checked = true; sync(); });
     restart.addEventListener("change", () => { if (!restart.checked) backup.checked = false; sync(); });
-    const trace = async (id) => {
-      const response = await fetch(globalThis.justVoxelSelectedURL?.(`/api/operations/${encodeURIComponent(id)}/trace`, "version") ?? `/api/operations/${encodeURIComponent(id)}/trace`, { credentials: "same-origin", cache: "no-store" });
-      const text = await response.text();
-      if (!current()) return;
-      if (!response.ok) throw new Error(jvT("ui.f2fdc0ec6e96"));
-      terminal.textContent = text;
-    };
-    const watch = async (id) => {
-      if (!current()) return;
+    let traceSequence = 0;
+    const trace = async (id, quiet = false) => {
+      const traceTicket = ++traceSequence;
       try {
-        const result = await request("/api/version/container/operation?" + new URLSearchParams({ id }));
-        if (!current()) return;
-        operation = result.operation;
-        if (!operation) throw new Error(jvT("ui.ae60d9f17bc7"));
-        terminal.hidden = false;
-        // Trace failure must not stop operation-state polling.
-        try { await trace(id); } catch (failure) { if (current()) jvNotify(state, "error", failure.message); }
-        if (!current()) return;
-        operationKinds.set(id, "container");
-        progress.replaceChildren(operationFrame(operation));
-        operationState.textContent = operation.state;
-        if (["succeeded", "resolved", "needs_attention", "failed"].includes(operation.state)) {
-          containerCompleted = operation;
-          const message = state.dataset.notification === "busy" ? "" : state.textContent;
-          await render(message, undefined, state.dataset.notification === "error");
-        } else setTimeout(() => watch(id), 2000);
-      } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); }
+        const response = await fetch(globalThis.justVoxelSelectedURL?.(`/api/operations/${encodeURIComponent(id)}/trace`, "version") ?? `/api/operations/${encodeURIComponent(id)}/trace`, { credentials: "same-origin", cache: "no-store" });
+        const text = await response.text();
+        if (!current() || traceTicket !== traceSequence) return;
+        if (!response.ok) throw new Error(jvT("ui.f2fdc0ec6e96"));
+        terminal.textContent = text;
+      } catch (failure) {
+        // Keep polling the operation if trace output is unavailable.
+        if (current() && traceTicket === traceSequence && !quiet) jvNotify(state, "error", failure.message);
+      }
+    };
+    const showProgress = async (nextOperation, includeTrace = true) => {
+      if (!current()) return;
+      operation = nextOperation;
+      terminal.hidden = false;
+      operationKinds.set(operation.operation_id, "container");
+      progress.replaceChildren(operationFrame(operation));
+      operationState.textContent = operation.state;
+      if (includeTrace) await trace(operation.operation_id);
     };
     const submit = async (restoring) => {
-      if (!current() || (restoring ? restore.disabled : update.disabled)) return;
+      if (!current() || maintenanceRequest || (restoring ? restore.disabled : update.disabled)) return;
       busy = true; sync();
       jvNotify(state, "busy", jvT("ui.3329a9bb48b9"));
+      let submitted = false;
       try {
         let confirmPlayers = false;
         const restartNow = restoring ? Boolean(plan.running) : restart.checked;
@@ -471,26 +527,26 @@ if (versionLauncher && versionDialog) {
         }
         const body = new URLSearchParams({ csrf, plan_fingerprint: restoring ? plan.restore_fingerprint : plan.plan_fingerprint, restart_now: restartNow ? "yes" : "no", backup_before_restart: backup.checked && restartNow ? "yes" : "no", confirm_players: confirmPlayers ? "yes" : "no" });
         if (restoring) body.set("restore_digest", selectedDigest);
-        const result = await request("/api/version/container/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-        if (!current()) return;
+        submitted = true;
+        const result = await requestMaintenance("/api/version/container/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+        if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
         if (!result.operation?.operation_id) throw new Error(jvT("ui.9582b3fa3ee2"));
         containerCompleted = null;
         containerSubmitted = { selection, operationID: result.operation.operation_id, restart: restartNow, backup: body.get("backup_before_restart") === "yes" };
-        operation = result.operation;
-        terminal.hidden = false;
-        operationKinds.set(operation.operation_id, "container");
-        progress.replaceChildren(operationFrame(operation));
-        operationState.textContent = operation.state;
-        jvNotify(state);
-        void watch(operation.operation_id);
+        if (current()) {
+          void showProgress(result.operation, false);
+          jvNotify(state);
+        } else void render("", undefined, false, true);
+        if (containerOperation !== result.operation.operation_id) void watchContainer(result.operation.operation_id, selection);
       } catch (failure) {
-        if (!current() || failure.staleSelection) return;
+        if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;
+        if (!current()) { if (submitted) void render("", undefined, false, true); return; }
         // A lost POST response may still have started the operation.
         await render(failure.message, undefined, true);
       }
     };
     update.addEventListener("click", async () => {
-      if (!current() || busy) return;
+      if (!current() || busy || maintenanceRequest) return;
       if (!retentionValid()) { jvNotify(state, "error", jvT("ui.ac92e115ad98")); return; }
       if (update.disabled) return;
       if (channelDirty()) {
@@ -536,11 +592,11 @@ if (versionLauncher && versionDialog) {
     });
     restore.addEventListener("click", () => submit(true));
     try {
-      const [status, pending, runtime, reviewedPending] = await Promise.all([
+      const [status, pending, runtime, versionPending] = await Promise.all([
         request("/api/version/container/status").catch((failure) => { if (failure.staleSelection) throw failure; return { state: "unavailable", running: false }; }),
         request("/api/version/container/operation"),
         request(statusURL()).catch((failure) => { if (failure.staleSelection) throw failure; return null; }),
-        request("/api/version/workspace/update-operation"),
+        request("/api/version/workspace/update-operation").catch(pendingUnavailable),
       ]);
       if (!current()) return;
       plan = status;
@@ -598,7 +654,8 @@ if (versionLauncher && versionDialog) {
       helper.hidden = status.running || status.state === "unavailable";
       helper.textContent = jvT("ui.f933cfc15a2f");
       operation = pending.operation || containerCompleted;
-      busy = Boolean(operation && !["succeeded", "resolved"].includes(operation.state));
+      busy = Boolean(maintenanceRequest) || versionPending.unavailable ||
+        operationBlocksMaintenance(operation) || operationBlocksMaintenance(versionPending.operation);
       if (containerSubmitted && (containerSubmitted.selection !== selection || containerSubmitted.operationID !== operation?.operation_id || ["succeeded", "resolved"].includes(operation?.state))) containerSubmitted = null;
       if (containerSubmitted) {
         restart.checked = containerSubmitted.restart;
@@ -610,20 +667,27 @@ if (versionLauncher && versionDialog) {
         operationKinds.set(operation.operation_id, "container");
         progress.replaceChildren(operationFrame(operation));
         operationState.textContent = operation.state;
-        try { await trace(operation.operation_id); } catch (failure) { if (current()) jvNotify(state, "error", failure.message); }
+        await trace(operation.operation_id, quiet);
         if (!current()) return;
         if (["needs_attention", "failed"].includes(operation.state)) {
           const acknowledge = document.createElement("button"); acknowledge.type = "button";
           acknowledge.textContent = jvT("ui.3ae61697a3ce");
           acknowledge.addEventListener("click", async () => {
-            if (!current()) return;
+            if (!current() || acknowledge.disabled || maintenanceRequest) return;
             acknowledge.disabled = true;
             try {
               const body = new URLSearchParams({ csrf, operation_id: operation.operation_id });
-              await request("/api/version/container/acknowledge", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-              if (!current()) return;
-              containerCompleted = null; containerSubmitted = null; await render();
-            } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
+              await requestMaintenance("/api/version/container/acknowledge", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+              if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
+              containerCompleted = null;
+              containerSubmitted = null;
+              if (currentTab === "container") await render();
+              else await render("", undefined, false, true);
+            } catch (failure) {
+              if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;
+              if (!current()) { void render("", undefined, false, true); return; }
+              jvNotify(state, "error", failure.message); acknowledge.disabled = false;
+            }
           });
           const stop = document.createElement("button"); stop.type = "button";
           stop.className = "secondary";
@@ -646,52 +710,32 @@ if (versionLauncher && versionDialog) {
             }
           });
           historyActions.replaceChildren(...(operation.state === "needs_attention" ? [stop, acknowledge] : [acknowledge]));
-        } else if (!["succeeded", "resolved"].includes(operation.state)) void watch(operation.operation_id);
+        }
       }
-      const reviewedOperation = reviewedPending.operation || confirmedOperation;
-      if (reviewedOperation) {
-        const reviewedProgress = operationFrame(reviewedOperation);
-        progress.appendChild(reviewedProgress);
-        const unresolved = !["succeeded", "resolved"].includes(reviewedOperation.state);
-        busy = busy || unresolved;
-        if (["needs_attention", "failed"].includes(reviewedOperation.state)) {
-          const acknowledge = document.createElement("button"); acknowledge.type = "button";
-          acknowledge.textContent = jvT("ui.3ae61697a3ce");
-          acknowledge.addEventListener("click", async () => {
-            if (!current() || acknowledge.disabled) return;
-            acknowledge.disabled = true;
-            try {
-              const body = new URLSearchParams({ csrf, acknowledge: "yes", operation_id: reviewedOperation.operation_id });
-              await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-              if (!current()) return;
-              completedOperation = null; await render();
-            } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
-          });
-          placeRecoveryAction(reviewedProgress, acknowledge);
-        } else if (unresolved && !updateOperation) void watchUpdate(reviewedOperation.operation_id, selection);
-      }
+      showContainerProgress = showProgress;
       sync();
-      const starting = message === jvT("ui.4c22f03fc5d1");
-      if (starting && (!reviewedPending.operation || ["succeeded", "resolved", "needs_attention", "failed", "rolled_back"].includes(reviewedPending.operation.state))) message = "";
-      if (message || state.dataset.notification === "busy") jvNotify(state, starting ? "busy" : failed ? "error" : "", message);
-    } catch (failure) { if (!current() || failure.staleSelection) return; jvNotify(state, "error", failure.message); statusLine.replaceChildren(...line(jvT("ui.920e413c7d41"), jvT("ui.9f52572c6702")).children); }
+      if (quiet ? state.textContent === jvT("ui.a7d51be33cff") : message || state.dataset.notification === "busy") jvNotify(state, failed ? "error" : "", message);
+      if (operation && !operationFinished(operation) && containerOperation !== operation.operation_id) void watchContainer(operation.operation_id, selection);
+      if (versionPending.operation && !operationFinished(versionPending.operation) && !updateOperation) void watchUpdate(versionPending.operation.operation_id, selection);
+    } catch (failure) { if (!current() || failure.staleSelection) return; if (!quiet) jvNotify(state, "error", failure.message); statusLine.replaceChildren(...line(jvT("ui.920e413c7d41"), jvT("ui.9f52572c6702")).children); }
   };
 
-  const render = async (message = "", confirmedOperation = completedOperation, failed = false) => {
+  const render = async (message = "", confirmedOperation = completedOperation, failed = false, quiet = false) => {
     const ticket = ++sequence;
     const selection = globalThis.justVoxelSelectionGeneration.version;
-    jvNotify(state, "busy", jvT("ui.a7d51be33cff"));
+    const tab = currentTab;
+    const current = () => ticket === sequence && selection === globalThis.justVoxelSelectionGeneration.version && currentTab === tab;
+    if (!quiet) jvNotify(state, "busy", jvT("ui.a7d51be33cff"));
     await settleSelectChange();
-    if (ticket !== sequence) return;
-    if (currentTab === "container") return renderContainer(ticket, selection, message, failed, confirmedOperation);
+    if (!current()) return;
+    if (tab === "container") return renderContainer(ticket, selection, message, failed, quiet);
     try {
-      const [settings, status, pending] = await Promise.all([
+      const [settings, status, pending, containerPending] = await Promise.all([
         request("/api/minecraft/workspace/settings"), request(statusURL()),
-        request("/api/version/workspace/update-operation").catch((failure) => {
-          return {};
-        }),
+        request("/api/version/workspace/update-operation").catch(pendingUnavailable),
+        request("/api/version/container/operation").catch(pendingUnavailable),
       ]);
-      if (ticket !== sequence) return;
+      if (!current()) return;
       const minecraft = settings.minecraft || {};
       const root = document.createElement("div");
       let initializePreview;
@@ -701,23 +745,30 @@ if (versionLauncher && versionDialog) {
       if (operation) {
         const progress = operationFrame(operation);
         if (["needs_attention", "failed"].includes(operation.state)) {
-          updateOperation = "";
           const acknowledge = document.createElement("button");
           acknowledge.type = "button";
           acknowledge.textContent = jvT("ui.3ae61697a3ce");
           acknowledge.addEventListener("click", async () => {
-            if (selection !== globalThis.justVoxelSelectionGeneration.version || acknowledge.disabled) return;
+            if (!current() || acknowledge.disabled || maintenanceRequest) return;
             acknowledge.disabled = true;
             try {
               const body = new URLSearchParams({ csrf, acknowledge: "yes", operation_id: operation.operation_id });
-              const result = await request("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-              completedOperation = null;
-              await render(result.operation?.state === "rolling_back" ? "" : jvT("ui.ba2e340be87a"));
-            } catch (failure) { if (failure.staleSelection) return; jvNotify(state, "error", failure.message); acknowledge.disabled = false; }
+              const result = await requestMaintenance("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+              if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
+              const recovering = result.operation?.state === "rolling_back";
+              completedOperation = currentTab === "minecraft" || recovering ? null : result.operation;
+              const rendered = currentTab === "minecraft"
+                ? render(recovering ? "" : jvT("ui.ba2e340be87a"), recovering ? result.operation : null)
+                : render("", undefined, false, true);
+              if (recovering && !updateOperation) void watchUpdate(result.operation.operation_id, selection);
+              await rendered;
+            } catch (failure) {
+              if (failure.staleSelection || selection !== globalThis.justVoxelSelectionGeneration.version) return;
+              if (!current()) { void render("", undefined, false, true); return; }
+              jvNotify(state, "error", failure.message); acknowledge.disabled = false;
+            }
           });
           placeRecoveryAction(progress, acknowledge);
-        } else if (!["succeeded", "resolved"].includes(operation.state) && !updateOperation) {
-          watchUpdate(operation.operation_id);
         }
         root.appendChild(progress);
       }
@@ -767,7 +818,7 @@ if (versionLauncher && versionDialog) {
         const sync = async () => {
           const previewTicket = ++previewSequence;
           await settleSelectChange();
-          if (previewTicket !== previewSequence || !form.isConnected) return;
+          if (!current() || previewTicket !== previewSequence || !form.isConnected) return;
           const policy = form.elements.policy.value;
           form.querySelector("[data-version-specific]").hidden = policy !== "pinned";
           form.elements.version.required = policy === "pinned";
@@ -782,7 +833,7 @@ if (versionLauncher && versionDialog) {
           try {
             const candidate = await request(statusURL(policy, policy === "pinned" ? form.elements.version.value.trim() : ""));
             await settleSelectChange();
-            if (!preview.isConnected || previewTicket !== previewSequence) return;
+            if (!current() || !preview.isConnected || previewTicket !== previewSequence) return;
             preview.replaceChildren(line(jvT("ui.edf73927136a"), candidate.available ? `${candidate.available} · ${releaseLabel(candidate.available_channel)}` : jvT("ui.ca1844969742")), line(policy === "latest" ? jvT("ui.cf1d521078ca") : jvT("ui.a504aecbe3a4"), candidate.selected_candidate), line(jvT("ui.a2f670a61d4d"), candidate.candidate_channel ? releaseLabel(candidate.candidate_channel) : jvT("ui.b764cdc0eab7")), line("Geyser/Floodgate", nativeBedrock ? stackLabel("not_applicable") : candidate.crossplay_enabled ? candidate.crossplay_compatible ? jvT("ui.53dacc76f111", {v0: (candidate.selected_candidate)}) : jvT("ui.8b6f0c63e3fb") : jvT("ui.0ef3eea6c57d")));
             if (candidate.server_type === "leaf") {
               updateLeafOptions(form.elements.version, candidate.leaf_versions);
@@ -796,7 +847,7 @@ if (versionLauncher && versionDialog) {
             }
           } catch (_) {
             await settleSelectChange();
-            if (preview.isConnected && previewTicket === previewSequence) {
+            if (current() && preview.isConnected && previewTicket === previewSequence) {
               preview.replaceChildren();
               warn(jvT("ui.86231411354e"));
             }
@@ -806,22 +857,27 @@ if (versionLauncher && versionDialog) {
         form.elements.version.addEventListener("change", sync);
         policyPanel.appendChild(form);
         root.appendChild(policyPanel);
-        wireForm(root, form, minecraft);
+        wireForm(root, form, minecraft, current);
         initializePreview = sync;
         form.querySelector("[data-version-specific]").hidden = form.elements.policy.value !== "pinned";
         form.elements.version.required = form.elements.policy.value === "pinned";
       }
-      if (pending.operation || (operation && !["succeeded", "resolved"].includes(operation.state))) {
+      if (maintenanceRequest || pending.unavailable || containerPending.unavailable ||
+          operationBlocksMaintenance(operation) || operationBlocksMaintenance(containerPending.operation)) {
         root.querySelectorAll("form input, form select, form button").forEach((control) => { control.disabled = true; });
       }
       await settleSelectChange();
-      if (ticket !== sequence) return;
+      if (!current()) return;
       content.replaceChildren(root);
       initializePreview?.();
       const starting = message === jvT("ui.4c22f03fc5d1");
       if (starting && (!pending.operation || ["succeeded", "resolved", "needs_attention", "failed", "rolled_back"].includes(pending.operation.state))) message = "";
-      jvNotify(state, starting ? "busy" : failed ? "error" : "", operation && message === operation.status ? "" : message);
-    } catch (failure) { if (failure.staleSelection) return; if (ticket === sequence) jvNotify(state, "warning", failure.message); }
+      if (!quiet || state.textContent === jvT("ui.a7d51be33cff")) jvNotify(state, starting ? "busy" : failed ? "error" : "", operation && message === operation.status ? "" : message);
+      if (operation && !operationFinished(operation) && !updateOperation) watchUpdate(operation.operation_id);
+      if (containerPending.operation && !operationFinished(containerPending.operation) && containerOperation !== containerPending.operation.operation_id) {
+        void watchContainer(containerPending.operation.operation_id, selection);
+      }
+    } catch (failure) { if (!current() || failure.staleSelection) return; if (!quiet) jvNotify(state, "warning", failure.message); }
   };
   window.addEventListener("justvoxel:server-selection-changed", (event) => {
     if (event.detail?.workspace !== "version") return;
@@ -830,19 +886,35 @@ if (versionLauncher && versionDialog) {
     completedOperation = null;
     containerCompleted = null;
     containerSubmitted = null;
+    containerOperation = "";
+    showContainerProgress = undefined;
+    maintenanceRequest = null;
     operationKinds.clear();
     content.replaceChildren();
     if (versionDialog.open) void render();
   });
   const refreshWorkspace = () => {
+    const ticket = sequence;
+    const selection = globalThis.justVoxelSelectionGeneration.version;
+    const current = () => ticket === sequence && selection === globalThis.justVoxelSelectionGeneration.version;
     jvNotify(state, "busy", jvT("ui.a7d51be33cff"));
     return globalThis.justVoxelServerSelection(versionDialog.querySelector("[data-server-selector-slot]"), true)
-      .then(() => render()).catch(error => { jvNotify(state, "error", error.message); });
+      .then(() => { if (current()) return render(); })
+      .catch(error => { if (current()) jvNotify(state, "error", error.message); });
   };
   const windowControl = setupWorkspaceWindow(versionDialog, { onOpen: refreshWorkspace });
   versionLauncher.addEventListener("click", () => { document.querySelector("[data-control-center]")?.removeAttribute("open"); windowControl?.open(); });
   versionDialog.querySelector("[data-version-close]").addEventListener("click", () => windowControl?.close());
   versionDialog.querySelector("[data-version-refresh]").addEventListener("click", refreshWorkspace);
-  tabs.forEach((tab) => tab.addEventListener("click", () => { currentTab = tab.dataset.versionTab; tabs.forEach((item) => item.setAttribute("aria-selected", String(item === tab))); render(); }));
+  const updateTabPresentation = () => {
+    const previousTab = tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
+    if (previousTab?.dataset.versionTab !== currentTab) content.replaceChildren();
+    tabs.forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.versionTab === currentTab)));
+  };
+  const selectTab = (tab) => {
+    currentTab = tab;
+    updateTabPresentation();
+  };
+  tabs.forEach((tab) => tab.addEventListener("click", () => { currentTab = tab.dataset.versionTab; updateTabPresentation(); render(); }));
   if (readWorkspaceWindowState("version").open) windowControl?.open();
 }

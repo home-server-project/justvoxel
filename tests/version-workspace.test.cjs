@@ -5,7 +5,9 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(path.join(__dirname, '../webui/internal/server/static/version-workspace.js'), 'utf8');
+const operationStateSource = source.slice(source.indexOf('  const requestMaintenance ='), source.indexOf('  const statusURL ='));
 const operationFrameSource = source.slice(source.indexOf('  const operationFrame ='), source.indexOf('  const watchUpdate ='));
+const versionRenderTail = source.indexOf('      await settleSelectChange();\n      if (!current()) return;\n      content.replaceChildren(root);');
 // Exercise the production review and Apply handler with DOM/API boundaries replaced.
 const reviewSource = source.slice(source.indexOf('  const requiresRuntimeUpdate ='), source.indexOf('  const wireForm ='));
 class Element {
@@ -33,6 +35,7 @@ class Element {
     this.children.splice(index, 0, child);
   }
   setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name] ?? null; }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   querySelector(selector) {
     if (selector === '[data-version-specific]') return this.specific;
@@ -79,6 +82,8 @@ function review(candidate, { changes = [policyChange], online = 0, refreshed = c
   const context = vm.createContext({
     location: {origin: 'https://example.test', search: '?server=jv-family1'},
     Boolean, Number, URLSearchParams, csrf: 'csrf', state: {}, updateOperation: '',
+    maintenanceRequest: null, completedOperation: null, currentTab: 'minecraft',
+    selectTab: () => {},
     justVoxelSelectionGeneration: { version: 0 },
     document: { createElement: (tag) => new Element(tag) },
     card: (title) => Object.assign(new Element('section'), { textContent: title }),
@@ -96,7 +101,7 @@ function review(candidate, { changes = [policyChange], online = 0, refreshed = c
     render: async (message) => { calls.push({ message }); },
     watchUpdate: (id) => { calls.push({ watch: id }); },
   });
-  vm.runInContext(reviewSource + '\nglobalThis.showReview = showReview;', context);
+  vm.runInContext(operationStateSource + reviewSource + '\nglobalThis.showReview = showReview;', context);
   const root = new Element('div');
   const form = { elements: container ? { channel: {} } : { policy: {} } };
   context.showReview(root, form, { changes, restart_required: true, ...planExtra }, new URLSearchParams({ version_policy: 'pinned', version }), candidate, { online });
@@ -197,7 +202,7 @@ test('native Bedrock uses the shared status grid and Version form', async () => 
     image_tag: 'stable', policy: 'pinned', preferred_version_policy: 'latest', server_supported: true,
   };
   const context = vm.createContext({
-    sequence: 0, currentTab: 'minecraft', completedOperation: null, content, state: {},
+    sequence: 0, currentTab: 'minecraft', completedOperation: null, maintenanceRequest: null, content, state: {},
     justVoxelSelectionGeneration: { version: 0 },
     document: { createElement: tag => new Element(tag) },
     card: title => Object.assign(new Element('section'), { textContent: title }),
@@ -208,7 +213,7 @@ test('native Bedrock uses the shared status grid and Version form', async () => 
     statusURL: () => '/status', settleSelectChange: async () => {},
     request: async url => url === '/status' ? status : {},
   });
-  vm.runInContext(renderSource + '\nglobalThis.render = render;', context);
+  vm.runInContext(operationStateSource + renderSource + '\nglobalThis.render = render;', context);
   await context.render();
   const nodes = content.all();
   const labels = nodes.map(node => node.textContent).filter(Boolean).join('\n');
@@ -297,6 +302,7 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
   const content = new Element('div');
   const context = vm.createContext({
     URLSearchParams, updateOperation: '', completedOperation: null, state: {dataset: {notification: "busy"}, textContent: "Loading…"}, content, operationKinds: new Map(),
+    currentTab: 'minecraft',
     justVoxelSelectionGeneration: { version: 0 },
     document: { createElement: tag => new Element(tag) },
     card: title => { const panel = new Element('section'); if (title) { const heading = new Element('h2'); heading.textContent = title; panel.append(heading); } return panel; },
@@ -305,7 +311,7 @@ test('persistent polling updates the frame, keeps journal messages once, and ren
     setTimeout: (callback, delay) => { assert.equal(delay, 2000); nextPoll = callback; },
   });
   const pollingSource = source.slice(source.indexOf('  const operationFrame ='), source.indexOf('  // Let the native select'));
-  vm.runInContext(pollingSource + '\nglobalThis.watchUpdate = watchUpdate; globalThis.operationFrame = operationFrame;', context);
+  vm.runInContext(operationStateSource + pollingSource + '\nglobalThis.watchUpdate = watchUpdate; globalThis.operationFrame = operationFrame;', context);
   content.append(context.operationFrame(result.operation));
   await context.watchUpdate('operation-1');
   assert.equal(context.state.textContent, '');
@@ -339,13 +345,13 @@ test('Minecraft update started is limited to active operations and cleared by te
   const started = 'Minecraft update started.';
   Object.assign(context, {
     root, content: new Element('div'), state, failed: false, ticket: 1, sequence: 1,
-    initializePreview: undefined, settleSelectChange: async () => {},
+    initializePreview: undefined, settleSelectChange: async () => {}, quiet: false, current: () => true,
+    currentTab: 'minecraft', containerPending: {}, watchUpdate: () => {},
     justVoxelSelectionGeneration: {version: 0}, URLSearchParams, updateOperation: '', completedOperation: null,
     request: async () => ({operation: context.operation}),
     render: async message => assert.equal(message, ''),
   });
-  const start = source.indexOf('      await settleSelectChange();\n      if (ticket !== sequence) return;\n      content.replaceChildren(root);');
-  const finish = source.slice(start, source.indexOf('    } catch (failure)', start));
+  const finish = source.slice(versionRenderTail, source.indexOf('    } catch (failure)', versionRenderTail));
   const watcher = source.slice(source.indexOf('  const watchUpdate ='), source.indexOf('  // Let the native select'));
   vm.runInContext(watcher + '\nglobalThis.watch = watchUpdate;', context);
   for (const operationState of ['running', 'failed', 'needs_attention', 'succeeded', 'resolved', null]) {
@@ -374,7 +380,7 @@ function operationPresentation(operationKinds = new Map()) {
       return panel;
     },
   });
-  vm.runInContext(operationFrameSource + '\nglobalThis.operationFrame = operationFrame;', context);
+  vm.runInContext(operationStateSource + operationFrameSource + '\nglobalThis.operationFrame = operationFrame;', context);
   return context;
 }
 function assertOperationNotice(frame, variant) {
@@ -412,10 +418,9 @@ test('render shows journal progress once inside the operation frame and preserve
   const context = operationPresentation();
   const root = new Element('div');
   root.append(context.operationFrame(operation));
-  Object.assign(context, { root, operation, content: new Element('div'), state: new Element("p"), failed: false, ticket: 1, sequence: 1, initializePreview: undefined, settleSelectChange: async () => {} });
-  const start = source.indexOf('      await settleSelectChange();\n      if (ticket !== sequence) return;\n      content.replaceChildren(root);');
-  assert.ok(start >= 0);
-  const finish = source.slice(start, source.indexOf('    } catch (failure)', start));
+  Object.assign(context, { root, operation, pending: {}, containerPending: {}, content: new Element('div'), state: new Element("p"), failed: false, quiet: false, current: () => true, watchUpdate: () => {}, updateOperation: '', initializePreview: undefined, settleSelectChange: async () => {} });
+  assert.ok(versionRenderTail >= 0);
+  const finish = source.slice(versionRenderTail, source.indexOf('    } catch (failure)', versionRenderTail));
   for (const [message, expected] of [
     ['', ''], [operation.status, ''], ['Response lost', 'Response lost'],
     ['Verification failed.', 'Verification failed.'],
@@ -499,6 +504,8 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       root, pending:{operation:{operation_id:'persisted',state:'needs_attention',status:'Recovery evidence retained.'}},
       confirmedOperation:null,completedOperation:null,updateOperation:'',csrf:'csrf',URLSearchParams,state:{},
       selection:0, justVoxelSelectionGeneration:{version:0},
+      currentTab:'minecraft', maintenanceRequest:null,
+      current:()=>context.justVoxelSelectionGeneration.version===0,
       document:{createElement:tag=>new Element(tag)},
       card:() => new Element('section'), operationKinds:new Map(),
       request: async (url, options) => {
@@ -509,7 +516,7 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       render:async message=>calls.push({message}),
       watchUpdate:id=>calls.push({watch:id}),
     });
-    vm.runInContext(operationFrameSource + source.slice(start,end),context);
+    vm.runInContext(operationStateSource + operationFrameSource + source.slice(start,end),context);
     const acknowledge = root.all().find(node=>node.tag==='button');
     assert.equal(acknowledge.textContent,'Keep current version');
     const frame = root.children[0];
@@ -534,7 +541,7 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       assert.equal(acknowledge.disabled,false);
       assert.equal(calls.length,1);
     } else if (outcome === 'rolling_back') {
-      assert.deepEqual(calls.slice(1), [{message: ''}]);
+      assert.deepEqual(calls.slice(1), [{message: ''}, {watch:'persisted'}]);
     } else {
       assert.equal(calls[1].message,'Current version kept. Review changes again when ready.');
       assert.doesNotMatch(calls[1].message,/verified/i);
@@ -550,6 +557,7 @@ test('selection generation detaches scheduled update watching without cancelling
   let nextPoll;
   const context = vm.createContext({
     justVoxelSelectionGeneration: {version: 0}, URLSearchParams, updateOperation:'', completedOperation:null,
+    currentTab:'minecraft',
     state:new Element("p"), content:{querySelector:()=>null},
     request:async url => {
       requests.push(url);
@@ -559,7 +567,7 @@ test('selection generation detaches scheduled update watching without cancelling
   });
   const start = source.indexOf('  const watchUpdate =');
   const end = source.indexOf('  // Let the native select', start);
-  vm.runInContext(source.slice(start,end) + '\nglobalThis.watch = watchUpdate;', context);
+  vm.runInContext(operationStateSource + source.slice(start,end) + '\nglobalThis.watch = watchUpdate;', context);
   await context.watch('old-operation');
   assert.equal(requests.length,1);
   context.justVoxelSelectionGeneration.version++;
@@ -589,6 +597,8 @@ function containerWorkspace({status = 'up_to_date', running = true, pending, sta
     URLSearchParams, encodeURIComponent, Number, Boolean, String,
     justVoxelSelectionGeneration: {version: 0}, currentTab: 'container', sequence: 1,
     csrf: 'csrf', content, state: new ContainerElement("p"), operationKinds: new Map(), completedOperation: null, updateOperation: '',
+    maintenanceRequest: null,
+    selectTab: tab => { context.currentTab = tab; },
     statusURL: (policy='',version='',server_type='',image_tag='') => '/api/version/workspace/status?' + new URLSearchParams({policy,version,server_type,image_tag}),
     stackLabel: value => value, policyLabel: value => value,
     watchUpdate: id => {calls.push({watch:id});},
@@ -629,7 +639,7 @@ function containerWorkspace({status = 'up_to_date', running = true, pending, sta
   });
   const start=source.indexOf('  let containerCompleted =');
   const end=source.indexOf('  const render = async',start);
-  vm.runInContext(operationFrameSource + reviewSource + source.slice(start,end)+'\nglobalThis.mount = renderContainer;',context);
+  vm.runInContext(operationStateSource + operationFrameSource + reviewSource + source.slice(start,end)+'\nglobalThis.mount = renderContainer;',context);
   return {context,content,calls,timers,renders,mount:()=>context.mount(context.sequence,context.justVoxelSelectionGeneration.version,''),
     toggles:()=>content.all().filter(node=>node.tag==='input'&&node.type==='checkbox'),
     update:()=>content.all().find(node=>node.tag==='button'&&node.textContent==='Update'),
@@ -1204,6 +1214,7 @@ test('Channel Update reviews the exact tag and applies only the existing fingerp
   assert.equal(posts[0].body.get('image_tag'),target);assert.equal(posts[0].body.get('plan_fingerprint'),'channel-reviewed');
   assert.equal(posts[0].body.has('restart_now'),false);assert.equal(posts[0].body.has('backup_before_restart'),false);
   assert.ok(page.calls.some(call=>call.watch==='channel-1'));
+  assert.equal(page.context.currentTab,'minecraft');
  }
 });
 
@@ -1272,16 +1283,15 @@ test('Exact and fixed runtimes display the actual status tag without channel con
  }
 });
 
-test('Container reconnects reviewed channel operations and preserves the existing recovery action',async()=>{
+test('Container respects reviewed channel maintenance without displaying its operation or recovery',async()=>{
  for(const state of ['running','needs_attention','failed']) {
   const page=containerWorkspace({reviewedPending:{operation_id:'channel-pending',state}});await page.mount();
   assert.equal(page.update().disabled,true);assert.equal(retentionInput(page).disabled,true);
+  assert.equal(page.content.querySelector('[data-version-operation]'),null);
+  assert.equal(page.terminal().hidden,true);
   if(state==='running') assert.ok(page.calls.some(call=>call.watch==='channel-pending'));
-  else {
-   const keep=page.content.all().find(node=>node.tag==='button'&&node.textContent==='Keep current version');
-   assert.ok(keep);await keep.listeners.click();
-   const body=channelMutations(page)[0].body;assert.equal(body.get('acknowledge'),'yes');assert.equal(body.get('operation_id'),'channel-pending');
-  }
+  assert.ok(!page.content.all().some(node=>node.tag==='button'&&node.textContent==='Keep current version'));
+  assert.equal(channelMutations(page).length,0);
  }
 });
 
@@ -1297,4 +1307,296 @@ test('Channel review keeps existing online-player consent and prevents repeated 
  assert.equal(channelMutations(page)[1].body.get('confirm_players'),'yes');
  await apply.listeners.click();assert.equal(channelMutations(page).length,2);
  assert.equal(page.renders.length,1);
+});
+
+class UpdateWorkspaceElement extends ContainerElement {
+ set innerHTML(value) {
+  Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set.call(this, value);
+  const review = new Element('button');
+  review.type = 'submit';
+  this.append(review);
+ }
+ querySelectorAll(selector) {
+  assert.equal(selector, 'form input, form select, form button');
+  return this.all().filter(node=>node.tag==='form').flatMap(form=>form.all().slice(1).filter(node=>['input','select','button'].includes(node.tag)));
+ }
+}
+
+const workspaceIdle = () => new Promise(resolve=>setImmediate(resolve));
+const deferred = () => {
+ let resolve;
+ let reject;
+ const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});
+ return {promise,resolve,reject};
+};
+const operationEndpoints = {
+ container:'/api/version/container/operation',
+ minecraft:'/api/version/workspace/update-operation',
+};
+const updateEndpoints = {
+ container:'/api/version/container/update',
+ minecraft:'/api/version/workspace/update',
+};
+const recoveryEndpoints = {...updateEndpoints, container:'/api/version/container/acknowledge'};
+
+function updateWorkspace(initial = {}) {
+ const content=new UpdateWorkspaceElement('div');
+ const state=new UpdateWorkspaceElement('p');
+ const tabs=['container','minecraft'].map(tab=>Object.assign(new Element('button'),{dataset:{versionTab:tab}}));
+ tabs[0].setAttribute('aria-selected','true');
+ tabs[1].setAttribute('aria-selected','false');
+ const refresh=new Element('button');
+ const close=new Element('button');
+ const launcher=new Element('button');
+ const slot=new Element('div');
+ const calls=[], polls=[], listeners={};
+ const operations={...initial};
+ const hooks={};
+ let server='jv-family1';
+ const dialog={open:true,querySelectorAll:()=>tabs,querySelector:selector=>({
+  '[data-version-content]':content,'[data-version-state]':state,'[data-version-refresh]':refresh,
+  '[data-version-close]':close,'[data-server-selector-slot]':slot,
+ })[selector]};
+ const context=vm.createContext({
+  URLSearchParams,
+  document:{
+   querySelector:selector=>({'[data-version-open]':launcher,'[data-version-workspace-dialog]':dialog})[selector],
+   createElement:tag=>new UpdateWorkspaceElement(tag),
+   createElementNS:(_,tag)=>new UpdateWorkspaceElement(tag),
+  },
+  window:{addEventListener:(name,listener)=>{listeners[name]=listener;}},
+  setupWorkspaceWindow:()=>({}),
+  readWorkspaceWindowState:()=>({open:false}),
+  justVoxelSelectionGeneration:{version:0},
+  justVoxelServerSelection:()=>hooks.refresh?.() || Promise.resolve(),
+  justVoxelSelectedURL:url=>url+(url.includes('?')?'&':'?')+new URLSearchParams({server}),
+  justVoxelStaleSelection:()=>Object.assign(new Error('Stale selection'),{staleSelection:true}),
+  setTimeout:(callback,delay)=>{if(delay===0) queueMicrotask(callback);else {assert.equal(delay,2000);polls.push(callback);}},
+  fetch:async (url,options)=>{
+   const {pathname,searchParams}=new URL(url,'http://justvoxel.test');
+   const call={path:pathname,server:searchParams.get('server'),id:searchParams.get('id'),body:options?.body};
+   calls.push(call);
+   const reply=payload=>({ok:true,json:async()=>payload});
+   const tab=Object.keys(operationEndpoints).find(tab=>operationEndpoints[tab]===pathname);
+   if(tab) {
+    const operation=operations[tab] && {...operations[tab]};
+    if(call.id) return reply(await (hooks.poll?.(tab,operation) ?? {operation}));
+    return reply(await (hooks.pending?.(tab,operation) ?? {
+     operation:operation && !['succeeded','resolved'].includes(operation.state) ? operation : undefined,
+    }));
+   }
+   if(pathname.endsWith('/trace')) return {ok:true,text:async()=>`Container trace for ${call.server}`};
+   if(pathname==='/api/version/container/status') return reply({
+    image:'minecraft:stable',state:'update_available',running:false,plan_fingerprint:'container-plan',
+    restore_fingerprint:'restore-plan',previous_images:[retainedImage('sha256:'+'a'.repeat(64))],
+   });
+   if(pathname==='/api/version/workspace/status') return reply(statusFor(
+    '26.3',{server_type:'paper',policy:'pinned',configured_version:'26.2',image_tag:searchParams.get('image_tag')||'stable',
+     image_state:'updates_available',server_supported:true,plan_fingerprint:'reviewed'},
+   ));
+   if(pathname==='/api/minecraft/workspace/settings') return reply({minecraft:{version_mode:'pinned',version:'26.2'}});
+   if(pathname==='/api/minecraft/workspace/snapshot') return reply({players:{online:0}});
+   if(pathname==='/api/minecraft/workspace/settings/plan') return reply({
+    review:'reviewed',changes:call.body.get('image_tag')==='latest'
+     ? [{field:'image_tag',before:'stable',after:'latest'}] : [policyChange],
+   });
+   const owner=Object.keys(updateEndpoints).find(tab=>updateEndpoints[tab]===pathname||recoveryEndpoints[tab]===pathname);
+   if(owner && (pathname===recoveryEndpoints.container || call.body.get('acknowledge')==='yes')) {
+    await hooks.acknowledge?.();
+    const operation={...operations[owner],state:'resolved',status:'Current runtime kept.'};
+    delete operations[owner];
+    return reply({operation});
+   }
+   if(owner) {
+    await hooks.submit?.();
+    operations[owner]={operation_id:owner+'-operation',state:'running',status:owner+' operation in progress.'};
+    return reply({operation:{...operations[owner]}});
+   }
+   throw new Error(url);
+  },
+ });
+ vm.runInContext(source,context);
+ return {
+  context,calls,polls,content,state,operations,hooks,
+  activeTab:()=>tabs.find(tab=>tab['aria-selected']==='true').dataset.versionTab,
+  switchTab:async tab=>{tabs.find(button=>button.dataset.versionTab===tab).listeners.click();await workspaceIdle();},
+  refresh:()=>refresh.listeners.click(),
+  selectServer:async id=>{
+   server=id;
+   context.justVoxelSelectionGeneration.version++;
+   delete operations.container;
+   delete operations.minecraft;
+   listeners['justvoxel:server-selection-changed']({detail:{workspace:'version'}});
+   await workspaceIdle();
+  },
+  frame:()=>content.querySelector('[data-version-operation]'),
+  frames:()=>content.all().filter(node=>'versionOperation' in node.dataset),
+  terminal:()=>content.all().find(node=>'containerTerminal' in node.dataset),
+  update:()=>content.all().find(node=>node.tag==='button'&&node.textContent==='Update'),
+  form:()=>content.all().find(node=>node.tag==='form'),
+  recovery:()=>content.all().find(node=>node.tag==='button'&&node.textContent==='Keep current version'),
+ };
+}
+
+for(const owner of ['container','minecraft']) {
+ const other=owner==='container'?'minecraft':'container';
+ const operation=state=>({operation_id:owner+'-operation',state,status:owner+' operation '+state+'.'});
+ const locked=(page,tab)=>tab==='container'?page.update().disabled:page.form().elements.policy.disabled;
+
+ test(`${owner} progress reconnects across tabs and refresh, and completion stays on its own tab`,async()=>{
+  const page=updateWorkspace({[owner]:operation('running')});
+  await page.switchTab(owner);
+  assertOperationNotice(page.frame(),'busy');
+  if(owner==='container') assert.match(page.terminal().textContent,/Container trace for jv-family1/);
+  await page.refresh();
+  assert.equal(page.frames().length,1);
+  assertOperationNotice(page.frame(),'busy');
+  const delayed=deferred();
+  page.hooks.poll=()=>delayed.promise;
+  const polling=page.polls.shift()();
+  const switching=page.switchTab(other);
+  assert.equal(page.activeTab(),other);
+  assert.equal(page.content.children.length,0);
+  await switching;
+  assert.equal(page.frame(),null);
+  assert.equal(locked(page,other),true);
+  page.state.textContent='Notice on the selected tab';
+  delayed.resolve({operation:operation('running')});
+  await polling;
+  assert.equal(page.frame(),null);
+  assert.equal(page.state.textContent,'Notice on the selected tab');
+  delete page.hooks.poll;
+  page.operations[owner]=operation('succeeded');
+  await page.polls.shift()();
+  assert.equal(page.frame(),null);
+  assert.equal(locked(page,other),false);
+  assert.equal(page.state.textContent,'Notice on the selected tab');
+  if(other==='container') assert.equal(page.terminal().hidden,true);
+  await page.switchTab(owner);
+  assert.equal(page.frames().length,1);
+  assertOperationNotice(page.frame(),'success');
+ });
+
+ for(const failure of ['failed','needs_attention']) {
+  test(`${owner} ${failure} recovery is confined to its tab even when acknowledgement returns later`,async()=>{
+   const page=updateWorkspace({[owner]:operation(failure)});
+   await page.switchTab(other);
+   assert.equal(page.frame(),null);
+   assert.equal(page.recovery(),undefined);
+   assert.equal(locked(page,other),true);
+   await page.switchTab(owner);
+   assertOperationNotice(page.frame(),'error');
+   const keep=page.recovery();
+   assert.equal(keep.parent.className,owner==='container'?'backup-command-actions':'action-row');
+   const delayed=deferred();
+   page.hooks.acknowledge=()=>delayed.promise;
+   const acknowledging=keep.listeners.click();
+   await page.switchTab(other);
+   assert.equal(page.recovery(),undefined);
+   page.state.textContent='Notice on the selected tab';
+   delayed.resolve();
+   await acknowledging;
+   assert.equal(page.frame(),null);
+   assert.equal(locked(page,other),false);
+   assert.equal(page.state.textContent,'Notice on the selected tab');
+   const recovery=page.calls.find(call=>call.path===recoveryEndpoints[owner]&&call.body);
+   assert.equal(recovery.body.get('operation_id'),operation(failure).operation_id);
+   if(owner==='minecraft') assert.equal(recovery.body.get('acknowledge'),'yes');
+   await page.switchTab(owner);
+   assert.equal(page.recovery(),undefined);
+   if(owner==='minecraft') assertOperationNotice(page.frame(),'success');
+  });
+ }
+
+ test(`${owner} delayed operation poll cannot update another selected server`,async()=>{
+  const page=updateWorkspace({[owner]:operation('running')});
+  await page.switchTab(owner);
+  const delayed=deferred();
+  page.hooks.poll=()=>delayed.promise;
+  const polling=page.polls.shift()();
+  await page.selectServer('jv-family2');
+  delayed.resolve({operation:operation('needs_attention')});
+  await polling;
+  assert.equal(page.frame(),null);
+  assert.equal(page.recovery(),undefined);
+  assert.equal(locked(page,owner),false);
+  assert.equal(page.polls.length,0);
+  assert.equal(page.calls.filter(call=>call.server==='jv-family2'&&call.id).length,0);
+ });
+
+ for(const change of ['tab','server']) {
+  test(`${owner} delayed submission remains bound to its owner after changing ${change}`,async()=>{
+   const page=updateWorkspace();
+   await page.switchTab(owner);
+   const delayed=deferred();
+   page.hooks.submit=()=>delayed.promise;
+   let apply;
+   if(owner==='container') {
+    const retained=page.content.all().find(node=>node.name==='previous-container-image');
+    retained.checked=true;
+    retained.listeners.change();
+    apply=page.content.all().find(node=>node.tag==='button'&&node.textContent==='Restore selected');
+   } else {
+    await page.form().listeners.submit({preventDefault(){}});
+    apply=reviewAction(page,'Apply changes');
+   }
+   const submitting=apply.listeners.click();
+   await workspaceIdle();
+   if(change==='tab') {
+    await page.switchTab(other);
+    assert.equal(locked(page,other),true);
+   } else await page.selectServer('jv-family2');
+   page.state.textContent='Notice on the selected tab';
+   delayed.resolve();
+   await submitting;
+   await workspaceIdle();
+   assert.equal(page.frame(),null);
+   assert.equal(page.state.textContent,'Notice on the selected tab');
+   const post=page.calls.find(call=>call.path===updateEndpoints[owner]);
+   assert.equal(post.server,'jv-family1');
+   if(owner==='container') assert.equal(post.body.get('restore_digest'),'sha256:'+'a'.repeat(64));
+   if(change==='tab') {
+    assert.equal(locked(page,other),true);
+    await page.switchTab(owner);
+    assertOperationNotice(page.frame(),'busy');
+   } else {
+    assert.equal(page.polls.length,0);
+    assert.equal(locked(page,owner),false);
+   }
+  });
+ }
+}
+
+test('a combined channel update selects Version and only Version presents its operation',async()=>{
+ const page=updateWorkspace();
+ await page.refresh();
+ chooseChannel(page,'latest');
+ await page.update().listeners.click();
+ assert.ok(channelReview(page));
+ await reviewAction(page,'Apply changes').listeners.click();
+ assert.equal(page.activeTab(),'minecraft');
+ assert.equal(page.frames().length,1);
+ assert.match(assertOperationNotice(page.frame(),'busy').textContent,/minecraft operation in progress/);
+ assert.equal(page.terminal(),undefined);
+ const post=page.calls.find(call=>call.path===updateEndpoints.minecraft);
+ assert.equal(post.body.get('preserve_version_preference'),'yes');
+ assert.equal(post.body.get('image_tag'),'latest');
+ await page.switchTab('container');
+ assert.equal(page.frame(),null);
+ assert.equal(page.terminal().hidden,true);
+ assert.equal(page.update().disabled,true);
+});
+
+test('a delayed refresh error stays with the tab that requested the refresh',async()=>{
+ const page=updateWorkspace();
+ await page.refresh();
+ const delayed=deferred();
+ page.hooks.refresh=()=>delayed.promise;
+ const refreshing=page.refresh();
+ await page.switchTab('minecraft');
+ delayed.reject(new Error('Container refresh failed'));
+ await refreshing;
+ assert.equal(page.activeTab(),'minecraft');
+ assert.equal(page.state.textContent,'');
+ assert.equal(page.frame(),null);
 });
