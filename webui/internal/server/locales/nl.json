@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Een andere bewerking op het apparaat heeft het resetten van Minecraft geblokkeerd.",
+  "reset.verification.inventory": "De inventaris voor het resetten van Minecraft kon niet worden gecontroleerd.",
+  "reset.verification.interrupted": "Het verwijderen van Minecraft is onderbroken.",
+  "reset.verification.revalidating": "De verwijdering van Minecraft wordt opnieuw gecontroleerd.",
+  "reset.verification.lock_acquiring": "Het onderhoudsslot voor de Minecraft-runtime wordt aangevraagd.",
+  "reset.verification.lock_busy": "Het onderhoudsslot voor de Minecraft-runtime is tijdelijk bezet.",
+  "reset.verification.lock_unavailable": "Het onderhoudsslot voor de Minecraft-runtime is niet beschikbaar.",
   "version.update.not_applied": "Update niet toegepast",
   "version.update.recovered": "De vorige Minecraft-omgeving is gecontroleerd en behouden.",
   "version.update.restored": "De vorige Minecraft-omgeving is hersteld en gecontroleerd.",

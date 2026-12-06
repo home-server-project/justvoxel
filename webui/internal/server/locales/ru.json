@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Другая операция устройства заблокировала сброс Minecraft.",
+  "reset.verification.inventory": "Не удалось проверить перечень объектов для сброса Minecraft.",
+  "reset.verification.interrupted": "Удаление Minecraft было прервано.",
+  "reset.verification.revalidating": "Повторная проверка удаления Minecraft.",
+  "reset.verification.lock_acquiring": "Получение блокировки обслуживания среды выполнения Minecraft.",
+  "reset.verification.lock_busy": "Блокировка обслуживания среды выполнения Minecraft временно занята.",
+  "reset.verification.lock_unavailable": "Блокировка обслуживания среды выполнения Minecraft недоступна.",
   "version.update.not_applied": "Обновление не применено",
   "version.update.recovered": "Предыдущая среда Minecraft проверена и сохранена.",
   "version.update.restored": "Предыдущая среда Minecraft восстановлена и проверена.",

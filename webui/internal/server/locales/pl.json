@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Inna operacja urządzenia zablokowała reset Minecrafta.",
+  "reset.verification.inventory": "Nie udało się zweryfikować wykazu elementów objętych resetem Minecrafta.",
+  "reset.verification.interrupted": "Usuwanie Minecrafta zostało przerwane.",
+  "reset.verification.revalidating": "Ponowne sprawdzanie zakresu usuwania Minecrafta.",
+  "reset.verification.lock_acquiring": "Uzyskiwanie blokady konserwacyjnej środowiska uruchomieniowego Minecrafta.",
+  "reset.verification.lock_busy": "Blokada konserwacyjna środowiska uruchomieniowego Minecrafta jest chwilowo zajęta.",
+  "reset.verification.lock_unavailable": "Blokada konserwacyjna środowiska uruchomieniowego Minecrafta jest niedostępna.",
   "version.update.not_applied": "Nie zastosowano aktualizacji",
   "version.update.recovered": "Poprzednie środowisko Minecraft zostało zweryfikowane i zachowane.",
   "version.update.restored": "Poprzednie środowisko Minecraft zostało przywrócone i zweryfikowane.",

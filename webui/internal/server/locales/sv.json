@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "En annan åtgärd på enheten blockerade återställningen av Minecraft.",
+  "reset.verification.inventory": "Inventeringen inför återställningen av Minecraft kunde inte verifieras.",
+  "reset.verification.interrupted": "Borttagningen av Minecraft avbröts.",
+  "reset.verification.revalidating": "Kontrollerar borttagningen av Minecraft igen.",
+  "reset.verification.lock_acquiring": "Hämtar underhållslåset för Minecrafts körmiljö.",
+  "reset.verification.lock_busy": "Underhållslåset för Minecrafts körmiljö är tillfälligt upptaget.",
+  "reset.verification.lock_unavailable": "Underhållslåset för Minecrafts körmiljö är inte tillgängligt.",
   "version.update.not_applied": "Uppdateringen tillämpades inte",
   "version.update.recovered": "Den tidigare Minecraft-miljön verifierades och behölls.",
   "version.update.restored": "Den tidigare Minecraft-miljön återställdes och verifierades.",

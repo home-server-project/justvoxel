@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Une autre opération de l’appareil a bloqué la réinitialisation de Minecraft.",
+  "reset.verification.inventory": "L’inventaire de réinitialisation de Minecraft n’a pas pu être vérifié.",
+  "reset.verification.interrupted": "La suppression de Minecraft a été interrompue.",
+  "reset.verification.revalidating": "Nouvelle vérification de la suppression de Minecraft.",
+  "reset.verification.lock_acquiring": "Acquisition du verrou de maintenance de l’environnement d’exécution de Minecraft.",
+  "reset.verification.lock_busy": "Le verrou de maintenance de l’environnement d’exécution de Minecraft est temporairement occupé.",
+  "reset.verification.lock_unavailable": "Le verrou de maintenance de l’environnement d’exécution de Minecraft est indisponible.",
   "version.update.not_applied": "Mise à jour non appliquée",
   "version.update.recovered": "L’environnement Minecraft précédent a été vérifié et conservé.",
   "version.update.restored": "L’environnement Minecraft précédent a été restauré et vérifié.",

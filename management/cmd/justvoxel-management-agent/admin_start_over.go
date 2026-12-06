@@ -549,6 +549,9 @@ func (b *instanceRuntimeBackend) retirementInstanceIdle(ctx context.Context, rec
 		return err
 	}
 	job, err := b.command(ctx, "systemctl", "show", "--property=Job", "--value", "--", "minecraft-"+id+".service")
+	if policy == "reset_all" && err != nil {
+		return resetVerification(resetRuntime, id)
+	}
 	if !systemdJobIdle(job, err) {
 		return resetVerification(resetActive, id)
 	}

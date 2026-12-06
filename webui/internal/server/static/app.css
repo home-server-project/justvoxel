@@ -615,6 +615,8 @@ body.role-administrator .system-monitor-admin-only{display:grid!important}
 .system-reset-check{display:flex;align-items:flex-start;gap:.55rem;margin:.7rem 0;color:#dce2e6;font-size:.82rem;line-height:1.4}
 .system-reset-check input{width:auto;margin:.15rem 0 0}
 .system-reset-actions{display:flex;justify-content:flex-end;gap:.55rem;margin-top:.8rem}
+.system-reset-actions.minecraft-reset-recovery-actions{flex-wrap:wrap;justify-content:flex-start}
+.minecraft-reset-recovery-actions>.danger{margin-left:auto}
 .system-reset-actions .danger:disabled{opacity:.45;cursor:not-allowed}
 .system-reset-progress-status{margin:.4rem 0;font-weight:750}
 @media(max-width:700px){.system-reset-choices,.system-reset-impact-grid{grid-template-columns:1fr}.system-reset-choice{min-height:0}.system-reset-review,.system-reset-progress{max-width:none}}

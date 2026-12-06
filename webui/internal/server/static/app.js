@@ -2212,7 +2212,9 @@ window.JustVoxelLiveConsole = (() => {
       const transcript = await response.text();
       if (!current()) return;
       const follow = viewer.scrollHeight - viewer.clientHeight - viewer.scrollTop <= 40;
-      viewer.textContent = transcript;
+      viewer.textContent = source.kind === "minecraft_reset"
+        ? transcript.replace(/^(\[\d{2}:\d{2}:\d{2}\] STAGE )(.+)$/gm, (_, prefix, message) => prefix + jvResetDiagnostic(message))
+        : transcript;
       if (follow) viewer.scrollTop = viewer.scrollHeight;
       reconnecting = false;
       showState();
@@ -6503,8 +6505,13 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
 
     const status = document.createElement("p");
     status.className = "system-reset-progress-status";
+    const removalRecovery = operation.operation_type === "minecraft_reset" &&
+      !operation.instance_id && operation.state === "needs_attention";
     const routerRevocationFailed = operation.operation_type === "factory_reset" && operation.stage === "routeros_revocation_failed";
-    const statusMessage = routerRevocationFailed ? jvT("network.router.factory_reset_failed") : jvResetDiagnostic(operation.status || "");
+    let statusMessage = routerRevocationFailed ? jvT("network.router.factory_reset_failed") : jvResetDiagnostic(operation.status || "");
+    if (removalRecovery && statusMessage === jvT("reset.verification.active")) {
+      statusMessage = jvT("reset.verification.interrupted");
+    }
     status.textContent = statusMessage || jvT("ui.7cd4cd6b5a1f");
     const stage = document.createElement("p");
     stage.className = "muted compact";
@@ -6521,7 +6528,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       state: operation.state, stage: operation.stage,
       onUnauthorized: () => resetLiveConsoleUnauthorized(operation),
     }));
-    if (operation.operation_type !== "factory_reset") built.panel.appendChild(liveConsole);
+    if (operation.operation_type !== "factory_reset" && !removalRecovery) built.panel.appendChild(liveConsole);
 
     if (operation.operation_type === "factory_reset") {
       const note = document.createElement("div");
@@ -6583,6 +6590,10 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
 
       const actions = document.createElement("div");
       actions.className = "system-reset-actions";
+      if (removalRecovery) {
+        actions.classList.add("minecraft-reset-recovery-actions");
+        actions.appendChild(liveConsole);
+      }
       const retry = document.createElement("button");
       retry.type = "button";
       retry.className = "danger";

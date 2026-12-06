@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "다른 장치 작업으로 인해 Minecraft 초기화가 차단되었습니다.",
+  "reset.verification.inventory": "Minecraft 초기화 대상 목록을 확인할 수 없습니다.",
+  "reset.verification.interrupted": "Minecraft 제거가 중단되었습니다.",
+  "reset.verification.revalidating": "Minecraft 제거를 다시 확인하는 중입니다.",
+  "reset.verification.lock_acquiring": "Minecraft 런타임 유지 관리 잠금을 가져오는 중입니다.",
+  "reset.verification.lock_busy": "Minecraft 런타임 유지 관리 잠금이 일시적으로 사용 중입니다.",
+  "reset.verification.lock_unavailable": "Minecraft 런타임 유지 관리 잠금을 사용할 수 없습니다.",
   "version.update.not_applied": "업데이트가 적용되지 않았습니다",
   "version.update.recovered": "이전 Minecraft 실행 환경을 확인하고 유지했습니다.",
   "version.update.restored": "이전 Minecraft 실행 환경을 복원하고 확인했습니다.",

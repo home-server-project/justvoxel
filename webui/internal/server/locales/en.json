@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Another appliance operation blocked Minecraft reset.",
+  "reset.verification.inventory": "Minecraft reset inventory could not be verified.",
+  "reset.verification.interrupted": "Minecraft removal was interrupted.",
+  "reset.verification.revalidating": "Revalidating Minecraft removal.",
+  "reset.verification.lock_acquiring": "Acquiring the Minecraft runtime maintenance lock.",
+  "reset.verification.lock_busy": "The Minecraft runtime maintenance lock is temporarily busy.",
+  "reset.verification.lock_unavailable": "The Minecraft runtime maintenance lock is unavailable.",
   "version.update.not_applied": "Update not applied",
   "version.update.recovered": "The previous Minecraft runtime was verified and kept.",
   "version.update.restored": "The previous Minecraft runtime was restored and verified.",

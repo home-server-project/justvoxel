@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Operasi perangkat lain menghalangi pengaturan ulang Minecraft.",
+  "reset.verification.inventory": "Inventaris untuk pengaturan ulang Minecraft tidak dapat diverifikasi.",
+  "reset.verification.interrupted": "Penghapusan Minecraft terhenti.",
+  "reset.verification.revalidating": "Memverifikasi ulang penghapusan Minecraft.",
+  "reset.verification.lock_acquiring": "Memperoleh kunci pemeliharaan lingkungan runtime Minecraft.",
+  "reset.verification.lock_busy": "Kunci pemeliharaan lingkungan runtime Minecraft sedang digunakan.",
+  "reset.verification.lock_unavailable": "Kunci pemeliharaan lingkungan runtime Minecraft tidak tersedia.",
   "version.update.not_applied": "Pembaruan tidak diterapkan",
   "version.update.recovered": "Lingkungan Minecraft sebelumnya telah diverifikasi dan dipertahankan.",
   "version.update.restored": "Lingkungan Minecraft sebelumnya telah dipulihkan dan diverifikasi.",

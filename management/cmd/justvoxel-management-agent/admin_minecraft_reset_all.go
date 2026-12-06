@@ -172,7 +172,7 @@ func resetAllFailure(w http.ResponseWriter, cause ...error) {
 	if len(cause) > 0 {
 		err = cause[0]
 	}
-	writeError(w, http.StatusConflict, resetDiagnostic(err, resetMetadata))
+	writeError(w, http.StatusConflict, minecraftResetDiagnostic(err, resetInventory))
 }
 func (s *server) resetAllCurrent() (*operationJournal, error) {
 	if s.operations == nil {
@@ -287,29 +287,70 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint string, confirmPlayers bool, actor session) error {
-	fail := func(err error) error {
-		message := resetDiagnostic(err, resetRetirement)
-		traceStage(ctx, message)
-		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", message)
-		return err
+const minecraftResetLockRetryWindow = 10 * time.Second
+
+func acquireMinecraftResetRuntimeLock(ctx context.Context) (*os.File, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, minecraftResetLockRetryWindow, errPluginRuntimeLockBusy)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
+	lock, err := acquirePluginRuntimeLock()
+	if !errors.Is(err, errPluginRuntimeLockBusy) {
+		return lock, err
+	}
+
+	traceStage(ctx, resetLockBusy)
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-retry.C:
+		}
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		lock, err = acquirePluginRuntimeLock()
+		if !errors.Is(err, errPluginRuntimeLockBusy) {
+			return lock, err
+		}
+	}
+}
+
+func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint string, confirmPlayers bool, actor session) error {
 	op, err := s.operations.get(id)
 	if err != nil {
 		return err
 	}
-	if op.OperationType != operationTypeMinecraftReset || op.InstanceID != "" || op.PlanFingerprint != fingerprint {
-		return fail(errInstanceRecovery)
+	if op.OperationType != operationTypeMinecraftReset || op.InstanceID != "" {
+		return errInstanceRecovery
 	}
-	if _, err = s.operations.transition(id, operationValidating, "revalidating", "Revalidating Minecraft removal."); err != nil {
+	ctx = withOperationTrace(ctx, s.operations, id)
+	failureFallback := resetInventory
+	fail := func(err error) error {
+		message := minecraftResetDiagnostic(err, failureFallback)
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", message)
 		return err
 	}
-	lock, err := acquirePluginRuntimeLock()
+	if op.PlanFingerprint != fingerprint {
+		return fail(errInstanceRecovery)
+	}
+	traceStage(ctx, resetRevalidating)
+	if _, err = s.operations.transition(id, operationValidating, "revalidating", resetRevalidating); err != nil {
+		return fail(err)
+	}
+	traceStage(ctx, resetLockAcquiring)
+	lock, err := acquireMinecraftResetRuntimeLock(ctx)
 	if err != nil {
 		return fail(err)
 	}
 	defer lock.Close()
-	ctx = withOperationTrace(ctx, s.operations, id)
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	b := instanceRuntimes
 	p, err := b.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
@@ -322,8 +363,9 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 		return fail(resetVerification(resetPlayersConfirmation, ""))
 	}
 	if _, err = s.operations.transition(id, operationRunning, "removing_servers", "Removing all configured Minecraft servers."); err != nil {
-		return err
+		return fail(err)
 	}
+	failureFallback = resetRetirement
 	journals := p.retirementJournals
 	ordered := append([]instanceDeleteJournal{}, p.entries...)
 	sort.SliceStable(ordered, func(i, j int) bool { _, a := journals[ordered[i].ID]; _, z := journals[ordered[j].ID]; return a && !z })

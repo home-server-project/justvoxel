@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -106,6 +107,186 @@ func (x *resetAllFixture) execute(t *testing.T, p startOverPlan, confirm bool) (
 	}
 	return result, err
 }
+
+func assertResetAllTrace(t *testing.T, store *operationStore, id string, stages ...string) {
+	t.Helper()
+	raw, err := store.readTrace(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := string(raw)
+	for _, stage := range stages {
+		_, rest, found := strings.Cut(trace, "STAGE "+stage+"\n")
+		if !found {
+			t.Fatalf("missing or out-of-order stage %q in trace %s", stage, raw)
+		}
+		trace = rest
+	}
+}
+
+func TestResetAllRuntimeLockContention(t *testing.T) {
+	for _, scenario := range []string{"release", "timeout", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newResetAllFixture(t, 2)
+				running, stopped := x.f.x.records[0].Runtime.ID, x.f.x.records[1].Runtime.ID
+				x.f.x.states[running] = "running"
+				p := x.review(t)
+				if len(p.Participants) != 2 || p.Participants[0].State != "running" || p.Participants[1].State != "stopped" {
+					t.Fatal(p.Participants)
+				}
+				store := x.s.operations
+				op, _, err := store.beginMinecraftReset(p.PlanFingerprint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holder, err := acquirePluginRuntimeLock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Close()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				const contentionDuration = 200 * time.Millisecond
+				if scenario != "timeout" {
+					go func() {
+						time.Sleep(contentionDuration)
+						raw, err := store.readTrace(op.OperationID)
+						if err != nil || !strings.Contains(string(raw), "STAGE "+resetLockBusy+"\n") {
+							t.Errorf("reset had not reported contention while the lock was held: %s (%v)", raw, err)
+						}
+						if _, _, err := store.beginMinecraftMaintenance(p.PlanFingerprint, operationTypePluginInstall); !errors.Is(err, errMinecraftResetOperationBusy) {
+							t.Errorf("competing maintenance was allowed while reset waited: %v", err)
+						}
+						if scenario == "release" {
+							if err := holder.Close(); err != nil {
+								t.Error(err)
+							}
+						} else {
+							cancel()
+						}
+					}()
+				}
+
+				x.f.x.calls = nil
+				started := time.Now()
+				err = executeMinecraftResetAll(ctx, x.s, op.OperationID, p.PlanFingerprint, false, session{})
+				elapsed := time.Since(started)
+				current, readErr := store.get(op.OperationID)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				switch scenario {
+				case "release":
+					if err != nil || current.State != operationSucceeded ||
+						elapsed < contentionDuration || elapsed >= minecraftResetLockRetryWindow {
+						t.Fatal("reset did not succeed with its own reservation after contention", current, err, elapsed)
+					}
+					assertResetAllTrace(t, store, op.OperationID, resetRevalidating, resetLockAcquiring, resetLockBusy)
+					for _, id := range []string{running, stopped} {
+						assertResetParticipantRetired(t, x.f, id)
+					}
+					return
+				case "timeout":
+					if !errors.Is(err, errPluginRuntimeLockBusy) || current.Status != resetLockBusy || elapsed != 10*time.Second {
+						t.Fatal("contention did not reach the bounded timeout", current, err, elapsed)
+					}
+				case "cancel":
+					if !errors.Is(err, context.Canceled) || current.Status != resetInterrupted || elapsed != contentionDuration {
+						t.Fatal("reset did not stop waiting on cancellation", current, err, elapsed)
+					}
+				}
+				if current.State != operationNeedsAttention || current.Stage != "interrupted" ||
+					len(startOverMutations(x.f.x.calls)) != 0 || x.f.x.states[running] != "running" || x.f.x.states[stopped] != "stopped" {
+					t.Fatal("waiting for the lock disrupted the reviewed instances", current, x.f.x.calls)
+				}
+				assertResetAllTrace(t, store, op.OperationID, resetRevalidating, resetLockAcquiring, resetLockBusy, current.Status)
+				if _, _, err := store.beginMinecraftMaintenance(p.PlanFingerprint, operationTypePluginInstall); !errors.Is(err, errMinecraftResetOperationBusy) {
+					t.Fatal("interrupted reset lost its reservation", err)
+				}
+				if other, err := acquirePluginRuntimeLock(); !errors.Is(err, errPluginRuntimeLockBusy) {
+					if other != nil {
+						other.Close()
+					}
+					t.Fatal("the original maintenance lock was not retained", err)
+				}
+				if scenario != "timeout" {
+					return
+				}
+				if err := holder.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				next := x.review(t)
+				if next.PlanFingerprint != p.PlanFingerprint {
+					t.Fatal("lock contention changed the reviewed plan")
+				}
+				body, _ := json.Marshal(adminMinecraftResetApplyRequest{PlanFingerprint: next.PlanFingerprint})
+				rr := httptest.NewRecorder()
+				x.s.adminMinecraftResetAllApply(rr, surfaceRequest("POST", "/v1/admin/reset/minecraft/apply", string(body)))
+				if rr.Code != 202 {
+					t.Fatal(rr.Code, rr.Body.String())
+				}
+				synctest.Wait()
+				finished, err := store.get(op.OperationID)
+				if err != nil || finished.State != operationSucceeded {
+					t.Fatal("Continue removal did not finish the original reset", finished, err)
+				}
+				for _, id := range []string{running, stopped} {
+					assertResetParticipantRetired(t, x.f, id)
+				}
+			})
+		})
+	}
+}
+
+func TestResetAllUnavailableRuntimeLockFailsImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newResetAllFixture(t, 1)
+		p := x.review(t)
+		privateTarget := filepath.Join(t.TempDir(), "private-target")
+		if err := os.Symlink(privateTarget, pluginRuntimeLockPath); err != nil {
+			t.Fatal(err)
+		}
+		x.f.x.calls = nil
+		started := time.Now()
+		op, err := x.execute(t, p, false)
+		if !errors.Is(err, syscall.ELOOP) || op.State != operationNeedsAttention ||
+			op.Stage != "interrupted" || op.Status != resetLockUnavailable || time.Since(started) != 0 ||
+			len(x.f.x.calls) != 0 {
+			t.Fatal("invalid maintenance lock was retried or runtime was touched", op, err, x.f.x.calls)
+		}
+		assertResetAllTrace(t, x.s.operations, op.OperationID, resetRevalidating, resetLockAcquiring, resetLockUnavailable)
+		raw, err := x.s.operations.readTrace(op.OperationID)
+		if err != nil || strings.Contains(string(raw), privateTarget) || strings.Contains(string(raw), resetLockBusy) {
+			t.Fatal("lock diagnostic leaked details or reported contention", string(raw), err)
+		}
+	})
+}
+
+func TestResetAllReportsCompetingMaintenance(t *testing.T) {
+	x := newResetAllFixture(t, 2)
+	p := x.review(t)
+	competing, _, err := x.s.operations.beginMinecraftMaintenance(p.PlanFingerprint, operationTypePluginInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := acquirePluginRuntimeLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	x.f.x.calls = nil
+	body, _ := json.Marshal(adminMinecraftResetApplyRequest{PlanFingerprint: p.PlanFingerprint})
+	rr := httptest.NewRecorder()
+	x.s.adminMinecraftResetAllApply(rr, surfaceRequest("POST", "/v1/admin/reset/minecraft/apply", string(body)))
+	if rr.Code != 409 || !strings.Contains(rr.Body.String(), resetBlocked) ||
+		!strings.Contains(rr.Body.String(), competing.OperationID) || len(x.f.x.calls) != 0 {
+		t.Fatal("active maintenance was overlooked or misdiagnosed", rr.Code, rr.Body.String(), x.f.x.calls)
+	}
+}
+
 func TestResetAllTwoServersStorageAndPreservation(t *testing.T) {
 	for _, storage := range []struct{ name, scope string }{
 		{"internal", "internal"}, {"external", "external"}, {"usb", "external"},
@@ -277,7 +458,7 @@ func TestResetAllFactoryResetExclusionPreservesEvidence(t *testing.T) {
 			body, _ := json.Marshal(adminMinecraftResetApplyRequest{PlanFingerprint: p.PlanFingerprint, ConfirmPlayers: true})
 			rr := httptest.NewRecorder()
 			x.s.adminMinecraftResetAllApply(rr, surfaceRequest("POST", "/v1/admin/reset/minecraft/apply", string(body)))
-			category := resetActive
+			category := resetBlocked
 			if state == operationNeedsAttention {
 				category = resetUnfinished
 			}
@@ -303,7 +484,7 @@ func TestResetAllFactoryResetExclusionPreservesEvidence(t *testing.T) {
 	}
 }
 func TestResetAllStaleReviewRefusesBeforeMutation(t *testing.T) {
-	for _, change := range []string{"config", "storage", "scope", "participant"} {
+	for _, change := range []string{"config", "storage", "scope", "participant", "job-query"} {
 		t.Run(change, func(t *testing.T) {
 			x := newResetAllFixture(t, 2)
 			p := x.review(t)
@@ -327,11 +508,21 @@ func TestResetAllStaleReviewRefusesBeforeMutation(t *testing.T) {
 				if err := os.Remove(filepath.Join(b.identities().directory, x.f.x.records[0].Runtime.ID+".json")); err != nil {
 					t.Fatal(err)
 				}
+			case "job-query":
+				x.fail = "systemctl show --property=Job --value -- minecraft-"
 			}
 			x.f.x.calls = nil
 			op, err := x.execute(t, p, false)
 			if err == nil || op.State != operationNeedsAttention || len(startOverMutations(x.f.x.calls)) != 0 {
 				t.Fatal("stale review mutated", op, err, x.f.x.calls)
+			}
+			assertResetAllTrace(t, x.s.operations, op.OperationID, resetRevalidating, resetLockAcquiring, op.Status)
+			if change == "job-query" {
+				raw, err := x.s.operations.readTrace(op.OperationID)
+				if err != nil || !strings.HasPrefix(op.Status, resetRuntime) ||
+					strings.Contains(string(raw), "/host/path") || strings.Contains(string(raw), "RCON_PASSWORD=secret") {
+					t.Fatal("failed job query was not reported as a sanitized runtime verification failure", op.Status, string(raw), err)
+				}
 			}
 		})
 	}

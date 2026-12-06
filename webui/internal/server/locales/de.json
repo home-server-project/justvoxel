@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Ein anderer Gerätevorgang hat das Zurücksetzen von Minecraft blockiert.",
+  "reset.verification.inventory": "Die Bestandsaufnahme für das Zurücksetzen von Minecraft konnte nicht überprüft werden.",
+  "reset.verification.interrupted": "Die Entfernung von Minecraft wurde unterbrochen.",
+  "reset.verification.revalidating": "Die Entfernung von Minecraft wird erneut geprüft.",
+  "reset.verification.lock_acquiring": "Die Wartungssperre für die Minecraft-Laufzeit wird angefordert.",
+  "reset.verification.lock_busy": "Die Wartungssperre für die Minecraft-Laufzeit ist vorübergehend belegt.",
+  "reset.verification.lock_unavailable": "Die Wartungssperre für die Minecraft-Laufzeit ist nicht verfügbar.",
   "version.update.not_applied": "Update nicht angewendet",
   "version.update.recovered": "Die vorherige Minecraft-Laufzeit wurde überprüft und beibehalten.",
   "version.update.restored": "Die vorherige Minecraft-Laufzeit wurde wiederhergestellt und überprüft.",

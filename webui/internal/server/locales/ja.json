@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "デバイスの別の処理により、Minecraft のリセットがブロックされました。",
+  "reset.verification.inventory": "Minecraft のリセット対象を確認できませんでした。",
+  "reset.verification.interrupted": "Minecraft の削除が中断されました。",
+  "reset.verification.revalidating": "Minecraft の削除内容を再確認しています。",
+  "reset.verification.lock_acquiring": "Minecraft ランタイムのメンテナンスロックを取得しています。",
+  "reset.verification.lock_busy": "Minecraft ランタイムのメンテナンスロックは一時的に使用中です。",
+  "reset.verification.lock_unavailable": "Minecraft ランタイムのメンテナンスロックを利用できません。",
   "version.update.not_applied": "アップデートは適用されませんでした",
   "version.update.recovered": "以前の Minecraft 実行環境を検証して維持しました。",
   "version.update.restored": "以前の Minecraft 実行環境を復元して検証しました。",

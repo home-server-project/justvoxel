@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Cihazdaki başka bir işlem Minecraft sıfırlamasını engelledi.",
+  "reset.verification.inventory": "Minecraft sıfırlama envanteri doğrulanamadı.",
+  "reset.verification.interrupted": "Minecraft kaldırma işlemi kesintiye uğradı.",
+  "reset.verification.revalidating": "Minecraft kaldırma işlemi yeniden doğrulanıyor.",
+  "reset.verification.lock_acquiring": "Minecraft çalışma zamanı bakım kilidi alınıyor.",
+  "reset.verification.lock_busy": "Minecraft çalışma zamanı bakım kilidi geçici olarak meşgul.",
+  "reset.verification.lock_unavailable": "Minecraft çalışma zamanı bakım kilidi kullanılamıyor.",
   "version.update.not_applied": "Güncelleme uygulanmadı",
   "version.update.recovered": "Önceki Minecraft çalışma ortamı doğrulandı ve korundu.",
   "version.update.restored": "Önceki Minecraft çalışma ortamı geri yüklendi ve doğrulandı.",

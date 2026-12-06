@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "裝置上的另一項操作阻擋了 Minecraft 重設。",
+  "reset.verification.inventory": "無法驗證 Minecraft 重設清單。",
+  "reset.verification.interrupted": "Minecraft 移除操作已中斷。",
+  "reset.verification.revalidating": "正在重新驗證 Minecraft 移除操作。",
+  "reset.verification.lock_acquiring": "正在取得 Minecraft 執行環境的維護鎖。",
+  "reset.verification.lock_busy": "Minecraft 執行環境的維護鎖暫時被占用。",
+  "reset.verification.lock_unavailable": "Minecraft 執行環境的維護鎖無法使用。",
   "version.update.not_applied": "未套用更新",
   "version.update.recovered": "已驗證並保留先前的 Minecraft 執行環境。",
   "version.update.restored": "已還原並驗證先前的 Minecraft 執行環境。",

@@ -1,4 +1,11 @@
 {
+  "reset.verification.blocked": "Інша операція пристрою заблокувала скидання Minecraft.",
+  "reset.verification.inventory": "Не вдалося перевірити перелік об’єктів для скидання Minecraft.",
+  "reset.verification.interrupted": "Видалення Minecraft було перервано.",
+  "reset.verification.revalidating": "Повторна перевірка видалення Minecraft.",
+  "reset.verification.lock_acquiring": "Отримання блокування обслуговування середовища виконання Minecraft.",
+  "reset.verification.lock_busy": "Блокування обслуговування середовища виконання Minecraft тимчасово зайняте.",
+  "reset.verification.lock_unavailable": "Блокування обслуговування середовища виконання Minecraft недоступне.",
   "version.update.not_applied": "Оновлення не застосовано",
   "version.update.recovered": "Попереднє середовище Minecraft перевірено та збережено.",
   "version.update.restored": "Попереднє середовище Minecraft відновлено й перевірено.",

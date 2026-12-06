@@ -35,7 +35,33 @@ grep -Fq 'workspaceRestoreAllowed() ? saved : { ...saved, open: false }' "${scri
 catalog_text_used "${script}" 'Keep current server'
 catalog_text_used "${script}" 'Review and retry Factory Reset'
 grep -Fq 'retry.addEventListener("click", () => planReset("factory"));' "${script}"
-grep -Fq 'if (operation.operation_type !== "factory_reset") built.panel.appendChild(liveConsole);' "${script}"
+# Minecraft Reset recovery shares one action row for Live Console and Continue removal.
+grep -Fq 'if (operation.operation_type !== "factory_reset" && !removalRecovery) built.panel.appendChild(liveConsole);' "${script}"
+minecraft_recovery_prefix='      const actions = document.createElement("div");
+      actions.className = "system-reset-actions";
+      if (removalRecovery) {
+        actions.classList.add("minecraft-reset-recovery-actions");
+        actions.appendChild(liveConsole);
+      }
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "danger";
+      retry.textContent = operation.instance_id ? jvT("ui.6f93a2571e2c") : jvT("'
+minecraft_recovery_suffix='");
+      retry.addEventListener("click", () => planReset("minecraft", true));
+      actions.appendChild(retry);
+      built.panel.appendChild(actions);'
+catalog_text_used "${script}" 'Continue removal' "${minecraft_recovery_prefix}" "${minecraft_recovery_suffix}" || {
+    echo 'ERROR: Minecraft Reset recovery must place Live Console and Continue removal in the same action row.' >&2
+    exit 1
+}
+reset_operation_source="$(sed -n '/^  const renderResetOperation =/,/^  const resetCurrentOperation =/p' "${script}")"
+[[ $(grep -Ec '\bappend(Child)?\([^;]*\bliveConsole\b' <<< "${reset_operation_source}") -eq 3 ]] || {
+    echo 'ERROR: Reset progress must only append Live Console in its three designated branches.' >&2
+    exit 1
+}
+grep -Fq '.system-reset-actions.minecraft-reset-recovery-actions{flex-wrap:wrap;justify-content:flex-start}' "${styles}"
+grep -Fq '.minecraft-reset-recovery-actions>.danger{margin-left:auto}' "${styles}"
 # Keep the Factory Reset console after the yellow warning and before recovery actions.
 factory_console_prefix='    if (operation.operation_type === "factory_reset") {
       const note = document.createElement("div");

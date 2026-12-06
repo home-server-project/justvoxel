@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -27,6 +28,13 @@ func (e *resetVerificationError) Unwrap() error { return errInstanceRecovery }
 
 const (
 	resetActive              = "An appliance operation is active."
+	resetBlocked             = "Another appliance operation blocked Minecraft reset."
+	resetInventory           = "Minecraft reset inventory could not be verified."
+	resetInterrupted         = "Minecraft removal was interrupted."
+	resetRevalidating        = "Revalidating Minecraft removal."
+	resetLockAcquiring       = "Acquiring the Minecraft runtime maintenance lock."
+	resetLockBusy            = "The Minecraft runtime maintenance lock is temporarily busy."
+	resetLockUnavailable     = "The Minecraft runtime maintenance lock is unavailable."
 	resetUnfinished          = "An appliance transaction is unfinished."
 	resetTransaction         = "Historical transaction state could not be verified."
 	resetPlanChanged         = "Minecraft removal plan changed; review it again"
@@ -76,6 +84,25 @@ func resetDiagnostic(err error, fallback string) string {
 		return resetActive
 	}
 	return fallback
+}
+
+func minecraftResetDiagnostic(err error, fallback string) string {
+	var lockError *pluginRuntimeLockError
+	var verification *resetVerificationError
+	switch {
+	case errors.Is(err, errPluginRuntimeLockBusy):
+		return resetLockBusy
+	case errors.As(err, &lockError):
+		return resetLockUnavailable
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return resetInterrupted
+	case errors.As(err, &verification) && verification.category == resetActive:
+		return resetVerification(resetBlocked, verification.id).Error()
+	}
+	if message := resetDiagnostic(err, fallback); message != resetActive {
+		return message
+	}
+	return resetBlocked
 }
 
 func (s *operationStore) checkResetOperationStates(kind string) error {
