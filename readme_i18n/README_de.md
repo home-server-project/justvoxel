@@ -418,7 +418,17 @@ Nützliche Einstiegspunkte:
 - [Systemverwaltung](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Informationen zur Image-Entwicklung, zu Tests und zu Veröffentlichungen findest du im [Entwicklerhandbuch](../README-DEV.md).
+## 🛠️ Entwicklung und Beiträge
+
+JustVoxel ist ein Open-Source-Projekt und freut sich über Beiträge.
+
+Ob du Erfahrung in der Softwareentwicklung hast, dich für Linux begeisterst, einen Minecraft-Server verwaltest oder mit KI-gestützten Entwicklungswerkzeugen arbeitest – es gibt viele Möglichkeiten, JustVoxel zu verbessern.
+
+Fehlerberichte, Funktionsvorschläge, Verbesserungen an der Dokumentation, Übersetzungen, Tests und Codebeiträge sind gleichermaßen willkommen.
+
+Verantwortungsvolle KI-gestützte Beiträge sind willkommen. Von allen, die etwas beitragen, wird erwartet, dass sie ihre Änderungen prüfen, deren Auswirkungen verstehen und geeignete Nachweise für die Überprüfung vorlegen.
+
+Das [Entwicklerhandbuch](../README-DEV.md) beschreibt die Architektur, den Entwicklungsablauf, die Richtlinien für Beiträge und den Build-Prozess.
 
 ## ⛏️ Minecraft-Software und EULA
 

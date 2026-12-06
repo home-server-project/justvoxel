@@ -418,7 +418,17 @@ Başlangıç için şu kılavuzlara bakabilirsiniz:
 - [Sistem yönetimi](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-İmaj geliştirme, test ve sürüm yayımlama için [geliştirici kılavuzuna](../README-DEV.md) bakın.
+## 🛠️ Geliştirme ve katkılar
+
+JustVoxel açık kaynaklı bir projedir ve katkılara açıktır.
+
+İster deneyimli bir geliştirici, ister Linux meraklısı, ister Minecraft sunucusu yöneticisi olun, ister yapay zekâ destekli geliştirme araçlarıyla çalışın, JustVoxel'i iyileştirmeye yardımcı olmanın birçok yolu var.
+
+Hata bildirimleri, özellik önerileri, belge iyileştirmeleri, çeviriler, testler ve kod katkıları memnuniyetle karşılanır.
+
+Yapay zekânın sorumlu biçimde kullanıldığı katkılar da memnuniyetle karşılanır. Katkıda bulunanların değişikliklerini gözden geçirmeleri, etkilerini anlamaları ve uygun doğrulama sonuçlarını sunmaları beklenir.
+
+Mimari, geliştirme iş akışı, katkı kuralları ve derleme süreci için [geliştirici kılavuzuna](../README-DEV.md) bakın.
 
 ## ⛏️ Minecraft yazılımı ve EULA
 

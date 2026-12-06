@@ -1,6 +1,6 @@
 # JustVoxel developer guide
 
-This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Development takes place on `testing`. Reviewed changes reach `main` after appliance validation.
+This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Upstream development takes place on `testing`. Reviewed changes reach `main` after appliance validation.
 
 For installation and a product overview, see the [JustVoxel README](README.md).
 
@@ -41,6 +41,41 @@ The main audience is an advanced home user rather than a professional Linux admi
 If you can install Windows or Linux yourself, create a VM, write an ISO to a USB drive, follow installation instructions, and understand basic ideas such as an IP address and a disk, JustVoxel is intended to handle the deeper appliance work for you.
 
 Experienced administrators are not locked out. JustVoxel remains a normal immutable EL10 server built on Home Server Base 10 / AlmaLinux 10, and standard Linux administration tools remain available when deeper control or troubleshooting is wanted.
+
+## Development principles
+
+**Simple. Safe. Stable. Secure.**
+
+JustVoxel is designed as an appliance that hides unnecessary technical complexity from its users.
+
+When contributing, prefer small, understandable changes that reuse existing architecture, preserve established functionality, and maintain appliance security and recovery boundaries.
+
+See [AGENTS.md](AGENTS.md) for repository guidance.
+
+## AI-assisted development
+
+AI-assisted development and contributions are welcome. Contributors are free to choose their preferred development tools, environment, and workflow.
+
+The repository provides [AGENTS.md](AGENTS.md) and task-specific guidance under [.agents/skills/](.agents/skills/) to help both developers and AI coding agents understand the architecture, conventions, security boundaries, and protected functionality of JustVoxel.
+
+All contributions, whether developed manually or with AI assistance, are subject to the same review, quality, and validation expectations.
+
+### JustVoxel development workflow
+
+The following diagram illustrates how JustVoxel is actively developed and maintained. It is not a mandatory development methodology for external contributors.
+
+```mermaid
+flowchart TB
+    research["Research & propose<br/>Understand the existing implementation"]
+    approval["Human approval<br/>Define the permitted scope"]
+    implementation["Implementation<br/>Human developer or AI coding agent"]
+    verification["Independent verification<br/>Review changes and run relevant tests"]
+    submit["Commit & push<br/>Submit reviewed changes"]
+    build["Build<br/>Local infrastructure or GitHub Actions"]
+    runtime["Real appliance testing<br/>Validate actual runtime behavior"]
+
+    research --> approval --> implementation --> verification --> submit --> build --> runtime
+```
 
 ## Image composition
 
@@ -137,9 +172,39 @@ Start with the document that matches what you are trying to do:
 
 ## Branches and builds
 
-Pull requests into `testing` validate source and build Development locally in CI. Dispatch **Development** to publish the full WebUI showcase or **Testing** to build VM and HWS from the current checkout and Home Server Base stable. Both workflows share the verified testing-channel Management Agent.
+JustVoxel is open source. Developers are free to clone, fork, modify, build, test, and distribute their own versions using their preferred tools, infrastructure, and workflows, subject to the applicable licenses.
 
-The protected `main` branch is reserved for stable promotion. Development takes place on `testing`. After validation, promote only by pull request from this repository’s `testing` branch to `main`. The required `promotion` check rejects other branches and forks. The **Protect main** ruleset blocks force pushes and deletion and has no bypass actors. Stable builds compile both products from the promoted revision. The [build guide](docs/BUILD.md) covers tags, local development, and release triggers.
+### Local development
+
+Developers can clone or fork JustVoxel and work locally using their preferred development environment and tools. Source code, build scripts, Containerfiles, and validation tools are available in this repository.
+
+Local development can include source testing, building appliance images, and testing on virtual machines or physical hardware. The existing build scripts can be adapted to suit individual development environments.
+
+### GitHub development and contributions
+
+Developers can use GitHub forks, branches, and GitHub Actions for their own development, builds, and testing. The existing workflows can be adapted to individual projects and environments.
+
+Contributions to upstream JustVoxel should be submitted through pull requests targeting the upstream testing branch. Applicable source changes trigger source checks and Development image validation in GitHub Actions without publishing images.
+
+Documentation-only changes covered by the workflow path filters do not trigger an automatic Development image build.
+
+### Official upstream build channels
+
+| Channel | Purpose | Build source and trigger | Published tags |
+| --- | --- | --- | --- |
+| Development | Full WebUI showcase and development integration testing | Manual dispatch from `testing` for publication | `justvoxel-dev:testing` |
+| Testing | Final VM and HWS appliance testing | Manual dispatch from `testing` | `justvoxel-vm:testing`, `justvoxel-hws:testing` |
+| Stable | Official VM and HWS appliance releases | Validated `main` revision | `justvoxel-vm:stable`, `justvoxel-hws:stable` |
+
+Development and Testing use Home Server Base 10 stable and share the verified testing-channel Management Agent package. Stable uses its separate verified stable Management Agent package. Official publishing signs and verifies image digests with Cosign.
+
+### Stable promotion
+
+These branch protections and release policies govern official upstream JustVoxel releases. Independent forks can choose their own development and release policies.
+
+`testing` is the upstream integration branch. `main` is reserved for stable promotion. After source validation, image validation, and real appliance testing, promote through a pull request from the upstream `testing` branch to `main`. The required `promotion` check rejects promotion from contributor branches and forks. The **Protect main** ruleset requires a pull request and a passing `promotion` check, blocks force pushes and branch deletion, and has no bypass actors.
+
+See the [build guide](docs/BUILD.md) for image composition, signing, and release triggers.
 
 ## License
 

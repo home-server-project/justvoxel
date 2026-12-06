@@ -2,6 +2,16 @@
 
 JustVoxel follows the Home Server Project's shared Home Server Base 10 bootc composition model.
 
+## Local development
+
+JustVoxel can be developed and built locally using the source code, Containerfiles, build scripts, and validation tools provided in this repository.
+
+Developers can adapt the existing build scripts, including jv-build.sh, to their own environments, registries, and development workflows.
+
+The repository also provides GitHub Actions workflows that can serve as a reference for local builds or be adapted for independent GitHub-based development.
+
+Refer to the following sections for the build toolchain, image composition, validation, and official upstream build process.
+
 ## Go build toolchain
 
 Each local build or GitHub Actions run resolves the latest stable Go release
@@ -60,19 +70,27 @@ cd ..
 node --test tests/server-migration-switch.test.cjs
 ```
 
-## Testing
+## GitHub pull request validation
 
-PRs targeting `testing` run source checks and compile the Management Agent from source for a development image build. PR validation uses read-only repository access.
+For pull requests targeting the upstream `testing` branch, applicable changes run source checks and build and validate the Development image in GitHub Actions. The workflow verifies the Home Server Base 10 stable signature and compiles the Management Agent from source. It uses read-only repository access and runs without publishing images or using upstream private signing credentials.
+
+The Development workflow's PR path filters exclude Markdown files and changes under `docs/`. Documentation-only PRs covered by those filters do not trigger an automatic Development build.
+
+## Official Development publishing
 
 Dispatch **Development** from `testing` to publish `ghcr.io/home-server-project/justvoxel-dev:testing`. It reuses the signed `ghcr.io/home-server-project/justvoxel-management-agent:testing` package when the inputs match. Otherwise it rebuilds, signs, and verifies that package. The signed testing package carries both Management Agent variants. Stable packages carry the untagged variant.
 
-Dispatch **Testing** from `testing` to build both products from the checked-out source. Both testing-channel workflows reuse the same internal Management Agent package after verifying the input identity, base digest, API version and exact package digest signature. It publishes `ghcr.io/home-server-project/justvoxel-vm:testing` and `ghcr.io/home-server-project/justvoxel-hws:testing`. Testing builds also publish immutable tags with the build date, short commit, run ID, and attempt.
+## Official VM and HWS Testing builds
 
-## Stable releases
+Dispatch **Testing** from `testing` to build both products from the checked-out source for real appliance testing. Testing publishes `ghcr.io/home-server-project/justvoxel-vm:testing` and `ghcr.io/home-server-project/justvoxel-hws:testing`. It also publishes immutable tags with the build date, short commit, run ID, and attempt.
 
-After product validation, open a pull request from this repository’s `testing` branch to `main`. The **Protect main** ruleset is active on `refs/heads/main`. It requires a pull request with zero approving reviews required for the solo-maintainer workflow. The required `promotion` status check passes only when the promotion workflow verifies that the source is this repository’s `testing` branch. The ruleset blocks force pushes and branch deletion and has no bypass actors.
+Development and Testing both use Home Server Base 10 stable and share the internal testing-channel Management Agent package. Both workflows verify the input identity, base digest, API version, and exact package digest signature before reuse.
 
-A push to `main`, a manual dispatch on `main`, or the Saturday 08:00 UTC schedule builds from the validated main revision. Stable uses its own internal verified `ghcr.io/home-server-project/justvoxel-management-agent:stable` package, rebuilding it when inputs change. Development has no stable tag. The stable appliance repositories are
+## Official Stable releases
+
+After source validation, image validation, and real appliance testing, open a pull request from this repository’s `testing` branch to `main`. The upstream **Protect main** ruleset requires a pull request and sets the required approval count to zero. The required `promotion` status check passes only when the promotion workflow verifies that the source is this repository’s `testing` branch. The ruleset blocks force pushes and branch deletion and has no bypass actors.
+
+A push to `main` that matches the workflow path filters, a manual dispatch on `main`, or the Saturday 08:00 UTC schedule builds from the validated `main` revision. The push filters exclude Markdown files and changes under `docs/`. Stable uses its own internal verified `ghcr.io/home-server-project/justvoxel-management-agent:stable` package, rebuilding it when inputs change. Development has no stable tag. The stable appliance repositories are
 
 - `ghcr.io/home-server-project/justvoxel-vm:stable`
 - `ghcr.io/home-server-project/justvoxel-hws:stable`
@@ -84,7 +102,3 @@ CI rechunks Development and both products with a target of 127 layers and enforc
 After Stable publishes both products, manually dispatch **ISO** from `main`. The workflow builds the installer from this repository’s `installer/` at the dispatched revision. It checks both current stable tags with `cosign.pub` before building. At installation time, the wizard downloads the selected VM or HWS `:stable` image from GHCR. A later installation can therefore receive a newer stable image.
 
 The workflow uploads one Actions artifact containing the ISO and its SHA256 checksum for 90 days. See the [installation guide](INSTALLER.md) and [installer design](INSTALLER-DESIGN.md).
-
-## Local development
-
-The human-run `jv-build.sh` builds and validates `justvoxel-dev:local` on the development VM. It publishes to `192.168.125.100:5000/justvoxel-dev` with an immutable `local-YYYYMMDD-HHMMSS-<short-commit>` tag and moves `local` to the signed digest. The local registry cleanup retains the newest two immutable builds and protects digests referenced by retained tags.

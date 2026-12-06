@@ -418,7 +418,17 @@ Hier kun je beginnen:
 - [Systeembeheer](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Zie de [ontwikkelaarshandleiding](../README-DEV.md) voor het ontwikkelen en testen van images en het uitbrengen van releases.
+## 🛠️ Ontwikkeling en bijdragen
+
+JustVoxel is een opensourceproject en bijdragen zijn welkom.
+
+Of je nu een ervaren ontwikkelaar bent, graag met Linux werkt, een Minecraft-server beheert of AI-ondersteunde ontwikkeltools gebruikt, er zijn veel manieren om JustVoxel te helpen verbeteren.
+
+We waarderen foutrapporten, voorstellen voor nieuwe functies, verbeteringen aan de documentatie, vertalingen, tests en codebijdragen.
+
+Bijdragen waarbij AI verantwoord wordt ingezet zijn welkom. We verwachten dat je je wijzigingen beoordeelt, de gevolgen ervan begrijpt en laat zien hoe je ze hebt gecontroleerd.
+
+In de [ontwikkelaarshandleiding](../README-DEV.md) lees je meer over de architectuur, de werkwijze voor ontwikkeling, de richtlijnen voor bijdragen en het buildproces.
 
 ## ⛏️ Minecraft-software en EULA
 

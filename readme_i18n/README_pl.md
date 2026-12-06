@@ -418,7 +418,17 @@ Na początek zajrzyj do następujących przewodników:
 - [Zarządzanie systemem](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Informacje o tworzeniu obrazów, testowaniu i wydaniach zawiera [przewodnik dla deweloperów](../README-DEV.md).
+## 🛠️ Rozwój i udział w projekcie
+
+JustVoxel to projekt o otwartym kodzie źródłowym, do którego każdy może wnieść swój wkład.
+
+Niezależnie od tego, czy masz doświadczenie w tworzeniu oprogramowania, interesujesz się Linuksem, administrujesz serwerem Minecraft, czy korzystasz z narzędzi programistycznych wspomaganych przez AI, możesz na wiele sposobów pomóc w ulepszaniu JustVoxel.
+
+Doceniamy zgłoszenia błędów, propozycje funkcji, ulepszenia dokumentacji, tłumaczenia, testowanie i zmiany w kodzie.
+
+Zachęcamy do odpowiedzialnego korzystania z AI przy wnoszeniu wkładu w projekt. Od osób zaangażowanych oczekujemy przejrzenia własnych zmian, zrozumienia ich wpływu i przedstawienia odpowiednich wyników weryfikacji.
+
+Informacje o architekturze, przebiegu prac, zasadach udziału w projekcie i procesie budowania obrazów znajdziesz w [przewodniku dla deweloperów](../README-DEV.md).
 
 ## ⛏️ Oprogramowanie Minecraft i umowa EULA
 

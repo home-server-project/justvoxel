@@ -418,7 +418,17 @@ Här kan du börja:
 - [Systemhantering](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Utvecklarguiden beskriver hur du utvecklar och testar systemavbildningar samt hur utgivningen går till. [Utvecklarguide](../README-DEV.md)
+## 🛠️ Utveckling och bidrag
+
+JustVoxel är ett projekt med öppen källkod och vi välkomnar bidrag.
+
+Oavsett om du är erfaren utvecklare, Linuxentusiast, administratör för en Minecraft-server eller använder AI-stödda utvecklingsverktyg finns det många sätt att hjälpa till att förbättra JustVoxel.
+
+Vi uppskattar felrapporter, funktionsförslag, förbättringar av dokumentationen, översättningar, testning och kodbidrag.
+
+Vi välkomnar bidrag där AI används på ett ansvarsfullt sätt. Du förväntas granska dina ändringar, förstå vilka följder de får och redovisa hur du har kontrollerat dem.
+
+Se [utvecklarguiden](../README-DEV.md) för arkitektur, utvecklingsflöde, riktlinjer för bidrag och byggprocess.
 
 ## ⛏️ Minecraft-programvara och licensavtal
 

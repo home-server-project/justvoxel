@@ -418,7 +418,17 @@ Anda bisa mulai dari panduan berikut.
 - [Pengelolaan sistem](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Untuk pengembangan citra sistem, pengujian, dan rilis, lihat [panduan pengembang](../README-DEV.md).
+## 🛠️ Pengembangan dan Kontribusi
+
+JustVoxel adalah proyek sumber terbuka dan menyambut kontribusi dari siapa saja.
+
+Baik Anda pengembang berpengalaman, penggemar Linux, administrator server Minecraft, maupun pengguna alat pengembangan berbantuan AI, ada banyak cara untuk membantu meningkatkan JustVoxel.
+
+Kami menghargai laporan bug, usulan fitur, perbaikan dokumentasi, terjemahan, pengujian, dan kontribusi kode.
+
+Kontribusi yang menggunakan AI secara bertanggung jawab juga disambut baik. Kontributor diharapkan meninjau perubahan mereka, memahami dampaknya, dan menyertakan hasil verifikasi yang sesuai.
+
+Lihat [panduan pengembang](../README-DEV.md) untuk mengetahui arsitektur, alur kerja pengembangan, panduan kontribusi, dan proses pembuatan citra sistem.
 
 ## ⛏️ Perangkat lunak Minecraft dan EULA
 

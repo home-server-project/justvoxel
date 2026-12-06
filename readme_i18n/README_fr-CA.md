@@ -418,7 +418,17 @@ Voici quelques points de départ :
 - [Gestion du système](../docs/SYSTEM.md)
 - [mjust](../docs/MJUST.md)
 
-Pour le développement des images, les essais et la publication des versions, consultez le [guide de développement](../README-DEV.md).
+## 🛠️ Développement et contributions
+
+JustVoxel est un projet à code source ouvert et les contributions sont les bienvenues.
+
+Que vous ayez de l’expérience en développement, que vous vous intéressiez à Linux, que vous administriez un serveur Minecraft ou que vous utilisiez des outils de développement assisté par l’IA, il y a bien des façons d’aider à améliorer JustVoxel.
+
+Les signalements de bogues, les propositions de fonctionnalités, les améliorations à la documentation, les traductions, les essais et les contributions au code sont tous appréciés.
+
+Les contributions qui font un usage responsable de l’IA sont les bienvenues. On s’attend à ce que chaque personne qui contribue révise ses modifications, en comprenne les effets et fournisse les éléments de vérification appropriés.
+
+Consultez le [guide de développement](../README-DEV.md) pour en savoir plus sur l’architecture, le déroulement du développement, les lignes directrices pour contribuer et le processus de création des images.
 
 ## ⛏️ Logiciels Minecraft et contrat de licence (EULA)
 
