@@ -95,6 +95,17 @@ func systemdJobIdle(output []byte, err error) bool {
 
 func instanceRuntimeCommand(ctx context.Context, command string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
+	if command == setupMinecraftImageHelper {
+		// Cancel Podman or Skopeo with the helper so the maintenance
+		// descriptor is released before Setup rolls back.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != syscall.ESRCH {
+				return err
+			}
+			return os.ErrProcessDone
+		}
+	}
 	var output pluginBoundedOutput
 	cmd.Stdout = &output
 	// Do not merge stderr with protocol output or expose it in API errors.

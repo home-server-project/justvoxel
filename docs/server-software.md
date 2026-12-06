@@ -23,6 +23,11 @@ exact game/loader pair using the existing upstream artifact verifier. The draft
 carries these pins through Review/Create. No manual loader control is needed.
 New server types use a pinned runtime; this does not enable ongoing game updates.
 
+Initial Setup and Add Server resolve the selected container channel for the
+appliance's platform. Setup reuses the exact image when it is already cached
+and downloads it by digest when needed. The new server keeps the verified digest
+and the selected channel so Container Update can check that channel later.
+
 Leaf Setup and Version use verified JARs from the official Winds-Studio/Leaf
 GitHub releases. Recommended selects the newest production Minecraft version.
 Latest selects the numerically newest verified version, including early

@@ -209,6 +209,8 @@ func TestSetupStartAfterPublicationNeverRollsBack(t *testing.T) {
 	for _, failStart := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start", true: "capacity changed"}[failStart], func(t *testing.T) {
 			f, r := newProvisionalSetupFixture(t, true)
+			images := newContainerFixture(t)
+			useSetupImageFixture(f, images)
 			f.snapshot.TotalMemoryMiB = 7867
 			r.StartAfterSetup = true
 			r.Minecraft.JavaMemory, r.Minecraft.ContainerMemory = "4G", "6G"
@@ -223,6 +225,7 @@ func TestSetupStartAfterPublicationNeverRollsBack(t *testing.T) {
 				f.containers[f.configs[0].ID] = "running"
 			}
 			e = setupActions(t, r, "commit")
+			assertSetupImageCommitment(t, f, e, images)
 			if e.Publication.Stage != "finalized" || !e.Publication.StartAttempted {
 				t.Fatal(e.Publication)
 			}

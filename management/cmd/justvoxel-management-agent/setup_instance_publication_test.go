@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +38,18 @@ func setupProvisionalTestHelpers(t *testing.T, f *instanceActivationFixture) {
 	t.Cleanup(func() { runFirstSetupStackVerifier = oldVerifier })
 	base := f.backend.command
 	f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+		if cmd == setupMinecraftImageHelper {
+			if len(args) != 1 {
+				t.Fatal("unexpected image helper arguments", args)
+			}
+			repo, tag, ok := strings.Cut(args[0], ":")
+			if !ok {
+				t.Fatal("expected selected channel", args)
+			}
+			images := newContainerImageFixture(t, repo, tag, "paper", "1.21.4", false)
+			images.write("downloaded", "")
+			return runSetupImageFixture(ctx, images, args...)
+		}
 		if cmd == "podman" && len(args) == 4 && reflect.DeepEqual(args[:3], []string{"rm", "--ignore", "--"}) {
 			id := strings.TrimPrefix(args[3], "minecraft-")
 			if !instanceIDPattern.MatchString(id) {
@@ -56,6 +73,29 @@ func setupProvisionalTestHelpers(t *testing.T, f *instanceActivationFixture) {
 		return base(ctx, cmd, args...)
 	}
 }
+
+func runSetupImageFixture(ctx context.Context, images *containerFixture, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(images.root, "setup-minecraft-image")}, args...)...)
+	cmd.Env = images.environment()
+	finish, err := attachOperationTrace(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	output, err := cmd.Output()
+	finish(err)
+	return output, err
+}
+
+func useSetupImageFixture(f *instanceActivationFixture, images *containerFixture) {
+	base := f.backend.command
+	f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+		if cmd == setupMinecraftImageHelper {
+			return runSetupImageFixture(ctx, images, args...)
+		}
+		return base(ctx, cmd, args...)
+	}
+}
+
 func newProvisionalSetupFixture(t *testing.T, add bool) (*instanceActivationFixture, setupRuntimeTransactionRequest) {
 	t.Helper()
 	f := newInstanceActivationFixture(t)
@@ -116,6 +156,290 @@ func assertNoSetupDelete(t *testing.T, b *instanceRuntimeBackend, id string) {
 		t.Fatal("Setup created ordinary Delete evidence", err)
 	}
 }
+
+func assertSetupImageCommitment(t *testing.T, f *instanceActivationFixture, e setupInstanceEvidence, images *containerFixture) {
+	t.Helper()
+	c := e.Record.Runtime
+	if c.ImageDigest != images.remote || c.ImageTag != images.channel {
+		t.Fatal("Setup evidence has the wrong image selection", c.ImageTag, c.ImageDigest)
+	}
+	record, err := f.backend.readRuntimeConfig(c.ID)
+	if err != nil || !reflect.DeepEqual(record, e.Record) {
+		t.Fatal("runtime record and Setup evidence differ", err)
+	}
+	_, _, path := f.backend.paths(c.ID)
+	quadlet, err := f.backend.readPrivate(path)
+	if err != nil || !slices.Contains(strings.Split(string(quadlet), "\n"), "Image="+images.repository+"@"+images.remote) ||
+		instanceHash(quadlet) != record.QuadletSHA256 {
+		t.Fatal("Quadlet does not commit the verified image", err)
+	}
+}
+
+func TestSetupPreparesCurrentPlatformImage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cached     bool
+		currentTag bool
+		empty      bool
+	}{
+		{name: "current tag and image cached", cached: true, currentTag: true},
+		{name: "obsolete tag with current image cached", cached: true},
+		{name: "obsolete tag with current image missing"},
+		{name: "empty cache", empty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r := newProvisionalSetupFixture(t, false)
+			r.Minecraft.PreferredVersionPolicy, r.Minecraft.VersionPolicy = "recommended", "recommended"
+			images := newContainerImageFixture(t, "docker.io/itzg/minecraft-server", "stable", "paper", r.Minecraft.Version, false)
+			images.write("manifest", fmt.Sprintf(`{"schemaVersion":2,"manifests":[
+				{"digest":%q,"platform":{"os":"windows","architecture":"amd64"}},
+				{"digest":%q,"platform":{"os":"linux","architecture":"arm64"}},
+				{"digest":%q,"platform":{"os":"linux","architecture":"amd64"}}]}`,
+				images.old, images.old, images.remote))
+			if tc.cached {
+				images.write("downloaded", "")
+			}
+			if tc.currentTag {
+				images.write("current-tag", "")
+			}
+			if tc.empty {
+				images.write("missing", "")
+			}
+			images.write("active", "inactive")
+			images.write("running", "")
+			if tc.cached && !tc.currentTag {
+				if status := images.status(); status.State != "update_available" {
+					t.Fatal("stale-tag fixture did not reproduce the live defect", status)
+				}
+			}
+			images.write("calls", "")
+			useSetupImageFixture(f, images)
+			e := setupActions(t, r, "validate", "apply", "verify", "commit")
+			assertSetupImageCommitment(t, f, e, images)
+			if e.Record.PreferredVersionPolicy != "recommended" || e.Record.Runtime.VersionPolicy != "recommended" || e.Record.Runtime.Version != r.Minecraft.Version {
+				t.Fatal("Recommended selection changed during image preparation")
+			}
+
+			calls := images.text("calls")
+			want := "flock -n 9\nskopeo inspect --raw docker://" + images.repository + ":" + images.channel + "\n"
+			target := images.repository + "@" + images.remote
+			want += "podman image exists " + target + "\n"
+			if !tc.cached {
+				want += "podman pull " + target + "\npodman image exists " + target + "\n"
+			}
+			want += "podman image inspect " + target + " --format {{.Id}}\n" +
+				"podman image inspect " + target + " --format {{.Digest}}\n" +
+				"podman image inspect " + target + " --format {{.Os}}/{{.Architecture}}\n"
+			if calls != want {
+				t.Fatalf("unexpected image operations\n%s", calls)
+			}
+			probe := exec.Command("bash", "-c", `source "$FIXTURE_ROOT/common.sh"; podman image inspect "$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" --format '{{.Digest}}'`)
+			probe.Env = images.environment()
+			tagDigest, err := probe.Output()
+			switch {
+			case tc.empty && err == nil:
+				t.Fatal("digest pull created a shared floating tag", string(tagDigest))
+			case tc.currentTag && (err != nil || string(tagDigest) != images.remote):
+				t.Fatal("current floating tag changed", string(tagDigest), err)
+			case !tc.empty && !tc.currentTag && (err != nil || string(tagDigest) != images.old):
+				t.Fatal("obsolete floating tag changed", string(tagDigest), err)
+			}
+
+			// The Container Update fixture has one fixed logical ID. Use the
+			// committed Setup record with that ID and its derived data path.
+			record := e.Record
+			record.Runtime.ID = "jv-a1b2c3"
+			record.Storage.DataPath = filepath.Join(record.Storage.Root, "minecraft-instances", record.Runtime.ID, "data")
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			images.write("instances/jv-a1b2c3/config.json", string(data))
+			images.write("active", "active")
+			images.write("running", "new-id")
+			if status := images.status(); status.State != "up_to_date" {
+				t.Fatal("new server reports an update on the unchanged channel", status)
+			}
+		})
+	}
+}
+
+func TestSetupImagePreparationFailuresRollBackBeforePublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, value, reason string
+		cached, pull              bool
+	}{
+		{name: "registry unavailable", flag: "registry-fail", reason: "registry channel could not be verified"},
+		{name: "invalid registry digest", flag: "remote", value: "sha256:invalid", reason: "registry channel could not be verified"},
+		{name: "no platform match", flag: "manifest", value: `{"manifests":[]}`, reason: "registry channel could not be verified"},
+		{name: "Podman existence failure", flag: "exists-fail", reason: "could not be inspected"},
+		{name: "Podman inspect failure", flag: "inspect-fail", cached: true, reason: "could not be inspected"},
+		{name: "download failure", flag: "pull-fail", pull: true, reason: "image download failed"},
+		{name: "cached identity mismatch", flag: "digest-mismatch", cached: true, reason: "identity does not match"},
+		{name: "downloaded identity mismatch", flag: "digest-mismatch", pull: true, reason: "identity does not match"},
+		{name: "downloaded platform mismatch", flag: "image-platform", value: "linux/arm64", pull: true, reason: "platform does not match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r := newProvisionalSetupFixture(t, false)
+			images := newContainerFixture(t)
+			images.write(tc.flag, tc.value)
+			if tc.cached {
+				images.write("downloaded", "")
+			}
+			useSetupImageFixture(f, images)
+			setupActions(t, r, "validate")
+			if out, err := runSetupInstanceAction(context.Background(), "apply", r); err == nil || out.OK || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatal("expected sanitized image preparation failure", out, err)
+			}
+			e := setupActions(t, r, "rollback")
+			if !e.RolledBack || e.Publication != nil || e.Record.Runtime.ID != "" {
+				t.Fatal("image failure left publication evidence")
+			}
+			if _, err := os.Lstat(setupInstanceMarker); !os.IsNotExist(err) {
+				t.Fatal("Setup marker survived rollback", err)
+			}
+			if instances, err := f.backend.identities().listInstances(""); err != nil || len(instances) != 0 {
+				t.Fatal("image failure published a server", instances, err)
+			}
+			calls := images.text("calls")
+			if strings.Contains(calls, "podman pull ") != tc.pull || strings.Contains(calls, "podman image rm ") || strings.Contains(calls, "podman image prune") {
+				t.Fatal("unexpected image mutation", calls)
+			}
+		})
+	}
+}
+
+func TestSetupImagePreservesServerSoftwareRequirements(t *testing.T) {
+	for _, tc := range []struct {
+		software, tag, version, loader, preference, env string
+		build                                           int
+		crossplay                                       bool
+	}{
+		{software: "vanilla", tag: "stable", version: "1.21.4", preference: "recommended"},
+		{software: "paper", tag: "stable", version: "1.21.4", preference: "latest", env: "PAPER_CHANNEL=experimental"},
+		{software: "purpur", tag: "stable", version: "1.21.4", preference: "pinned"},
+		{software: "pufferfish", tag: "java21", version: "1.21.10", preference: "pinned", build: 39, env: "PUFFERFISH_BUILD=39"},
+		{software: "leaf", tag: "java21", version: "1.21.10", preference: "pinned"},
+		{software: "spigot", tag: "java21-jdk", version: "1.21.4", preference: "pinned", env: "BUILD_FROM_SOURCE=TRUE"},
+		{software: "spigot", tag: "java25-jdk", version: "26.1", preference: "pinned", env: "BUILD_FROM_SOURCE=TRUE"},
+		{software: "fabric", tag: "java21", version: "1.21.4", loader: "0.16.14", preference: "pinned", crossplay: true, env: "FABRIC_LOADER_VERSION=0.16.14"},
+		{software: "forge", tag: "java21", version: "1.21.4", loader: "54.1.0", preference: "pinned", env: "FORGE_VERSION=54.1.0"},
+		{software: "neoforge", tag: "java21", version: "1.21.4", loader: "21.4.156", preference: "pinned", crossplay: true, env: "NEOFORGE_VERSION=21.4.156"},
+		{software: "quilt", tag: "java21", version: "1.21.4", loader: "0.28.0", preference: "pinned", env: "QUILT_LOADER_VERSION=0.28.0"},
+		{software: "bedrock", tag: "stable", version: "1.26.20.6", preference: "pinned", env: "TRANSPORT=nethernet"},
+	} {
+		t.Run(tc.software+"/"+tc.tag, func(t *testing.T) {
+			f, r := newProvisionalSetupFixture(t, true)
+			r.StartOnBoot = tc.software == "vanilla"
+			m := &r.Minecraft
+			m.ServerType, m.ImageTag, m.Version, m.LoaderVersion = tc.software, tc.tag, tc.version, tc.loader
+			m.PufferfishBuild, m.PreferredVersionPolicy = tc.build, tc.preference
+			repo, channel, version := "docker.io/itzg/minecraft-server", "default", tc.version
+			if tc.preference == "latest" {
+				m.VersionPolicy, channel, version = "latest", "experimental", "LATEST"
+			}
+			if tc.crossplay || tc.software == "bedrock" {
+				conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+				if err != nil {
+					t.Fatal(err)
+				}
+				udp := conn.LocalAddr().(*net.UDPAddr).Port
+				conn.Close()
+				if tc.crossplay {
+					m.BedrockPort, r.Server.BedrockEnabled = udp, true
+				} else {
+					repo = "docker.io/itzg/minecraft-bedrock-server"
+					r.Server.MaxPlayers = 1
+					m.BedrockTCPPort, m.BedrockUDPStart, m.BedrockUDPEnd = m.JavaPort, udp, udp
+				}
+			}
+			images := newContainerImageFixture(t, repo, tc.tag, tc.software, tc.version, false)
+			images.write("downloaded", "")
+			useSetupImageFixture(f, images)
+
+			var checked [][]string
+			base := f.backend.command
+			f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				if cmd == instanceRuntimeHelper {
+					checked = append(checked, args)
+					if args[0] == "channel" {
+						return []byte(channel), nil
+					}
+					if args[0] == "bedrock-release" || args[0] == "crossplay" {
+						return nil, nil
+					}
+				}
+				return base(ctx, cmd, args...)
+			}
+			e := setupActions(t, r, "validate", "apply", "verify", "commit")
+			assertSetupImageCommitment(t, f, e, images)
+			c := e.Record.Runtime
+			if c.Software != tc.software || c.Version != version || c.VersionPolicy != m.VersionPolicy || e.Record.PreferredVersionPolicy != tc.preference ||
+				c.LoaderVersion != tc.loader || c.PufferfishBuild != tc.build || c.PaperChannel != channel || c.BedrockEnabled != tc.crossplay {
+				t.Fatal("server-specific selection changed")
+			}
+			want := [][]string{{"channel", tc.software, version, m.VersionPolicy}}
+			if tc.software == "bedrock" {
+				want = append(want, []string{"bedrock-release", version})
+			} else {
+				args := []string{"version", tc.software, version, channel}
+				switch tc.software {
+				case "paper", "purpur", "vanilla":
+				case "pufferfish":
+					args = append(args, "", "39")
+				default:
+					args = append(args, tc.loader)
+				}
+				want = append(want, args)
+				if tc.crossplay {
+					want = append(want, []string{"crossplay", tc.software, version, tc.loader})
+				}
+			}
+			if !reflect.DeepEqual(checked, want) {
+				t.Fatal("server-specific prerequisite checks changed", checked)
+			}
+			_, env, quadlet := f.backend.paths(c.ID)
+			raw, err := f.backend.readPrivate(env)
+			lines := strings.Split(string(raw), "\n")
+			if err != nil || !slices.Contains(lines, "VERSION="+version) || (tc.env != "" && !slices.Contains(lines, tc.env)) {
+				t.Fatal("server-specific environment changed", err)
+			}
+			unit, err := f.backend.readPrivate(quadlet)
+			if err != nil || c.StartOnBoot != r.StartOnBoot || strings.Contains(string(unit), "WantedBy=multi-user.target") != r.StartOnBoot {
+				t.Fatal("Start on Boot selection changed", err)
+			}
+			if f.states[c.ID] != "inactive" || strings.Contains(images.text("calls"), "podman pull ") {
+				t.Fatal("Add Server should remain stopped and reuse its cached image")
+			}
+		})
+	}
+}
+
+func TestSetupRejectsIncompatibleSoftwareBeforePreparingImage(t *testing.T) {
+	for _, tc := range []struct {
+		software, tag, loader string
+	}{
+		{software: "spigot", tag: "java21"},
+		{software: "fabric", tag: "java21"},
+		{software: "forge", tag: "java25", loader: "54.1.0"},
+	} {
+		t.Run(tc.software, func(t *testing.T) {
+			f, r := newProvisionalSetupFixture(t, true)
+			r.Minecraft.ServerType, r.Minecraft.ImageTag, r.Minecraft.LoaderVersion = tc.software, tc.tag, tc.loader
+			images := newContainerImageFixture(t, "docker.io/itzg/minecraft-server", tc.tag, tc.software, r.Minecraft.Version, false)
+			useSetupImageFixture(f, images)
+			setupActions(t, r, "validate")
+			if response, err := runSetupInstanceAction(context.Background(), "apply", r); err == nil || response.Applied {
+				t.Fatal("incompatible Java or loader configuration was accepted")
+			}
+			if calls := images.text("calls"); calls != "" {
+				t.Fatal("invalid server selection reached image preparation", calls)
+			}
+			setupActions(t, r, "rollback")
+		})
+	}
+}
+
 func TestProvisionalSetupPublicationAndAddServer(t *testing.T) {
 	for _, add := range []bool{false, true} {
 		t.Run(map[bool]string{false: "first", true: "add"}[add], func(t *testing.T) {
@@ -292,7 +616,13 @@ func TestSetupCrashPublicationCommitsForwardWithoutStorageRollback(t *testing.T)
 		t.Run(mode, func(t *testing.T) {
 			f, r := newProvisionalSetupFixture(t, false)
 			b := f.backend
+			images := newContainerFixture(t)
+			images.write("downloaded", "")
+			useSetupImageFixture(f, images)
 			e := prepareSetupCommitCrash(t, f, r)
+			assertSetupImageCommitment(t, f, e, images)
+			images.write("remote", images.old)
+			imageCalls := images.text("calls")
 			id := e.Record.Runtime.ID
 			if mode == "name-only" {
 				d, err := b.identities().openNames(true)
@@ -357,9 +687,13 @@ func TestSetupCrashPublicationCommitsForwardWithoutStorageRollback(t *testing.T)
 			if _, err := os.Stat(e.Record.Storage.DataPath); err != nil {
 				t.Fatal("published data erased", err)
 			}
-			if _, err := b.readRecord(id); err != nil {
+			if record, err := b.readRecord(id); err != nil || record.Runtime.ImageDigest != images.remote {
 				t.Fatal("published identity erased", err)
 			}
+			if images.text("calls") != imageCalls {
+				t.Fatal("publication recovery reselected an image after the channel changed")
+			}
+			assertSetupImageCommitment(t, f, e, images)
 			assertNoSetupDelete(t, b, id)
 			if f.containers[id] != "running" {
 				t.Fatal("published container interrupted")
@@ -517,6 +851,9 @@ func TestSetupSchemaOneEvidenceRetainsLegacyRecoveryContract(t *testing.T) {
 	loaded, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
 	if err != nil || loaded.Schema != 1 || loaded.Publication != nil || !reflect.DeepEqual(loaded, original) {
 		t.Fatal("legacy evidence reinterpreted", loaded, err)
+	}
+	if loaded.Record.Runtime.ImageDigest != "" {
+		t.Fatal("legacy fixture unexpectedly pins an image")
 	}
 	out, err := runSetupInstanceAction(context.Background(), "rollback", r)
 	if err != nil || !out.OK || out.Phase != "runtime_rolled_back" || !d.removed {

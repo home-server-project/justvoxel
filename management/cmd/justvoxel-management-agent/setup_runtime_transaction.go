@@ -156,6 +156,9 @@ func setupRuntimeRequestForOperation(operation operationJournal, plan *adminSetu
 
 func runSetupRuntimeTransactionAction(parent context.Context, action string, timeout time.Duration, request setupRuntimeTransactionRequest) (setupRuntimeTransactionResponse, error) {
 	if request.InstanceOnly {
+		if action == "apply" {
+			timeout += setupMinecraftImageTimeout
+		}
 		if request.Minecraft.ServerType == "bedrock" && (action == "apply" || action == "rollback") && timeout < 10*time.Minute {
 			timeout = 10 * time.Minute
 		}

@@ -35,6 +35,7 @@ func newContainerImageFixture(t *testing.T, repository, channel, software, versi
 	f.write("active", "active")
 	f.write("running", "old-id")
 	f.write("players", "There are 0 of a max of 20 players online:")
+	f.write("architecture", "x86_64")
 	f.write("remote", f.remote)
 	f.write("calls", "")
 	imageDigest := ""
@@ -66,6 +67,13 @@ JV_SETUP_IN_PROGRESS="$FIXTURE_ROOT/setup"
 flock(){
  command flock "$@" || return $?
  printf 'flock %s\n' "$*" >> "$FIXTURE_ROOT/calls"
+}
+uname(){
+ if [[ $* == -m && -f $FIXTURE_ROOT/architecture ]]; then
+  cat "$FIXTURE_ROOT/architecture"
+ else
+  command uname "$@"
+ fi
 }
 systemctl(){
  printf 'systemctl %s\n' "$*" >> "$FIXTURE_ROOT/calls"
@@ -113,8 +121,9 @@ systemctl(){
 skopeo(){
  printf 'skopeo %s\n' "$*" >> "$FIXTURE_ROOT/calls"
  [[ $1 == inspect && ${*: -1} == "docker://$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" ]] || return 94
+ [[ ! -f $FIXTURE_ROOT/registry-fail ]] || return 18
  case "$2" in
- --raw) printf '{}' ;;
+ --raw) if [[ -f $FIXTURE_ROOT/manifest ]]; then cat "$FIXTURE_ROOT/manifest"; else printf '{}'; fi ;;
  --format) [[ $3 == '{{.Digest}}' ]] && cat "$FIXTURE_ROOT/remote" ;;
  *) return 94 ;;
  esac
@@ -137,7 +146,9 @@ podman(){
   if [[ $2 == exists ]]; then
    [[ $# == 3 ]] || return 94
    case "$3" in
-   "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE") [[ -f $FIXTURE_ROOT/downloaded ]]; return $? ;;
+   "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE")
+    [[ ! -f $FIXTURE_ROOT/exists-fail ]] || return 125
+    [[ -f $FIXTURE_ROOT/downloaded ]]; return $? ;;
    "$FIXTURE_REPOSITORY@$FIXTURE_OLD"|"$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL") [[ ! -f $FIXTURE_ROOT/missing ]]; return $? ;;
    *) return 94 ;;
    esac
@@ -145,11 +156,21 @@ podman(){
   [[ $# == 5 && $2 == inspect && $4 == --format ]] || return 94
   if [[ $3 == "$FIXTURE_REPOSITORY@$FIXTURE_REMOTE" || $3 == new-id ]];then
    [[ -f $FIXTURE_ROOT/downloaded ]] || return 1
-   if [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_REMOTE";else printf new-id;fi
+   [[ ! -f $FIXTURE_ROOT/inspect-fail ]] || return 125
+   case "$5" in
+   '{{.Digest}}')
+    if [[ -f $FIXTURE_ROOT/digest-mismatch ]]; then printf '%s' "$FIXTURE_OLD"; else printf '%s' "$FIXTURE_REMOTE"; fi ;;
+   '{{.Os}}/{{.Architecture}}')
+    if [[ -f $FIXTURE_ROOT/image-platform ]]; then cat "$FIXTURE_ROOT/image-platform"; else printf 'linux/amd64'; fi ;;
+   '{{.Id}}') printf new-id ;;
+   *) return 94 ;;
+   esac
   else
    [[ $3 == old-id || $3 == "$FIXTURE_REPOSITORY@$FIXTURE_OLD" || $3 == "$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" ]] || return 94
    [[ ! -f $FIXTURE_ROOT/missing ]] || return 1
-   if [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_OLD";else printf old-id;fi
+   if [[ $3 == "$FIXTURE_REPOSITORY:$FIXTURE_CHANNEL" && -f $FIXTURE_ROOT/current-tag ]]; then
+    if [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_REMOTE";else printf new-id;fi
+   elif [[ $5 == *Digest* ]];then printf '%s' "$FIXTURE_OLD";else printf old-id;fi
   fi;;
  inspect)
   if [[ $2 == --type && $3 == container && $4 == --format ]]; then format=$5; container=$6
@@ -190,7 +211,7 @@ podman(){
 		t.Fatal("common.sh is missing the end of wait_for_rcon")
 	}
 	f.write("common.sh", common+readinessStart+readiness+functionEnd)
-	for _, name := range []string{"minecraft-container-update", "minecraft-container-plan.sh", "instance-context.sh", "migration-instance.sh", "interrupt-safety.sh", "operation-trace.sh", "update-policy.sh"} {
+	for _, name := range []string{"minecraft-container-update", "setup-minecraft-image", "minecraft-container-plan.sh", "instance-context.sh", "migration-instance.sh", "interrupt-safety.sh", "operation-trace.sh", "update-policy.sh"} {
 		data, err := os.ReadFile(filepath.Join("../../../mjust/libexec", name))
 		if err != nil {
 			t.Fatal(err)
@@ -258,9 +279,12 @@ func (f *containerFixture) write(name, text string) {
 }
 func (f *containerFixture) command(args ...string) *exec.Cmd {
 	cmd := exec.Command("bash", append([]string{f.helper, "--instance", "jv-a1b2c3"}, args...)...)
-	cmd.Env = append(os.Environ(), "FIXTURE_ROOT="+f.root, "FIXTURE_REMOTE="+f.remote, "FIXTURE_OLD="+f.old,
-		"FIXTURE_REPOSITORY="+f.repository, "FIXTURE_CHANNEL="+f.channel)
+	cmd.Env = f.environment()
 	return cmd
+}
+func (f *containerFixture) environment() []string {
+	return append(os.Environ(), "FIXTURE_ROOT="+f.root, "FIXTURE_REMOTE="+f.remote, "FIXTURE_OLD="+f.old,
+		"FIXTURE_REPOSITORY="+f.repository, "FIXTURE_CHANNEL="+f.channel)
 }
 func (f *containerFixture) run(args ...string) ([]byte, error) {
 	f.t.Helper()

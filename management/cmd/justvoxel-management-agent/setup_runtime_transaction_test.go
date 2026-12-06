@@ -309,19 +309,74 @@ func TestInstanceOnlySetupActionTimeouts(t *testing.T) {
 	t.Cleanup(func() { runSetupInstanceRuntimeAction = old })
 	for _, action := range []string{"validate", "apply", "verify", "rollback", "commit"} {
 		t.Run(action, func(t *testing.T) {
+			parent, cancel := context.WithDeadline(context.Background(), time.Now().Add(10*time.Millisecond))
+			defer cancel()
+			parentDeadline, _ := parent.Deadline()
 			runSetupInstanceRuntimeAction = func(ctx context.Context, got string, _ setupRuntimeTransactionRequest) (setupRuntimeTransactionResponse, error) {
 				if got != action {
 					t.Fatal(got)
 				}
-				if _, ok := ctx.Deadline(); !ok {
-					t.Fatal("missing action deadline")
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(parentDeadline) {
+					t.Fatalf("action deadline = %v (present: %t), want parent deadline %v", deadline, ok, parentDeadline)
 				}
 				<-ctx.Done()
 				return setupRuntimeTransactionResponse{}, ctx.Err()
 			}
-			_, err := runSetupRuntimeTransactionAction(context.Background(), action, time.Millisecond, setupRuntimeTransactionRequest{InstanceOnly: true})
+			_, err := runSetupRuntimeTransactionAction(parent, action, time.Second, setupRuntimeTransactionRequest{InstanceOnly: true})
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestInstanceOnlySetupActionDeadlineAllowances(t *testing.T) {
+	old := runSetupInstanceRuntimeAction
+	t.Cleanup(func() { runSetupInstanceRuntimeAction = old })
+	const baseTimeout = time.Second
+	const bedrockMinimum = 10 * time.Minute
+	for _, tt := range []struct {
+		name       string
+		action     string
+		serverType string
+		timeout    time.Duration
+		want       time.Duration
+	}{
+		{"paper/validate", "validate", "paper", baseTimeout, baseTimeout},
+		{"paper/apply", "apply", "paper", baseTimeout, baseTimeout + setupMinecraftImageTimeout},
+		{"paper/verify", "verify", "paper", baseTimeout, baseTimeout},
+		{"paper/rollback", "rollback", "paper", baseTimeout, baseTimeout},
+		{"paper/commit", "commit", "paper", baseTimeout, baseTimeout},
+		{"bedrock/validate", "validate", "bedrock", baseTimeout, baseTimeout},
+		{"bedrock/apply", "apply", "bedrock", baseTimeout, bedrockMinimum},
+		{"bedrock/verify", "verify", "bedrock", baseTimeout, baseTimeout},
+		{"bedrock/rollback", "rollback", "bedrock", baseTimeout, bedrockMinimum},
+		{"bedrock/commit", "commit", "bedrock", baseTimeout, baseTimeout},
+		{"bedrock/apply_above_minimum", "apply", "bedrock", bedrockMinimum, bedrockMinimum + setupMinecraftImageTimeout},
+		{"bedrock/rollback_above_minimum", "rollback", "bedrock", bedrockMinimum + baseTimeout, bedrockMinimum + baseTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var started time.Time
+			runSetupInstanceRuntimeAction = func(ctx context.Context, action string, _ setupRuntimeTransactionRequest) (setupRuntimeTransactionResponse, error) {
+				if action != tt.action {
+					t.Fatalf("action = %q, want %q", action, tt.action)
+				}
+				deadline, ok := ctx.Deadline()
+				if !ok {
+					t.Fatal("missing action deadline")
+				}
+				earliest := started.Add(tt.want)
+				latest := time.Now().Add(tt.want)
+				if deadline.Before(earliest) || deadline.After(latest) {
+					t.Fatalf("action deadline = %v, want %v allowance (deadline between %v and %v)", deadline, tt.want, earliest, latest)
+				}
+				return setupRuntimeTransactionResponse{OK: true}, nil
+			}
+			request := setupRuntimeTransactionRequest{InstanceOnly: true, Minecraft: setupRuntimeMinecraft{ServerType: tt.serverType}}
+			started = time.Now()
+			response, err := runSetupRuntimeTransactionAction(context.Background(), tt.action, tt.timeout, request)
+			if err != nil || !response.OK {
+				t.Fatalf("action response = %#v, err = %v", response, err)
 			}
 		})
 	}

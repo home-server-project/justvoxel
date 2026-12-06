@@ -17,6 +17,8 @@ import (
 )
 
 const setupRuntimeCommitted = "runtime_committed"
+const setupMinecraftImageHelper = "/usr/libexec/justvoxel/mjust/setup-minecraft-image"
+const setupMinecraftImageTimeout = 7 * time.Minute
 
 var setupInstancePermitRoot = "/run/justvoxel/setup-instance-start"
 
@@ -160,18 +162,12 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 			return err
 		}
 	}
-	files, err := b.renderCandidate(snapshot, candidates, c.ID)
+	validation, configs, err := b.runtimeRenderInputs(snapshot, candidates)
 	if err != nil {
 		return err
 	}
-	var selected minecraftInstanceRuntimeFiles
-	for _, f := range files {
-		if f.ID == c.ID {
-			selected = f
-		}
-	}
-	if selected.ID == "" {
-		return errInstanceRecovery
+	if _, err = b.identities().validateInstanceRuntimeConfigs(validation, configs, c.ID); err != nil {
+		return err
 	}
 	if err = b.storage(ctx, "preflight-new", next); err != nil {
 		return err
@@ -212,6 +208,24 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 			return err
 		}
 		defer udp.Close()
+	}
+	c.ImageDigest, err = b.prepareSetupMinecraftImage(ctx, c)
+	if err != nil {
+		return err
+	}
+	next.Runtime = c
+	files, err := b.renderCandidate(snapshot, instanceReplaceRecord(records, next), c.ID)
+	if err != nil {
+		return err
+	}
+	var selected minecraftInstanceRuntimeFiles
+	for _, f := range files {
+		if f.ID == c.ID {
+			selected = f
+		}
+	}
+	if selected.ID == "" {
+		return errInstanceRecovery
 	}
 	changes, owned, err := b.planFirewall(ctx, next, next)
 	if err != nil {
@@ -309,6 +323,40 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 	}
 	e.Publication.Stage = "runtime_prepared"
 	return save()
+}
+
+func (b *instanceRuntimeBackend) prepareSetupMinecraftImage(ctx context.Context, c minecraftInstanceRuntimeConfig) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, setupMinecraftImageTimeout)
+	defer cancel()
+	output, err := b.command(ctx, setupMinecraftImageHelper, instanceRuntimeImage(c))
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", instanceRuntimeFailure("Minecraft container image preparation timed out or was cancelled.")
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			switch exit.ExitCode() {
+			case 10:
+				return "", instanceRuntimeFailure("Minecraft container registry channel could not be verified.")
+			case 11:
+				return "", instanceRuntimeFailure("Minecraft container image could not be inspected.")
+			case 12:
+				return "", instanceRuntimeFailure("Minecraft container image download failed.")
+			case 13:
+				return "", instanceRuntimeFailure("Minecraft container image identity does not match the resolved platform digest.")
+			case 14:
+				return "", instanceRuntimeFailure("Minecraft maintenance lock could not be acquired for image preparation.")
+			case 15:
+				return "", instanceRuntimeFailure("Minecraft container image platform does not match the appliance.")
+			}
+		}
+		return "", instanceRuntimeFailure("Minecraft container image preparation failed.")
+	}
+	digest := strings.TrimSpace(string(output))
+	if !operationFingerprintPattern.MatchString(digest) {
+		return "", instanceRuntimeFailure("Minecraft container platform digest could not be verified.")
+	}
+	return digest, nil
 }
 
 func (b *instanceRuntimeBackend) setupConflicts(e setupInstanceEvidence) error {

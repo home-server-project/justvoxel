@@ -335,6 +335,11 @@ func TestFirstSetupVerificationEvidenceSurvivesRollback(t *testing.T) {
 	if err == nil || err.Error() != "The selected Minecraft instance did not pass readiness verification." {
 		t.Fatalf("unexpected public failure: %v", err)
 	}
+	trace, err := store.readTrace(op.OperationID)
+	if err != nil || !strings.Contains(string(trace), "Resolving selected container image channel") ||
+		!strings.Contains(string(trace), "Reusing verified local container image.") {
+		t.Fatal("image preparation progress missing from Setup trace", err)
+	}
 	id := record.Runtime.ID
 	finished, err := store.get(op.OperationID)
 	if err != nil || finished.State != operationRolledBack || id == "" || f.containers[id] != "" {
