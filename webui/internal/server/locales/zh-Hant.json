@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "未套用更新",
+  "version.update.recovered": "已驗證並保留先前的 Minecraft 執行環境。",
+  "version.update.restored": "已還原並驗證先前的 Minecraft 執行環境。",
+  "version.update.recovered_offline": "已驗證儲存的設定和本機映像。伺服器維持停止狀態。",
+  "version.update.recovered_stopped": "已驗證並保留先前的 Minecraft 執行環境。伺服器已停止。",
+  "version.recovery.confirm_start": "保留先前的 Minecraft 執行環境。如果伺服器已停止，將暫時啟動以進行驗證。驗證後，伺服器將再次停止。",
   "version.update.available_one": "有可用更新：{components}。",
   "version.update.available_many": "有多項可用更新：{components}。",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

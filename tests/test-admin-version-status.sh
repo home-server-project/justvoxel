@@ -774,7 +774,10 @@ for software in spigot fabric forge neoforge quilt; do
     wrong_tag=java21
     if [[ ${software} == spigot ]]; then wrong_tag=java21-jdk; fi
     wrong_java="$(bash "${fixture_dir}/status" --instance jv-aaaaaa --image-tag "${wrong_tag}" latest '')"
-    jq -e '.selected_candidate != "" and .stack_state == "unavailable" and (.update_available | not)' <<< "${wrong_java}" >/dev/null
+    jq -e '.stack_state == "unavailable" and (.update_available | not)' <<< "${wrong_java}" >/dev/null
+    if [[ ${software} != spigot ]]; then
+        jq -e '.selected_candidate != ""' <<< "${wrong_java}" >/dev/null
+    fi
     if [[ ${software} == neoforge ]]; then
         wrong_loader="$(bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
         jq -e --arg game "${TARGET}" '.available == $game and .selected_candidate == "" and
@@ -782,8 +785,37 @@ for software in spigot fabric forge neoforge quilt; do
     fi
     if [[ ${software} == spigot ]]; then
         newer="$(SPIGOT_TARGET=yes bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
-        jq -e --arg game "${TARGET}" '.available == $game and .selected_candidate == $game and
-            .minecraft_state == "updates_available" and .stack_state == "unavailable" and (.update_available | not)' <<< "${newer}" >/dev/null
+        jq -e --arg game "${TARGET}" --arg installed "${OLDER}" '.available == $game and .selected_candidate == $installed and
+            .minecraft_state == "up_to_date" and .update_available and (.runtime_update_required | not)' <<< "${newer}" >/dev/null
+        different="$(SPIGOT_TARGET=yes bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
+        jq -e '.stack_state == "unavailable" and (.update_available | not)' <<< "${different}" >/dev/null
+
+        # A reloaded record supplies the saved preference. Review binds the
+        # selection and the difference between metadata and component work.
+        for saved in '' recommended latest pinned; do
+            jq -c --arg saved "${saved}" --arg digest "sha256:$(printf '%064d' 1)" '
+                .runtime.image_digest=$digest | if $saved == "" then . else .preferred_version_policy=$saved end
+            ' "${fixture_dir}/java-config" > "${config}"
+            refreshed="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+            jq -e --arg saved "${saved:-pinned}" '.policy == $saved and .stack_state == "up_to_date"' <<< "${refreshed}" >/dev/null
+            for proposed in recommended latest pinned; do
+                [[ ${saved} != "${proposed}" ]] || continue
+                review="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa "${proposed}" "${OLDER}")"
+                jq -e --arg policy "${proposed}" --arg installed "${OLDER}" --arg digest "sha256:$(printf '%064d' 1)" '
+                    .policy == $policy and .selected_candidate == $installed and .managed_image_digest == $digest and
+                    .image_state == "up_to_date" and .update_available and (.runtime_update_required | not)
+                ' <<< "${review}" >/dev/null
+                [[ $(jq -r .plan_fingerprint <<< "${review}") != "$(jq -r .plan_fingerprint <<< "${refreshed}")" || -z ${saved} ]]
+            done
+        done
+        set_fixture_runtime spigot "${OLDER}"
+        for proposed in recommended latest pinned; do
+            review="$(GEYSER_COMPONENT_STATE=updates_available bash "${fixture_dir}/status" --instance jv-aaaaaa "${proposed}" "${OLDER}")"
+            jq -e --arg policy "${proposed}" --arg installed "${OLDER}" '
+                .policy == $policy and .selected_candidate == $installed and .crossplay_compatible and
+                .geyser_state == "updates_available" and .floodgate_state == "up_to_date" and .runtime_update_required and .update_available
+            ' <<< "${review}" >/dev/null
+        done
     fi
 done
 

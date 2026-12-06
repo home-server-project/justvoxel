@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Update nicht angewendet",
+  "version.update.recovered": "Die vorherige Minecraft-Laufzeit wurde überprüft und beibehalten.",
+  "version.update.restored": "Die vorherige Minecraft-Laufzeit wurde wiederhergestellt und überprüft.",
+  "version.update.recovered_offline": "Die gespeicherte Konfiguration und das lokale Image wurden überprüft. Der Server blieb gestoppt.",
+  "version.update.recovered_stopped": "Die vorherige Minecraft-Laufzeit wurde überprüft und beibehalten. Der Server ist gestoppt.",
+  "version.recovery.confirm_start": "Die vorherige Minecraft-Laufzeit beibehalten. Wenn der Server gestoppt ist, wird er zur Überprüfung vorübergehend gestartet. Nach der Überprüfung wird er wieder gestoppt.",
   "version.update.available_one": "Update verfügbar: {components}.",
   "version.update.available_many": "Updates verfügbar: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Nie zastosowano aktualizacji",
+  "version.update.recovered": "Poprzednie środowisko Minecraft zostało zweryfikowane i zachowane.",
+  "version.update.restored": "Poprzednie środowisko Minecraft zostało przywrócone i zweryfikowane.",
+  "version.update.recovered_offline": "Zapisana konfiguracja i obraz lokalny zostały zweryfikowane. Serwer pozostał zatrzymany.",
+  "version.update.recovered_stopped": "Poprzednie środowisko Minecraft zostało zweryfikowane i zachowane. Serwer jest zatrzymany.",
+  "version.recovery.confirm_start": "Zachowaj poprzednie środowisko Minecraft. Jeśli serwer jest zatrzymany, zostanie uruchomiony tymczasowo na potrzeby weryfikacji. Po weryfikacji zostanie ponownie zatrzymany.",
   "version.update.available_one": "Dostępna aktualizacja: {components}.",
   "version.update.available_many": "Dostępne aktualizacje: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

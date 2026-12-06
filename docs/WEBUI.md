@@ -184,6 +184,17 @@ attention; failed updates are never automatically retried. Availability remains
 software-specific, and newly added pinned runtimes do not gain an unsupported
 ongoing game-update path merely because they appear in Setup.
 
+Spigot saves Recommended, Latest, or Specific version as a preference while
+keeping its exact Minecraft version and container image selection. Saving a
+preference on an up-to-date server does not restart it or create a backup.
+
+After a failed Java Version update, **Keep current version** verifies the
+previous runtime. If a stopped server requires live verification, the
+administrator can confirm a temporary start of that server. Recovery verifies
+the runtime and returns the server to its stopped state before releasing the
+operation. A yellow notice reports that the update was not applied. The
+original failure and recovery outcome remain in the operation log.
+
 Recommended, Latest, and Specific version are saved separately from the exact
 runtime selected during Setup. Existing servers without a saved preference show
 their committed version policy. A successful reviewed Version Apply saves the

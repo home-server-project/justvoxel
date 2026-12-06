@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Pembaruan tidak diterapkan",
+  "version.update.recovered": "Lingkungan Minecraft sebelumnya telah diverifikasi dan dipertahankan.",
+  "version.update.restored": "Lingkungan Minecraft sebelumnya telah dipulihkan dan diverifikasi.",
+  "version.update.recovered_offline": "Konfigurasi tersimpan dan citra lokal telah diverifikasi. Server tetap berhenti.",
+  "version.update.recovered_stopped": "Lingkungan Minecraft sebelumnya telah diverifikasi dan dipertahankan. Server dalam keadaan berhenti.",
+  "version.recovery.confirm_start": "Pertahankan lingkungan Minecraft sebelumnya. Jika server berhenti, server akan dijalankan sementara untuk verifikasi. Setelah verifikasi, server akan dihentikan kembali.",
   "version.update.available_one": "Tersedia pembaruan untuk {components}.",
   "version.update.available_many": "Tersedia beberapa pembaruan: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Update not applied",
+  "version.update.recovered": "The previous Minecraft runtime was verified and kept.",
+  "version.update.restored": "The previous Minecraft runtime was restored and verified.",
+  "version.update.recovered_offline": "The committed configuration and local image were verified. The server remained stopped.",
+  "version.update.recovered_stopped": "The previous Minecraft runtime was verified and kept. The server is stopped.",
+  "version.recovery.confirm_start": "Keep the previous Minecraft runtime. If the server is stopped, it will start temporarily for verification. After verification, it will be stopped again.",
   "version.update.available_one": "Update available: {components}.",
   "version.update.available_many": "Updates available: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

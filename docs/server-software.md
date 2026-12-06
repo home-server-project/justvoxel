@@ -48,9 +48,11 @@ compatibility check. Recommended follows the server software's release
 recommendation. Version checks an imported server's configured Specific
 version, and Switch checks the target software at the exact installed version.
 Version uses Setup's verified release for both Recommended and Latest on
-Spigot, Fabric, Forge, NeoForge, and Quilt. Its individual status fields can
-still show verified game or component information when the overall update
-cannot be verified.
+Fabric, Forge, NeoForge, and Quilt. For Spigot, Version saves the release
+preference separately and maintains components for the exact installed game
+version. It does not apply Spigot game-version changes. The individual status
+fields can still show verified game or component information when the overall
+update cannot be verified.
 
 Fabric and NeoForge are verified independently for the exact Minecraft and
 loader versions against the managed mod artifacts. If verification fails, Setup

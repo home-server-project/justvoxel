@@ -28,7 +28,7 @@ func validPreferredVersionPolicy(_ string, policy string) bool {
 }
 
 func canApplyVersionPreference(software string) bool {
-	return javaServerPaperFamily(software) || software == "vanilla" || software == "bedrock"
+	return javaServerPaperFamily(software) || software == "vanilla" || software == "spigot" || software == "bedrock"
 }
 
 var (

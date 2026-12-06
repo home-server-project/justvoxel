@@ -75,7 +75,7 @@ func TestVersionStackUIUsesSafeStackStateAndSingleReview(t *testing.T) {
 		`needsUpdate && !channelChange && status.stack_state !== "updates_available"`,
 		"csrf, plan_fingerprint: status.plan_fingerprint",
 		"Keep current version",
-		"Current version kept. Review changes again when ready.",
+		"Update not applied",
 		"Previous Container Images",
 		"Keep previous images",
 		"Restore selected",
@@ -185,5 +185,54 @@ func TestVersionCombinedRequestRejectsUnknownAndDuplicateFields(t *testing.T) {
 		if rr.Code != http.StatusBadRequest || client.writes != 0 {
 			t.Fatalf("ambiguous combined request forwarded: %d %s", rr.Code, rr.Body.String())
 		}
+	}
+}
+
+type stoppedVersionRecoveryAPI struct {
+	*fakeVersionStackAPI
+	acknowledgements, confirmations int
+	selected, operationID           string
+}
+
+func (f *stoppedVersionRecoveryAPI) MinecraftInstanceAcknowledgeStackUpdate(_ context.Context, _, _, _ string) (api.PersistentOperationResponse, error) {
+	f.acknowledgements++
+	return api.PersistentOperationResponse{}, &api.ResponseError{StatusCode: http.StatusConflict, ConfirmVersionRecoveryStart: true}
+}
+
+func (f *stoppedVersionRecoveryAPI) MinecraftInstanceConfirmStackRecovery(_ context.Context, _, id, operation string) (api.PersistentOperationResponse, error) {
+	f.confirmations++
+	f.selected, f.operationID = id, operation
+	return api.PersistentOperationResponse{Operation: &api.PersistentOperation{InstanceID: id, OperationID: operation, OperationType: "minecraft_update", State: "rolling_back"}}, nil
+}
+
+func TestVersionRecoveryConfirmationForwardedOnlyForAdministratorWithCSRF(t *testing.T) {
+	client := &stoppedVersionRecoveryAPI{fakeVersionStackAPI: &fakeVersionStackAPI{
+		fakeDateTimeVersionAPI: &fakeDateTimeVersionAPI{fakeAPI: &fakeAPI{}, role: "administrator"},
+	}}
+	app, err := New(client, Config{ManagementAPI: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const operationID = "12345678-1234-4123-8123-123456789abc"
+	for _, tc := range []struct {
+		role, csrf, choice string
+		code               int
+	}{
+		{"administrator", "csrf-token", "", http.StatusOK},
+		{"operator", "csrf-token", "&confirm_recovery_start=yes", http.StatusForbidden},
+		{"administrator", "wrong", "&confirm_recovery_start=yes", http.StatusForbidden},
+		{"administrator", "csrf-token", "&confirm_recovery_start=maybe", http.StatusBadRequest},
+		{"administrator", "csrf-token", "&confirm_recovery_start=yes", http.StatusOK},
+	} {
+		client.role = tc.role
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, authenticatedAdminRequest(http.MethodPost, "http://example/api/version/workspace/update",
+			"csrf="+tc.csrf+"&acknowledge=yes&operation_id="+operationID+tc.choice))
+		if w.Code != tc.code || (tc.choice == "" && !strings.Contains(w.Body.String(), `"confirm_recovery_start":true`)) {
+			t.Fatal("unexpected recovery response", tc, w.Code, w.Body.String())
+		}
+	}
+	if client.acknowledgements != 1 || client.confirmations != 1 || client.selected == "" || client.operationID != operationID {
+		t.Fatal("invalid request reached recovery or selection was lost", client)
 	}
 }

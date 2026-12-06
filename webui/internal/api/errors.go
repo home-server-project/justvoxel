@@ -10,11 +10,12 @@ import (
 )
 
 type ResponseError struct {
-	StatusCode            int
-	Message               string
-	DiagnosticID          string
-	PluginRecovery        *PluginRuntimeRecovery
-	NetworkStopInstanceID string
+	StatusCode                  int
+	Message                     string
+	DiagnosticID                string
+	PluginRecovery              *PluginRuntimeRecovery
+	NetworkStopInstanceID       string
+	ConfirmVersionRecoveryStart bool
 }
 
 func (e *ResponseError) Error() string {
@@ -50,9 +51,10 @@ func readResponseError(resp *http.Response) error {
 		}
 	}
 	var payload struct {
-		Error                 string `json:"error"`
-		DiagnosticID          string `json:"diagnostic_id"`
-		NetworkStopInstanceID string `json:"network_stop_instance_id"`
+		Error                       string `json:"error"`
+		DiagnosticID                string `json:"diagnostic_id"`
+		NetworkStopInstanceID       string `json:"network_stop_instance_id"`
+		ConfirmVersionRecoveryStart bool   `json:"confirm_recovery_start"`
 	}
 	if json.Unmarshal(limited[:min(len(limited), errorLimit)], &payload) == nil && strings.TrimSpace(payload.Error) != "" {
 		id := ""
@@ -63,7 +65,8 @@ func readResponseError(resp *http.Response) error {
 		if resp.StatusCode == http.StatusConflict && minecraftSelectedIDPattern.MatchString(payload.NetworkStopInstanceID) {
 			stopID = payload.NetworkStopInstanceID
 		}
-		return &ResponseError{StatusCode: resp.StatusCode, Message: payload.Error, DiagnosticID: id, NetworkStopInstanceID: stopID}
+		return &ResponseError{StatusCode: resp.StatusCode, Message: payload.Error, DiagnosticID: id, NetworkStopInstanceID: stopID,
+			ConfirmVersionRecoveryStart: resp.StatusCode == http.StatusConflict && payload.ConfirmVersionRecoveryStart}
 	}
 	return &ResponseError{StatusCode: resp.StatusCode}
 }

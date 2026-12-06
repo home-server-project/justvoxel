@@ -187,6 +187,8 @@ func (s *operationStore) appendOperationDiagnostic(id, operationType, category, 
 
 func validDiagnosticOperationType(value string) bool {
 	switch value {
+	case operationTypeMinecraftUpdate:
+		return true
 	case pluginReviewDiagnosticType, operationTypePluginAddonInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypeRestore, operationTypeDataMigration, operationTypeMinecraftReset, operationTypeFactoryReset, operationTypeMigrationExport, operationTypeMigrationImport, operationTypeMigrationRecovery, operationTypeMinecraftSwitch, operationTypeSwitchMatrix:
 		return true
 	}
@@ -213,6 +215,8 @@ func diagnosticCategoryForOperationType(value string) string {
 		return "plugins"
 	case operationTypeMinecraftReset, operationTypeFactoryReset:
 		return "reset"
+	case operationTypeMinecraftUpdate:
+		return "update"
 	default:
 		return ""
 	}

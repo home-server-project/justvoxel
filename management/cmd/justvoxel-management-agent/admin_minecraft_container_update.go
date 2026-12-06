@@ -148,10 +148,19 @@ func recoverAndVerifyMinecraftContainerCurrent(ctx context.Context, id string) e
 	return verifyMinecraftContainerCurrent(ctx, id)
 }
 
+func (s *server) withContainerUpdateRecovery(id, operationID string, run func() error) error {
+	return s.withMinecraftUpdateRecovery(id, operationID, operationTypeMinecraftContainerUpdate,
+		"No matching failed container update is available for recovery.", func(operationJournal, *pluginMaintenanceLock) error {
+			if err := instanceRuntimes.requireNoInstanceRestore(); err != nil {
+				return err
+			}
+			return run()
+		})
+}
+
 // The unresolved update keeps its operation locks while recovery holds the
-// container update mutex and the maintenance flock. Status readers can still
-// read the reserved journal while recovery waits for the server to stop.
-func (s *server) withContainerUpdateRecovery(id, operationID string, run func() error) (result error) {
+// update mutex and maintenance flock. Status readers can still read its journal.
+func (s *server) withMinecraftUpdateRecovery(id, operationID, operationType, noMatch string, run func(operationJournal, *pluginMaintenanceLock) error) (result error) {
 	o := s.operations
 	if o == nil || !o.containerUpdateMu.TryLock() {
 		return errInstanceBusy
@@ -160,10 +169,10 @@ func (s *server) withContainerUpdateRecovery(id, operationID string, run func() 
 	o.mu.Lock()
 	journal, ok := o.operations[operationID]
 	if !ok || o.currentMinecraftResetID != operationID || journal.OperationID != operationID ||
-		journal.OperationType != operationTypeMinecraftContainerUpdate ||
+		journal.OperationType != operationType ||
 		journal.InstanceID != id || journal.State != operationNeedsAttention {
 		o.mu.Unlock()
-		return instanceRuntimeFailure("No matching failed container update is available for recovery.")
+		return instanceRuntimeFailure(noMatch)
 	}
 	if o.currentSetupID != "" || o.currentRestoreID != "" || o.currentDataMigrationID != "" ||
 		o.currentMigrationID != "" || o.currentFactoryResetID != "" || instanceRestoreActive.Load() {
@@ -183,10 +192,7 @@ func (s *server) withContainerUpdateRecovery(id, operationID string, run func() 
 	if err := networkPending(instanceRuntimes); err != nil {
 		return err
 	}
-	if err := instanceRuntimes.requireNoInstanceRestore(); err != nil {
-		return err
-	}
-	return run()
+	return run(journal, lock)
 }
 
 func (s *server) adminMinecraftContainerStatus(w http.ResponseWriter, r *http.Request) {

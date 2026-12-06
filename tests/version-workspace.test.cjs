@@ -125,6 +125,19 @@ test('same-version policy changes use one reviewed instance operation', async ()
   }
 });
 
+test('Spigot review distinguishes confirmed component maintenance from a preference-only change', () => {
+  const candidate = statusFor('26.2', {server_type:'spigot', runtime_update_required:false});
+  const options = {changes:[policyChange], online:2, planExtra:{review:candidate.plan_fingerprint}};
+  const preference = review(candidate, options);
+  assert.ok(preference.apply);
+  assert.equal(preference.consent, undefined);
+  const components = review({...candidate, runtime_update_required:true, geyser_state:'updates_available'}, options);
+  assert.equal(components.apply.disabled, true);
+  assert.equal(components.consent.role, 'switch');
+  assert.equal(review({...candidate, plan_fingerprint:'replaced'}, options).apply, undefined);
+  assert.equal(review({...candidate, stack_state:'unavailable'}, options).apply, undefined);
+});
+
 test('one Apply forwards the reviewed fingerprint to one instance operation and watches progress', async () => {
   const result = review(statusFor('26.3', { plan_fingerprint: 'preview' }), { refreshed: statusFor('26.3') });
   assert.equal(result.root.all().filter((element) => element.tag === 'button' && element.textContent.startsWith('Apply')).length, 1);
@@ -347,6 +360,12 @@ test('Version summaries localize their component list and keep placeholders cons
     'version.update.available_many': ['components'],
     'version.update.minecraft_transition': ['candidate', 'installed'],
     'version.update.with_current_minecraft': ['installed', 'summary'],
+    'version.update.not_applied': [],
+    'version.update.recovered': [],
+    'version.update.recovered_stopped': [],
+    'version.update.recovered_offline': [],
+    'version.update.restored': [],
+    'version.recovery.confirm_start': [],
   };
   for (const filename of fs.readdirSync(localesDir).filter(name => name.endsWith('.json'))) {
     const messages = readLocale(path.basename(filename, '.json'));
@@ -479,12 +498,22 @@ test('unknown operation after reconnect uses generic success without inferring i
   assert.equal(context.root.children[0].children[0].textContent, 'Server update succeeded');
   assert.equal(context.operationKinds.has('reconnected'), false);
 });
-test('resolved operations use normal-user keep-current success wording', () => {
-  for (const kind of [undefined, 'container']) {
-    const context = operationPresentation(kind ? new Map([['resolved-operation', kind]]) : new Map());
-    const frame = context.operationFrame({operation_id:'resolved-operation',state:'resolved',status:''});
-    assert.equal(frame.children[0].textContent, kind === 'container' ? 'Container update stopped — current runtime kept.' : 'Current version kept');
-    assert.doesNotMatch(frame.children[0].textContent, /verified/i);
+test('recovered Version operations warn while Container and Switch retain their presentation', () => {
+  for (const [state, status, text] of [
+    ['resolved', '', 'The previous Minecraft runtime was verified and kept.'],
+    ['resolved', 'The server remained stopped.', 'The committed configuration and local image were verified. The server remained stopped.'],
+    ['resolved', 'The server was returned to its stopped state.', 'The previous Minecraft runtime was verified and kept. The server is stopped.'],
+    ['rolled_back', '', 'The previous Minecraft runtime was restored and verified.'],
+  ]) {
+    const version = operationPresentation().operationFrame({operation_id:'resolved-operation', operation_type:'minecraft_update', state, status});
+    assert.equal(version.children[0].textContent, 'Update not applied');
+    assert.equal(assertOperationNotice(version, 'warning').textContent, text);
+  }
+  const operation = {operation_id:'resolved-operation',state:'resolved',status:''};
+  for (const [kind, title] of [['container','Container update stopped — current runtime kept.'], ['switch','Current version kept']]) {
+    const frame = operationPresentation(new Map([[operation.operation_id, kind]])).operationFrame(operation);
+    assert.equal(frame.children[0].textContent, title);
+    assertOperationNotice(frame, 'success');
   }
 });
 test('render shows journal progress once inside the operation frame and preserves unrelated messages', async () => {
@@ -587,7 +616,7 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
         if (outcome === 'error') throw new Error('Verification failed.');
         return {operation: {operation_id: 'persisted', state: outcome}};
       },
-      render:async message=>calls.push({message}),
+      render:async (message, operation)=>calls.push({message, operation}),
       watchUpdate:id=>calls.push({watch:id}),
     });
     vm.runInContext(operationStateSource + operationFrameSource + source.slice(start,end),context);
@@ -615,15 +644,54 @@ test('failed operation keeps recovery acknowledgement and reconnect polling stay
       assert.equal(acknowledge.disabled,false);
       assert.equal(calls.length,1);
     } else if (outcome === 'rolling_back') {
-      assert.deepEqual(calls.slice(1), [{message: ''}, {watch:'persisted'}]);
+      assert.deepEqual(calls.slice(1), [{message: '', operation: {operation_id:'persisted', state:outcome}}, {watch:'persisted'}]);
     } else {
-      assert.equal(calls[1].message,'Current version kept. Review changes again when ready.');
-      assert.doesNotMatch(calls[1].message,/verified/i);
+      assert.equal(calls[1].message,'');
+      assert.deepEqual(calls[1].operation, {operation_id:'persisted', state:'resolved'});
     }
   }
   assert.ok(source.includes('completedOperation = operation;'));
   assert.ok(source.includes('confirmedOperation = completedOperation'));
   assert.ok(source.includes('watchUpdate(operation.operation_id)'));
+});
+
+test('stopped Version recovery binds the startup confirmation to the selected operation', async () => {
+  const start = source.indexOf('      const operation = pending.operation || confirmedOperation;');
+  const end = source.indexOf('      {\n        const panel = card("Minecraft Version");', start);
+  for (const decision of ['cancel', 'confirm', 'server changed']) {
+    const requests = [];
+    const generation = {version: 0};
+    const root = new Element('div');
+    const operation = {operation_id:'persisted',operation_type:'minecraft_update',state:'needs_attention',status:'Recovery required.'};
+    const context = vm.createContext({
+      root, pending:{operation}, confirmedOperation:null, completedOperation:null, updateOperation:'', csrf:'csrf',
+      URLSearchParams, state:new Element('p'), selection:0, justVoxelSelectionGeneration:generation,
+      currentTab:'minecraft', maintenanceRequest:null, current:()=>generation.version === 0,
+      document:{createElement:tag=>new Element(tag)}, card:()=>new Element('section'), operationKinds:new Map(),
+      jvConfirmPopup: async (_category, title, message) => {
+        assert.equal(title, 'Keep current version');
+        assert.match(message, /temporarily for verification/);
+        if (decision === 'server changed') generation.version++;
+        return decision !== 'cancel';
+      },
+      request:async (_url, options)=>{
+        requests.push(new URLSearchParams(options.body));
+        if (requests.length === 1) return {confirm_recovery_start:true};
+        return {operation:{...operation,state:'rolling_back'}};
+      },
+      render:async () => {},
+      watchUpdate:id=>assert.equal(id, operation.operation_id),
+    });
+    vm.runInContext(operationStateSource + operationFrameSource + source.slice(start,end),context);
+    await root.all().find(node=>node.tag==='button').listeners.click();
+    assert.equal(requests[0].has('confirm_recovery_start'), false);
+    assert.equal(requests.length, decision === 'confirm' ? 2 : 1);
+    if (decision === 'confirm') {
+      assert.equal(requests[1].get('confirm_recovery_start'), 'yes');
+      assert.equal(requests[1].get('operation_id'), operation.operation_id);
+      assert.equal(requests[1].get('csrf'), 'csrf');
+    }
+  }
 });
 
 test('selection generation detaches scheduled update watching without cancelling the backend operation', async () => {
@@ -1099,16 +1167,16 @@ test('Container operation results use one semantic line and warning styling', ()
   if(state==='succeeded') assert.doesNotMatch(notice.textContent,/Current version kept|update stopped|rolled back/i);
  }
 });
-test('Version and Switch operation states share the same notification variants', () => {
+test('Version and Switch keep active and failure variants and report their distinct recovery outcomes', () => {
  for (const kind of ['version', 'switch']) {
   const context = operationPresentation(new Map([['update-1', kind]]));
   for (const [state, variant] of [
    ['running', 'busy'], ['succeeded', 'success'], ['running', 'busy'],
-   ['needs_attention', 'error'], ['running', 'busy'], ['failed', 'error'], ['resolved', 'success'],
+   ['needs_attention', 'error'], ['running', 'busy'], ['failed', 'error'], ['resolved', kind === 'version' ? 'warning' : 'success'],
   ]) {
    const status = 'Recorded operation status.';
    const frame = context.operationFrame({operation_id:'update-1', state, status});
-   assert.equal(assertOperationNotice(frame, variant).textContent, status);
+   assert.equal(assertOperationNotice(frame, variant).textContent, variant === 'warning' ? 'The previous Minecraft runtime was verified and kept.' : status);
   }
  }
 });
@@ -1578,7 +1646,7 @@ for(const owner of ['container','minecraft']) {
    if(owner==='minecraft') assert.equal(recovery.body.get('acknowledge'),'yes');
    await page.switchTab(owner);
    assert.equal(page.recovery(),undefined);
-   if(owner==='minecraft') assertOperationNotice(page.frame(),'success');
+   if(owner==='minecraft') assertOperationNotice(page.frame(),'warning');
   });
  }
 

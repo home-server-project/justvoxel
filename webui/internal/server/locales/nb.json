@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Oppdateringen ble ikke brukt",
+  "version.update.recovered": "Det forrige Minecraft-miljøet ble kontrollert og beholdt.",
+  "version.update.restored": "Det forrige Minecraft-miljøet ble gjenopprettet og kontrollert.",
+  "version.update.recovered_offline": "Den lagrede konfigurasjonen og det lokale imaget ble kontrollert. Serveren forble stoppet.",
+  "version.update.recovered_stopped": "Det forrige Minecraft-miljøet ble kontrollert og beholdt. Serveren er stoppet.",
+  "version.recovery.confirm_start": "Behold det forrige Minecraft-miljøet. Hvis serveren er stoppet, startes den midlertidig for kontroll. Etter kontrollen stoppes den igjen.",
   "version.update.available_one": "Oppdatering tilgjengelig: {components}.",
   "version.update.available_many": "Oppdateringer tilgjengelige: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

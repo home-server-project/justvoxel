@@ -239,9 +239,11 @@ case "$1" in
         [[ $# == 7 && $7 =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
         MINECRAFT_SERVER_TYPE=$3 MINECRAFT_IMAGE_TAG=$4 MINECRAFT_VERSION=$5 MINECRAFT_VERSION_MODE=$6
         JV_UPDATE_IMAGE_DIGEST=$7
+        printf '%s' "$6" > "${FIXTURE}/published-policy"
         fixture_publish ;;
     instance-version-preference-publish)
-        [[ $# == 6 && $3 == latest && $4 == 26.2 && $5 == pinned && $6 == stable ]] || exit 1
+        [[ $# == 6 && $4 == 26.2 && $5 == pinned ]] || exit 1
+        case "$6:$3" in stable:latest|java25-jdk:recommended|java25-jdk:latest|java25-jdk:pinned) ;; *) exit 1 ;; esac
         printf '%s' "$3" > "${FIXTURE}/saved-preference" ;;
     *) exit 1 ;;
 esac
@@ -477,6 +479,30 @@ jq '.runtime_update_required=false | .geyser_state="up_to_date" | .floodgate_sta
 reset_runtime stopped
 MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"
 [[ $(cat "${fixture_dir}/saved-preference") == latest && ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/actions ]]
+for preference in recommended latest pinned; do
+    reset_runtime stopped
+    MINECRAFT_SERVER_TYPE=spigot MINECRAFT_IMAGE_TAG=java25-jdk MINECRAFT_VERSION_MODE=pinned \
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy "${preference}" --version 26.2 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/saved-preference") == "${preference}" && $(cat "${fixture_dir}/service") == stopped ]]
+    [[ ! -e ${fixture_dir}/actions && ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/downloads ]]
+    assert_preserved
+done
+cp "${fixture_dir}/plan.json" "${fixture_dir}/preference-only-plan"
+for preference in recommended latest pinned; do
+    reset_runtime active
+    jq '.runtime_update_required=true | .geyser_state="updates_available" | .floodgate_state="up_to_date"' "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+    cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+    floodgate_hash="$(sha256sum "${DATA_PATH}/plugins/floodgate-spigot.jar")"
+    MINECRAFT_SERVER_TYPE=spigot MINECRAFT_IMAGE_TAG=java25-jdk MINECRAFT_VERSION_MODE=pinned \
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy "${preference}" --version 26.2 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/saved-preference") == "${preference}" && $(cat "${fixture_dir}/service") == active ]]
+    [[ $(cat "${fixture_dir}/published-policy") == pinned && $(cat "${fixture_dir}/version") == 26.2 ]]
+    [[ $(cat "${fixture_dir}/image-tag") == java25-jdk && $(cat "${fixture_dir}/published-image-ref") == "docker.io/itzg/minecraft-server@${digest}" ]]
+    [[ $(cat "${fixture_dir}/actions") == backuprenderstartverified && $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == geyser ]]
+    [[ $(sha256sum "${DATA_PATH}/plugins/floodgate-spigot.jar") == "${floodgate_hash}" ]]
+    assert_preserved
+done
+mv "${fixture_dir}/preference-only-plan" "${fixture_dir}/plan.json"
 for initial in active stopped; do
     reset_runtime "${initial}"
     # The current managed pair is already verified in this scenario.

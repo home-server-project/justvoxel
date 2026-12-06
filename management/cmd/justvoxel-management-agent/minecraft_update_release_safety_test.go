@@ -31,7 +31,11 @@ type failedUpdateSafetyFixture struct {
 
 func newFailedUpdateSafetyFixture(t *testing.T, scenario string) *failedUpdateSafetyFixture {
 	t.Helper()
-	f := newInstanceActivationFixture(t)
+	return newFailedUpdateSafetyFixtureFor(t, scenario, newInstanceActivationFixture(t))
+}
+
+func newFailedUpdateSafetyFixtureFor(t *testing.T, scenario string, f *instanceActivationFixture) *failedUpdateSafetyFixture {
+	t.Helper()
 	f.backend.networkRoot = filepath.Join(t.TempDir(), "network")
 	id := f.configs[0].ID
 	dir, env, quadlet := f.backend.paths(id)
@@ -102,16 +106,15 @@ func newFailedUpdateSafetyFixture(t *testing.T, scenario string) *failedUpdateSa
 	for k, v := range f.containers {
 		x.containers[k] = v
 	}
-	oldRuntime, oldContainerVerify, oldStackVerify := instanceRuntimes, verifyMinecraftContainerCurrent, verifyMinecraftStack
+	oldRuntime, oldContainerVerify := instanceRuntimes, verifyMinecraftContainerCurrent
 	t.Cleanup(func() {
-		instanceRuntimes, verifyMinecraftContainerCurrent, verifyMinecraftStack = oldRuntime, oldContainerVerify, oldStackVerify
+		instanceRuntimes, verifyMinecraftContainerCurrent = oldRuntime, oldContainerVerify
 	})
 	instanceRuntimes = f.backend
 	verifyMinecraftContainerCurrent = func(context.Context, string) error {
 		t.Fatal("automatic proof used permissive container verifier")
 		return nil
 	}
-	verifyMinecraftStack = func(context.Context) error { t.Fatal("automatic proof used implicit-version verifier"); return nil }
 	imageID := "sha256:" + strings.Repeat("b", 64)
 	f.backend.command = func(ctx context.Context, executable string, args ...string) ([]byte, error) {
 		if x.beforeCommand != nil {

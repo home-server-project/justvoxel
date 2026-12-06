@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "アップデートは適用されませんでした",
+  "version.update.recovered": "以前の Minecraft 実行環境を検証して維持しました。",
+  "version.update.restored": "以前の Minecraft 実行環境を復元して検証しました。",
+  "version.update.recovered_offline": "保存済みの設定とローカルイメージを検証しました。サーバーは停止したままです。",
+  "version.update.recovered_stopped": "以前の Minecraft 実行環境を検証して維持しました。サーバーは停止しています。",
+  "version.recovery.confirm_start": "以前の Minecraft 実行環境を維持します。サーバーが停止している場合は、検証のために一時的に起動します。検証後に再び停止します。",
   "version.update.available_one": "更新があります：{components}。",
   "version.update.available_many": "複数の更新があります：{components}。",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

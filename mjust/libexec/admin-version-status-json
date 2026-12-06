@@ -530,7 +530,29 @@ else
     recommended="$(resolve_recommended_server_version || true)"
 fi
 candidate=''
+committed_policy="${MINECRAFT_VERSION_MODE:-pinned}"
+preferred_policy="${committed_policy}"
+saved_spigot_policy=''
+if [[ ${runtime_policy_only} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no ]]; then
+    case "${configured_type}" in
+        paper|purpur|pufferfish|leaf|vanilla)
+            if [[ -n ${1:-} ]]; then
+                preferred_policy="$(jq -r --arg fallback "${committed_policy}" '.preferred_version_policy // $fallback' \
+                    "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1
+            fi ;;
+        spigot)
+            saved_spigot_policy="$(jq -r '.preferred_version_policy // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1
+            preferred_policy="${saved_spigot_policy:-${committed_policy}}" ;;
+    esac
+fi
+spigot_maintenance=no
+preserve_spigot_image=no
+if [[ ${configured_type}:${target_type} == spigot:spigot && ${switch_preview} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no ]]; then
+    spigot_maintenance=yes
+    if [[ ${channel_changed} == false ]]; then preserve_spigot_image=yes; fi
+fi
 policy="${1:-${MINECRAFT_VERSION_MODE:-recommended}}"
+if [[ ${spigot_maintenance} == yes && -z ${1:-} ]]; then policy="${preferred_policy}"; fi
 specific="${2:-${MINECRAFT_VERSION:-}}"
 bedrock="${3:-${BEDROCK_ENABLED:-no}}"
 candidate_channel=''
@@ -560,6 +582,18 @@ if [[ ${target_type} == leaf ]]; then
         [[ ${target_image_tag} == "${configured_image_tag}" ]] || channel_changed=true
     elif [[ -n ${candidate} && ${target_image_tag} =~ ^java(21|25)$ && ${target_image_tag} != "$(jq -r .image <<< "${leaf_release}")" ]]; then
         candidate_channel=''
+    fi
+elif [[ ${spigot_maintenance} == yes ]]; then
+    # Recommended and Latest are preferences here. Only an explicit Specific
+    # selection proposes a game version, and publication still enforces the pin.
+    if [[ ${policy} == recommended || ${policy} == latest ]]; then
+        candidate="${MINECRAFT_VERSION}"
+    fi
+    if [[ ${committed_policy} == pinned && ${candidate} == "${MINECRAFT_VERSION}" &&
+          ${candidate} == "${installed}" ]] &&
+        validate_java_server_selection spigot pinned "${candidate}" "${loader}" "${target_image_tag}" &&
+        { [[ ${candidate} == "${available}" ]] || server_version_available "${candidate}" >/dev/null; }; then
+        candidate_channel=RELEASE
     fi
 elif [[ ${target_type} == spigot ]] || server_is_mod_loader "${target_type}"; then
     if [[ ${policy} == pinned ]]; then
@@ -652,7 +686,11 @@ local_id=''
 running_id=''
 service_state=stopped
 if (( $# != 3 )); then
-    remote_digest="$(jv_remote_platform_digest "$(minecraft_image_ref)" || true)"
+    if [[ ${preserve_spigot_image} == yes ]]; then
+        remote_digest="${JV_INSTANCE_IMAGE_DIGEST}"
+    else
+        remote_digest="$(jv_remote_platform_digest "$(minecraft_image_ref)" || true)"
+    fi
     local_id="$(podman image inspect "${current_image}" --format '{{.Id}}' 2>/dev/null || true)"
     if systemctl is-active --quiet "${JV_INSTANCE_UNIT}"; then
         service_state=running
@@ -664,7 +702,15 @@ if (( $# != 3 )); then
     if [[ -n ${identity} ]]; then
         local_digest="$(podman image inspect "${identity}" --format '{{.Digest}}' 2>/dev/null || true)"
     fi
-    if [[ ${remote_digest} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    if [[ ${preserve_spigot_image} == yes ]]; then
+        # Setup and older records may commit only a tag. Verify the local
+        # identity behind that selection without changing the saved tag.
+        remote_digest="${remote_digest:-${local_digest}}"
+        if [[ ${remote_digest} =~ ^sha256:[0-9a-f]{64}$ && ${local_digest} == "${remote_digest}" &&
+              -n ${local_id} && ${identity} == "${local_id}" ]]; then
+            image_state=up_to_date
+        fi
+    elif [[ ${remote_digest} =~ ^sha256:[0-9a-f]{64}$ ]]; then
         image_state=updates_available
         if [[ -n ${identity} && ${local_digest} =~ ^sha256:[0-9a-f]{64}$ ]]; then
             [[ ${remote_digest} != "${local_digest}" ]] || image_state=up_to_date
@@ -696,14 +742,13 @@ fi
 if [[ ${stack_state} == unavailable && -z ${reason} ]]; then
     reason='Server update information could not be verified. Try again later.'
 fi
-committed_policy="${MINECRAFT_VERSION_MODE:-pinned}"
-preferred_policy="${committed_policy}"
-if [[ ${runtime_policy_only} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no && -n ${1:-} ]]; then
-    case "${configured_type}" in
-        paper|purpur|pufferfish|leaf|vanilla)
-            preferred_policy="$(jq -r --arg fallback "${committed_policy}" '.preferred_version_policy // $fallback' \
-                "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1 ;;
-    esac
+if [[ ${spigot_maintenance} == yes && ${runtime_policy_only} == no && -n ${1:-} ]]; then
+    # An explicit choice can establish a preference on an older instance.
+    preferred_policy="${saved_spigot_policy}"
+fi
+if [[ ${stack_state} == waiting_for_compatibility && ${spigot_maintenance} == yes &&
+      ${policy} != "${preferred_policy}" ]]; then
+    stack_state=up_to_date
 fi
 if [[ ${stack_state} == up_to_date ]] &&
     [[ ${policy} != "${preferred_policy}" || ( ${policy} == pinned && ${candidate} != "${MINECRAFT_VERSION:-}" ) ]]; then
@@ -722,7 +767,7 @@ if [[ ${stack_state} == updates_available && ( ${software_changed} == true || ${
     runtime_update_required=true
 fi
 # An explicit same-version policy edit must not install unrelated stack updates.
-if [[ -n ${1:-} && ${policy} != "${preferred_policy}" &&
+if [[ ${spigot_maintenance} == no && -n ${1:-} && ${policy} != "${preferred_policy}" &&
     ${installed} == "${candidate}" && ${software_changed} == false && ${channel_changed} == false ]]; then
     runtime_update_required=false
 fi
@@ -737,7 +782,8 @@ if (( $# != 3 )); then
         --arg config_identity "$(sha256sum "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" | cut -d ' ' -f1)" \
         --arg data_path "${DATA_PATH:-}" --arg image "$(minecraft_image_ref)" --arg digest "${remote_digest}" \
         --arg installed "${installed}" --argjson geyser "${geyser_metadata}" --argjson floodgate "${floodgate_metadata}" \
-        '[$server_type,$configured_type,$candidate,$policy,$configured,$bedrock,$data_path,$image,$digest,$installed,$geyser,$floodgate,$configured_tag,$proposed_tag,$current_image,$local_digest,$local_id,$running_id,$service_state,$config_identity] + (if $server_type == "leaf" then [$leaf] else [] end)' | sha256sum | cut -d ' ' -f1)"
+        --arg spigot_maintenance "${spigot_maintenance}" --argjson runtime_update_required "${runtime_update_required}" \
+        '[$server_type,$configured_type,$candidate,$policy,$configured,$bedrock,$data_path,$image,$digest,$installed,$geyser,$floodgate,$configured_tag,$proposed_tag,$current_image,$local_digest,$local_id,$running_id,$service_state,$config_identity] + (if $server_type == "leaf" then [$leaf] elif $spigot_maintenance == "yes" then [$runtime_update_required] else [] end)' | sha256sum | cut -d ' ' -f1)"
 fi
 jq -n --argjson leaf_versions "${leaf_versions}" --arg server_type "${target_type}" --arg server_software "$(server_software_display_name)" \
     --arg viaversion_state "$(server_supports_viaversion && printf managed_automatically || printf not_applicable)" \

@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Оновлення не застосовано",
+  "version.update.recovered": "Попереднє середовище Minecraft перевірено та збережено.",
+  "version.update.restored": "Попереднє середовище Minecraft відновлено й перевірено.",
+  "version.update.recovered_offline": "Збережену конфігурацію та локальний образ перевірено. Сервер залишився зупиненим.",
+  "version.update.recovered_stopped": "Попереднє середовище Minecraft перевірено та збережено. Сервер зупинено.",
+  "version.recovery.confirm_start": "Збережіть попереднє середовище Minecraft. Якщо сервер зупинено, його тимчасово запустять для перевірки. Після перевірки його знову зупинять.",
   "version.update.available_one": "Доступне оновлення: {components}.",
   "version.update.available_many": "Доступні оновлення: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

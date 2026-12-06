@@ -174,8 +174,19 @@ func (c *Client) MinecraftInstanceStackUpdateOperation(ctx context.Context, sess
 }
 
 func (c *Client) MinecraftInstanceAcknowledgeStackUpdate(ctx context.Context, session, instanceID, id string) (PersistentOperationResponse, error) {
+	return c.acknowledgeStackUpdate(ctx, session, instanceID, id, false)
+}
+
+func (c *Client) MinecraftInstanceConfirmStackRecovery(ctx context.Context, session, instanceID, id string) (PersistentOperationResponse, error) {
+	return c.acknowledgeStackUpdate(ctx, session, instanceID, id, true)
+}
+
+func (c *Client) acknowledgeStackUpdate(ctx context.Context, session, instanceID, id string, confirmStart bool) (PersistentOperationResponse, error) {
 	var out PersistentOperationResponse
-	body, err := json.Marshal(map[string]string{"operation_id": id})
+	body, err := json.Marshal(struct {
+		OperationID  string `json:"operation_id"`
+		ConfirmStart bool   `json:"confirm_recovery_start,omitempty"`
+	}{id, confirmStart})
 	if err != nil {
 		return out, err
 	}

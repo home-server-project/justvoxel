@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Update niet toegepast",
+  "version.update.recovered": "De vorige Minecraft-omgeving is gecontroleerd en behouden.",
+  "version.update.restored": "De vorige Minecraft-omgeving is hersteld en gecontroleerd.",
+  "version.update.recovered_offline": "De opgeslagen configuratie en de lokale installatiekopie zijn gecontroleerd. De server bleef gestopt.",
+  "version.update.recovered_stopped": "De vorige Minecraft-omgeving is gecontroleerd en behouden. De server is gestopt.",
+  "version.recovery.confirm_start": "Behoud de vorige Minecraft-omgeving. Als de server is gestopt, wordt deze tijdelijk gestart ter controle. Na de controle wordt de server weer gestopt.",
   "version.update.available_one": "Update beschikbaar: {components}.",
   "version.update.available_many": "Updates beschikbaar: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

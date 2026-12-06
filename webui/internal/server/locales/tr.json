@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Güncelleme uygulanmadı",
+  "version.update.recovered": "Önceki Minecraft çalışma ortamı doğrulandı ve korundu.",
+  "version.update.restored": "Önceki Minecraft çalışma ortamı geri yüklendi ve doğrulandı.",
+  "version.update.recovered_offline": "Kayıtlı yapılandırma ve yerel imaj doğrulandı. Sunucu durdurulmuş durumda kaldı.",
+  "version.update.recovered_stopped": "Önceki Minecraft çalışma ortamı doğrulandı ve korundu. Sunucu durduruldu.",
+  "version.recovery.confirm_start": "Önceki Minecraft çalışma ortamını koruyun. Sunucu durdurulmuşsa doğrulama için geçici olarak başlatılır. Doğrulamadan sonra yeniden durdurulur.",
   "version.update.available_one": "Güncelleme var: {components}.",
   "version.update.available_many": "Güncellemeler var: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

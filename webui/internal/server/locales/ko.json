@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "업데이트가 적용되지 않았습니다",
+  "version.update.recovered": "이전 Minecraft 실행 환경을 확인하고 유지했습니다.",
+  "version.update.restored": "이전 Minecraft 실행 환경을 복원하고 확인했습니다.",
+  "version.update.recovered_offline": "저장된 구성과 로컬 이미지를 확인했습니다. 서버는 중지된 상태로 유지되었습니다.",
+  "version.update.recovered_stopped": "이전 Minecraft 실행 환경을 확인하고 유지했습니다. 서버는 중지된 상태입니다.",
+  "version.recovery.confirm_start": "이전 Minecraft 실행 환경을 유지합니다. 서버가 중지된 경우 확인을 위해 일시적으로 시작합니다. 확인 후 서버를 다시 중지합니다.",
   "version.update.available_one": "업데이트가 있습니다: {components}.",
   "version.update.available_many": "여러 업데이트가 있습니다: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

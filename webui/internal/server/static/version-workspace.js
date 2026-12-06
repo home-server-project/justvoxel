@@ -72,9 +72,11 @@ if (versionLauncher && versionDialog) {
     const resolved = ["resolved", "rolled_back"].includes(operation.state);
     const kind = operationKinds.get(operation.operation_id);
     const container = kind === "container";
-    const warning = container && succeeded && operation.status?.includes("previous-image history needs attention");
+    const recoveredVersion = resolved && !container && kind !== "switch" &&
+      (operation.operation_type === "minecraft_update" || (!operation.operation_type && (!kind || kind === "version")));
+    const warning = recoveredVersion || (container && succeeded && operation.status?.includes("previous-image history needs attention"));
     const variant = warning ? "warning" : failed ? "error" : succeeded || resolved ? "success" : "busy";
-    const heading = container || failed ? "" : succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : jvT("ui.20aaf566fb86")
+    const heading = container || failed ? "" : recoveredVersion ? jvT("version.update.not_applied") : succeeded ? kind === "switch" ? jvT("ui.2cf89fea227d") : jvT("ui.20aaf566fb86")
       : resolved ? jvT("ui.9ca3ce3d4866") : jvT("ui.b852972dcfed");
     let text = operation.status || (failed ? jvT("ui.797a6281f280") : variant === "busy" ? jvT("ui.d17ed1a46e05") : "");
     if (container) {
@@ -82,8 +84,14 @@ if (versionLauncher && versionDialog) {
       else if (resolved) text = jvT("ui.d2b9b8d0885a");
       else if (failed) text = jvT("ui.cad0261e7933");
     }
+    if (recoveredVersion) {
+      if (operation.state === "rolled_back") text = jvT("version.update.restored");
+      else if (operation.status?.includes("remained stopped")) text = jvT("version.update.recovered_offline");
+      else if (operation.status?.includes("returned to its stopped state")) text = jvT("version.update.recovered_stopped");
+      else text = jvT("version.update.recovered");
+    }
     const progress = card(text ? heading : "");
-    progress.className += " version-operation-status " + (succeeded || resolved ? "is-succeeded" : failed ? "is-failed" : "is-running");
+    progress.className += " version-operation-status " + (recoveredVersion ? "is-failed" : succeeded || resolved ? "is-succeeded" : failed ? "is-failed" : "is-running");
     progress.dataset.versionOperation = "";
     progress.setAttribute("role", "status");
     const notice = document.createElement("p");
@@ -140,7 +148,7 @@ if (versionLauncher && versionDialog) {
   // Let the native select change event settle before changing form geometry.
   const settleSelectChange = () => new Promise((resolve) => setTimeout(resolve, 0));
   const requiresRuntimeUpdate = (plan, status) => {
-    if (status?.server_type === "bedrock") return Boolean(status.runtime_update_required);
+    if (["bedrock", "spigot"].includes(status?.server_type)) return Boolean(status.runtime_update_required);
     return Boolean(status?.selected_candidate && status.installed && (
       status.installed !== status.selected_candidate ||
       (!plan.changes?.length && status.update_available && status.stack_state === "updates_available")
@@ -155,7 +163,9 @@ if (versionLauncher && versionDialog) {
     const runtimePossible = needsUpdate || channelChange;
     const bedrockReviewChanged = versionReview && status?.server_type === "bedrock" &&
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review);
-    const blocked = bedrockReviewChanged || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
+    const spigotReviewBlocked = versionReview && status?.server_type === "spigot" &&
+      (!status.plan_fingerprint || status.plan_fingerprint !== plan.review || status.stack_state !== "updates_available");
+    const blocked = bedrockReviewChanged || spigotReviewBlocked || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
     root.querySelector("[data-version-review]")?.remove();
     const review = card(jvT("ui.6a47708f4e14"));
     review.dataset.versionReview = "";
@@ -776,12 +786,25 @@ if (versionLauncher && versionDialog) {
             acknowledge.disabled = true;
             try {
               const body = new URLSearchParams({ csrf, acknowledge: "yes", operation_id: operation.operation_id });
-              const result = await requestMaintenance("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+              const submit = () => requestMaintenance("/api/version/workspace/update", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+              let result = await submit();
+              if (result.confirm_recovery_start) {
+                if (!current()) return;
+                const label = jvT("ui.3ae61697a3ce");
+                const confirmed = await jvConfirmPopup(jvT("ui.3744cc428389"), label,
+                  jvT("version.recovery.confirm_start"), label);
+                if (!current() || !confirmed || maintenanceRequest) {
+                  acknowledge.disabled = false;
+                  return;
+                }
+                body.set("confirm_recovery_start", "yes");
+                result = await submit();
+              }
               if (selection !== globalThis.justVoxelSelectionGeneration.version) return;
               const recovering = result.operation?.state === "rolling_back";
-              completedOperation = currentTab === "minecraft" || recovering ? null : result.operation;
+              completedOperation = recovering ? null : result.operation;
               const rendered = currentTab === "minecraft"
-                ? render(recovering ? "" : jvT("ui.ba2e340be87a"), recovering ? result.operation : null)
+                ? render("", result.operation)
                 : render("", undefined, false, true);
               if (recovering && !updateOperation) void watchUpdate(result.operation.operation_id, selection);
               await rendered;

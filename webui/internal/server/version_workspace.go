@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -60,7 +61,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := []string{"csrf", "server_type", "image_tag", "plan_fingerprint", "confirm_players", "policy", "version", "preserve_version_preference"}
 	if r.FormValue("acknowledge") == "yes" {
-		allowed = []string{"csrf", "acknowledge", "operation_id"}
+		allowed = []string{"csrf", "acknowledge", "operation_id", "confirm_recovery_start"}
 	}
 	for key, values := range r.PostForm {
 		if !slices.Contains(allowed, key) || len(values) != 1 {
@@ -82,8 +83,36 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.FormValue("acknowledge") == "yes" {
-		result, err := client.MinecraftInstanceAcknowledgeStackUpdate(r.Context(), session, selected.ID, r.FormValue("operation_id"))
+		operationID := r.FormValue("operation_id")
+		var result api.PersistentOperationResponse
+		var err error
+		switch r.FormValue("confirm_recovery_start") {
+		case "":
+			result, err = client.MinecraftInstanceAcknowledgeStackUpdate(r.Context(), session, selected.ID, operationID)
+		case "yes":
+			recovery, ok := a.api.(interface {
+				MinecraftInstanceConfirmStackRecovery(context.Context, string, string, string) (api.PersistentOperationResponse, error)
+			})
+			if !ok {
+				writeMinecraftWorkspaceError(w, http.StatusServiceUnavailable, ui(w, "ui.8f112f87a881"))
+				return
+			}
+			result, err = recovery.MinecraftInstanceConfirmStackRecovery(r.Context(), session, selected.ID, operationID)
+			if err == nil && (result.Operation == nil || result.Operation.InstanceID != selected.ID ||
+				result.Operation.OperationID != operationID || result.Operation.OperationType != "minecraft_update") {
+				writeMinecraftWorkspaceError(w, http.StatusBadGateway, ui(w, "ui.8f112f87a881"))
+				return
+			}
+		default:
+			writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.c3dbd8caff96"))
+			return
+		}
 		if err != nil {
+			var response *api.ResponseError
+			if errors.As(err, &response) && response.ConfirmVersionRecoveryStart && r.FormValue("confirm_recovery_start") == "" {
+				writeMinecraftWorkspaceJSON(w, http.StatusOK, map[string]bool{"confirm_recovery_start": true})
+				return
+			}
 			a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.8f112f87a881"))
 			return
 		}
@@ -165,7 +194,7 @@ func (a *App) selectedVersionReview(w http.ResponseWriter, r *http.Request, sess
 	if preferred == "" {
 		preferred = current.PreferredVersionPolicy
 	}
-	if preferred == "" {
+	if preferred == "" && status.ServerType != "spigot" {
 		preferred = current.VersionPolicy
 	}
 	if preferred != status.Policy {

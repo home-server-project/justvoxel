@@ -117,7 +117,11 @@ func TestSetupResolutionPinsAndOptionalCrossplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, policy := range []string{"recommended", "pinned"} {
+			policies := []string{"recommended", "pinned"}
+			if software == "spigot" {
+				policies = append(policies, "latest")
+			}
+			for _, policy := range policies {
 				draft := draftFromSetupDefaults(base.defaults, api.AdminStorageDiscovery{})
 				draft.Minecraft.ServerType, draft.Minecraft.VersionPolicy, draft.Minecraft.Version = software, policy, "1.21.8"
 				if err := app.resolveSetupRuntime(context.Background(), "session-token", &draft, true); err != nil {
@@ -136,6 +140,9 @@ func TestSetupResolutionPinsAndOptionalCrossplay(t *testing.T) {
 				}
 				if request.Minecraft.PufferfishBuild != preview.status.PufferfishBuild || request.Minecraft.LoaderVersion != loader || request.Minecraft.Version != "1.21.8" {
 					t.Fatal("pins lost before planner")
+				}
+				if software == "spigot" && (request.Minecraft.PreferredVersionPolicy != policy || request.Minecraft.VersionPolicy != "pinned" || request.Minecraft.ImageTag != preview.status.ImageTag) {
+					t.Fatal("Spigot review lost the selected preference or verified runtime")
 				}
 				if recommendedServerSupportsBedrock(software) {
 					draft.Server.BedrockEnabled = true

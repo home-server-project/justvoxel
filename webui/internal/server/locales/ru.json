@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Обновление не применено",
+  "version.update.recovered": "Предыдущая среда Minecraft проверена и сохранена.",
+  "version.update.restored": "Предыдущая среда Minecraft восстановлена и проверена.",
+  "version.update.recovered_offline": "Сохранённая конфигурация и локальный образ проверены. Сервер остался остановленным.",
+  "version.update.recovered_stopped": "Предыдущая среда Minecraft проверена и сохранена. Сервер остановлен.",
+  "version.recovery.confirm_start": "Сохраните предыдущую среду Minecraft. Если сервер остановлен, он будет временно запущен для проверки. После проверки он снова будет остановлен.",
   "version.update.available_one": "Доступно обновление: {components}.",
   "version.update.available_many": "Доступны обновления: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",

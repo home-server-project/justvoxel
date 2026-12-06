@@ -1,4 +1,10 @@
 {
+  "version.update.not_applied": "Uppdateringen tillämpades inte",
+  "version.update.recovered": "Den tidigare Minecraft-miljön verifierades och behölls.",
+  "version.update.restored": "Den tidigare Minecraft-miljön återställdes och verifierades.",
+  "version.update.recovered_offline": "Den sparade konfigurationen och den lokala avbildningen verifierades. Servern förblev stoppad.",
+  "version.update.recovered_stopped": "Den tidigare Minecraft-miljön verifierades och behölls. Servern är stoppad.",
+  "version.recovery.confirm_start": "Behåll den tidigare Minecraft-miljön. Om servern är stoppad startas den tillfälligt för verifiering. Efter verifieringen stoppas den igen.",
   "version.update.available_one": "Uppdatering tillgänglig: {components}.",
   "version.update.available_many": "Uppdateringar tillgängliga: {components}.",
   "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
