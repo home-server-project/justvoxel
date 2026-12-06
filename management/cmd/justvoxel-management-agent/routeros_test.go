@@ -19,7 +19,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,6 +371,7 @@ func TestRouterOSLocalRoutes(t *testing.T) {
 	useEmptyFactoryResetRuntime(t)
 	useTestMinecraftInstances(t)
 	var requests atomic.Int32
+	var natReads atomic.Int32
 	var statusOverride atomic.Int32
 	var wrongShape atomic.Bool
 	authToken := base64.StdEncoding.EncodeToString([]byte("justvoxel:" + testRouterPassword))
@@ -403,6 +406,7 @@ func TestRouterOSLocalRoutes(t *testing.T) {
 		case "/rest/interface/list/member":
 			fmt.Fprint(w, `[{"list":"uplinks","interface":"ethernet","disabled":"false"}]`)
 		case "/rest/ip/firewall/nat":
+			natReads.Add(1)
 			fmt.Fprint(w, `[{"chain":"dstnat","action":"dst-nat","comment":"private-router-rule"}]`)
 		default:
 			t.Error("unexpected RouterOS REST path")
@@ -513,6 +517,21 @@ func TestRouterOSLocalRoutes(t *testing.T) {
 	status = call(http.MethodGet, "", "secondary", nil, 200)
 	if !strings.Contains(status.Body.String(), `"status":"connected"`) || strings.Contains(status.Body.String(), `"can_configure":true`) {
 		t.Fatal("read-only administrator status is incorrect")
+	}
+	workspace := routerOSStatus{Endpoints: []routerMinecraftEndpoint{
+		{ID: "jv-family1", Edition: "java", Protocols: []string{"tcp"}, Port: 25565, LastPort: 25565},
+		{ID: "jv-family2", Edition: "java", Protocols: []string{"tcp"}, Port: 25566, LastPort: 25566},
+		{Network: true, Edition: "java", Protocols: []string{"tcp"}, Port: 25567, LastPort: 25567},
+	}}
+	beforeNAT := natReads.Load()
+	workspace.inspect(context.Background(), c, true)
+	if workspace.Status != "connected" || natReads.Load() != beforeNAT+1 || len(workspace.Endpoints) != 3 {
+		t.Fatal("workspace must retain every group and inspect one NAT snapshot")
+	}
+	for _, endpoint := range workspace.Endpoints {
+		if endpoint.State != routerForwardUnknown || endpoint.Source != "" {
+			t.Fatalf("ambiguous NAT snapshot supplied forwarding evidence: %+v", endpoint)
+		}
 	}
 	for _, remoteStatus := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		statusOverride.Store(int32(remoteStatus))
@@ -662,6 +681,84 @@ func TestRouterMinecraftEndpointProtocols(t *testing.T) {
 	if len(native) != 2 || native[0].Port != 19200 || !slices.Equal(native[0].Protocols, []string{"tcp"}) ||
 		native[1].Port != 19201 || native[1].LastPort != 19210 || !slices.Equal(native[1].Protocols, []string{"udp"}) {
 		t.Fatal("native Bedrock signaling or gameplay ports are incorrect")
+	}
+}
+
+func TestRouterWorkspaceEndpointOwnership(t *testing.T) {
+	const first, second = "jv-family1", "jv-family2"
+	c := testRouterConfiguration("https://router.example")
+	d := routerOSDiscovery{
+		interfaces: map[string]routerOSRow{"ether1": {"name": "ether1"}},
+		lists:      map[string]routerOSRow{"uplinks": {"name": "uplinks"}},
+		members:    map[string]map[string]bool{"uplinks": {"ether1": true}},
+	}
+	java := routerMinecraftEndpoint{ID: first, Name: "Family", Edition: "java", Protocols: []string{"tcp"}, Port: 25566, LastPort: 25566}
+	bedrock := routerMinecraftEndpoint{ID: first, Name: "Family", Edition: "bedrock", Protocols: []string{"tcp", "udp"}, Port: 19133, LastPort: 19133}
+	other := java
+	other.ID, other.Port, other.LastPort = second, 25567, 25567
+	shared := java
+	shared.ID, shared.Name, shared.Network, shared.Port, shared.LastPort = "", "", true, 25565, 25565
+	// Deliberately interleave scopes and give two servers the same display name.
+	inventory := []routerMinecraftEndpoint{shared, java, other, bedrock}
+	endpointWith := func(endpoint routerMinecraftEndpoint, state, source string, protocols ...string) routerMinecraftEndpoint {
+		endpoint.State, endpoint.Source = state, source
+		if len(protocols) != 0 {
+			endpoint.Protocols = protocols
+		}
+		return endpoint
+	}
+	nat := func(id, scope, role, protocol string, port int) routerOSRow {
+		ports := strconv.Itoa(port)
+		return routerOSRow{".id": id, "comment": routerOwnerComment(scope, role), "chain": "dstnat", "action": "dst-nat",
+			"protocol": protocol, "dst-port": ports, "to-ports": ports, "to-addresses": c.Target, "in-interface-list": c.Ingress.Name}
+	}
+	sharedNAT := nat("*1", routerNetworkOwner, "java", "tcp", shared.Port)
+	javaNAT := nat("*2", first, "java", "tcp", java.Port)
+	otherNAT := nat("*3", second, "java", "tcp", other.Port)
+	tcp := nat("*4", first, "bedrock-tcp", "tcp", bedrock.Port)
+	udp := nat("*5", first, "bedrock-udp", "udp", bedrock.Port)
+	manualTCP := nat("*4", first, "bedrock-tcp", "tcp", bedrock.Port)
+	manualTCP["comment"] = "manual"
+	manualUDP := nat("*5", first, "bedrock-udp", "udp", bedrock.Port)
+	manualUDP["comment"] = "manual"
+	drift := nat("*5", first, "bedrock-udp", "udp", bedrock.Port)
+	drift["to-ports"] = "19134"
+	conflict := nat("*5", second, "bedrock-udp", "udp", bedrock.Port)
+	conflict["to-addresses"] = "192.0.2.10"
+	unknown := nat("*5", second, "bedrock-udp", "udp", bedrock.Port)
+	unknown["src-address-list"] = "restricted"
+	managed := []routerMinecraftEndpoint{
+		endpointWith(shared, "open", "managed"), endpointWith(java, "open", "managed"), endpointWith(other, "open", "managed"),
+	}
+	managedTCP := endpointWith(bedrock, "open", "managed", "tcp")
+	for _, tc := range []struct {
+		name string
+		rows []routerOSRow
+		want []routerMinecraftEndpoint
+	}{
+		{"both managed", []routerOSRow{tcp, udp}, []routerMinecraftEndpoint{endpointWith(bedrock, "open", "managed")}},
+		{"both external", []routerOSRow{manualTCP, manualUDP}, []routerMinecraftEndpoint{endpointWith(bedrock, "open", "existing")}},
+		{"mixed ownership", []routerOSRow{tcp, manualUDP}, []routerMinecraftEndpoint{managedTCP, endpointWith(bedrock, "open", "existing", "udp")}},
+		{"closed", nil, []routerMinecraftEndpoint{endpointWith(bedrock, "closed", "")}},
+		{"needs repair", []routerOSRow{tcp, drift}, []routerMinecraftEndpoint{managedTCP, endpointWith(bedrock, "needs_repair", "", "udp")}},
+		{"conflict", []routerOSRow{tcp, conflict}, []routerMinecraftEndpoint{managedTCP, endpointWith(bedrock, "conflict", "", "udp")}},
+		{"unknown", []routerOSRow{tcp, unknown}, []routerMinecraftEndpoint{managedTCP, endpointWith(bedrock, "unknown", "", "udp")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := append([]routerOSRow{sharedNAT, javaNAT, otherNAT}, tc.rows...)
+			got := routerWorkspaceEndpoints(inventory, c, rows, d)
+			if want := append(slices.Clone(managed), tc.want...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("workspace endpoints = %+v, want %+v", got, want)
+			}
+		})
+	}
+
+	rangedTCP := endpointWith(bedrock, "closed", "", "tcp")
+	rangedUDP := endpointWith(bedrock, "closed", "", "udp")
+	rangedUDP.LastPort++
+	ranges := []routerMinecraftEndpoint{rangedTCP, rangedUDP}
+	if got := routerWorkspaceEndpoints(ranges, c, nil, d); !reflect.DeepEqual(got, ranges) {
+		t.Fatalf("distinct ranges were merged: %+v", got)
 	}
 }
 

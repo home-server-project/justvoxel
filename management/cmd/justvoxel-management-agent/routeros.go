@@ -575,6 +575,12 @@ func (out *routerOSStatus) inspect(ctx context.Context, c routerOSConfiguration,
 		return
 	}
 	out.Status = "connected"
+	if details {
+		if !out.InventoryError {
+			out.Endpoints = routerWorkspaceEndpoints(out.Endpoints, c, rows, d)
+		}
+		return
+	}
 	if out.ForwardingScope != "" && !out.InventoryError {
 		plan := planRouterNAT(out.ForwardingScope, out.Endpoints, c, rows, d, false)
 		out.ForwardingState = plan.state
@@ -594,6 +600,65 @@ func (out *routerOSStatus) inspect(ctx context.Context, c routerOSConfiguration,
 	for i := range out.Endpoints {
 		out.Endpoints[i].State = routerOSEndpointState(out.Endpoints[i], rules, d, ingress, c.Target, &budget)
 	}
+}
+
+func routerWorkspaceEndpoints(endpoints []routerMinecraftEndpoint, config routerOSConfiguration, rows []routerOSRow, d routerOSDiscovery) []routerMinecraftEndpoint {
+	scopeOf := func(endpoint routerMinecraftEndpoint) string {
+		if endpoint.Network {
+			return routerNetworkOwner
+		}
+		return endpoint.ID
+	}
+	groups := make(map[string][]routerMinecraftEndpoint)
+	for _, endpoint := range endpoints {
+		scope := scopeOf(endpoint)
+		groups[scope] = append(groups[scope], endpoint)
+	}
+	classified := make(map[string][]routerMinecraftEndpoint, len(groups))
+	for scope, group := range groups {
+		plan := planRouterNAT(scope, group, config, rows, d, false)
+		if plan.endpoints != nil {
+			classified[scope] = plan.endpoints
+			continue
+		}
+		// A blocked plan has no per-port results. Check each role against the same
+		// snapshot so uncertainty or a conflict on one port stays local to that port.
+		_, split, valid := routerDesiredRules(scope, group, config)
+		if !valid {
+			continue
+		}
+		for i, endpoint := range split {
+			endpoint.State, endpoint.Source = routerForwardUnknown, ""
+			portPlan := planRouterNAT(scope, []routerMinecraftEndpoint{endpoint}, config, rows, d, false)
+			if portPlan.endpoints != nil {
+				endpoint = portPlan.endpoints[0]
+			} else {
+				endpoint.State = portPlan.state
+			}
+			split[i] = endpoint
+		}
+		classified[scope] = split
+	}
+
+	var result []routerMinecraftEndpoint
+	for _, endpoint := range endpoints {
+		scope := scopeOf(endpoint)
+		if classified[scope] == nil {
+			endpoint.State, endpoint.Source = routerForwardUnknown, ""
+			result = append(result, endpoint)
+			continue
+		}
+		// The planner emits a result per protocol, in the original inventory order.
+		ports := classified[scope][:len(endpoint.Protocols)]
+		classified[scope] = classified[scope][len(ports):]
+		if len(ports) == 2 && ports[0].State == ports[1].State && ports[0].Source == ports[1].Source {
+			endpoint.State, endpoint.Source = ports[0].State, ports[0].Source
+			result = append(result, endpoint)
+		} else {
+			result = append(result, ports...)
+		}
+	}
+	return result
 }
 
 func (s *server) routerOSTest(w http.ResponseWriter, r *http.Request) {

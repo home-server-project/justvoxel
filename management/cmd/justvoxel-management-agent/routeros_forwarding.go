@@ -262,6 +262,20 @@ func (c routerOSClient) forwardNAT(ctx context.Context, config routerOSConfigura
 		}
 	}
 	actual, err := readPlan(ctx, false)
+	for _, delay := range [...]time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second} {
+		if err == nil && actual.state != routerForwardUnknown {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return out, "forwarding_unknown"
+		case <-time.After(delay):
+		}
+		if ctx.Err() != nil {
+			return out, "forwarding_unknown"
+		}
+		actual, err = readPlan(ctx, false)
+	}
 	if err != nil || actual.state == routerForwardUnknown {
 		return out, "forwarding_unknown"
 	}

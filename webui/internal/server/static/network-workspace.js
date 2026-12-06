@@ -1401,22 +1401,17 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const routerEdition = (edition) => edition === "java" ? jvT("network.router.java") : jvT("network.router.bedrock");
 
-  const routerExposureLabel = (status) => {
-    switch (status) {
-      case "open": return jvT("network.router.open");
-      case "closed": return jvT("network.router.closed");
-      case "conflict": return jvT("network.router.conflict");
-      default: return jvT("ui.b764cdc0eab7");
+  const routerExposure = (endpoint) => {
+    switch (endpoint.state) {
+      case "closed": return [jvT("network.router.closed"), jvT("network.router.closed_detail")];
+      case "needs_repair": return [jvT("network.router.repair_state"), jvT("network.router.repair_detail")];
+      case "conflict": return [jvT("network.router.conflict"), jvT("network.router.conflict_detail")];
+      case "open":
+        if (endpoint.source === "managed") return [jvT("network.router.open"), jvT("network.router.managed")];
+        if (endpoint.source === "existing") return [jvT("network.router.open"), jvT("network.router.open_detail")];
+        break;
     }
-  };
-
-  const routerExposureDetail = (status) => {
-    switch (status) {
-      case "open": return jvT("network.router.open_detail");
-      case "closed": return jvT("network.router.closed_detail");
-      case "conflict": return jvT("network.router.conflict_detail");
-      default: return jvT("network.router.unknown_detail");
-    }
+    return [jvT("ui.b764cdc0eab7"), jvT("network.router.unknown_detail")];
   };
 
   const routerPortLabel = (endpoint) => {
@@ -1863,8 +1858,9 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       }
       const detail = document.createElement("p");
       detail.className = "muted";
-      detail.textContent = routerExposureDetail(endpoint.state);
-      group.append(row(routerPortLabel(endpoint), routerExposureLabel(endpoint.state)), detail);
+      const [label, explanation] = routerExposure(endpoint);
+      detail.textContent = explanation;
+      group.append(row(routerPortLabel(endpoint), label), detail);
     }
     return section;
   };
