@@ -207,12 +207,13 @@ func sameBedrockVersionRecord(a, b instanceRuntimeRecord) bool {
 }
 
 type bedrockVersionUpdateRecovery struct {
-	OperationID     string                `json:"operation_id"`
-	PlanFingerprint string                `json:"plan_fingerprint"`
-	Previous        instanceRuntimeRecord `json:"previous"`
-	Target          instanceRuntimeRecord `json:"target"`
-	ImageID         string                `json:"image_id"`
-	WasRunning      bool                  `json:"was_running"`
+	OperationID             string                `json:"operation_id"`
+	PlanFingerprint         string                `json:"plan_fingerprint"`
+	Previous                instanceRuntimeRecord `json:"previous"`
+	Target                  instanceRuntimeRecord `json:"target"`
+	ImageID                 string                `json:"image_id"`
+	WasRunning              bool                  `json:"was_running"`
+	LegacyEnvironmentSHA256 string                `json:"legacy_environment_sha256,omitempty"`
 }
 
 func (b *instanceRuntimeBackend) bedrockVersionRecoveryPath(journal operationJournal) string {
@@ -228,13 +229,20 @@ func (b *instanceRuntimeBackend) bedrockVersionImageID(ctx context.Context, c mi
 	return id, nil
 }
 
-func (b *instanceRuntimeBackend) verifyRunningBedrockUpdate(ctx context.Context, c minecraftInstanceRuntimeConfig, imageID string) error {
+func (b *instanceRuntimeBackend) verifyRunningBedrockVersion(ctx context.Context, c minecraftInstanceRuntimeConfig) error {
 	if err := b.waitNativeBedrockReady(ctx, c.ID); err != nil {
 		return err
 	}
 	version, err := b.runningBedrockVersion(ctx, c.ID)
 	if err != nil || compareBedrockVersions(version, c.Version) != 0 {
 		return instanceRuntimeFailure("Running Minecraft does not match the selected version.")
+	}
+	return nil
+}
+
+func (b *instanceRuntimeBackend) verifyRunningBedrockUpdate(ctx context.Context, c minecraftInstanceRuntimeConfig, imageID string) error {
+	if err := b.verifyRunningBedrockVersion(ctx, c); err != nil {
+		return err
 	}
 	raw, err := b.command(ctx, "podman", "inspect", "--type", "container", "--format", "{{.Image}}", "minecraft-"+c.ID)
 	if err != nil || strings.TrimPrefix(strings.TrimSpace(string(raw)), "sha256:") != strings.TrimPrefix(imageID, "sha256:") {
@@ -315,7 +323,13 @@ func (b *instanceRuntimeBackend) bedrockVersionUpdate(ctx context.Context, journ
 	if err != nil {
 		return err
 	}
-	target := previous
+	env, repair, err := migrateLegacyBedrockBooleans(env)
+	if err != nil {
+		return err
+	}
+	repaired := previous
+	repaired.EnvironmentSHA256 = instanceHash(env)
+	target := repaired
 	target.Runtime.Version, target.PreferredVersionPolicy = plan.SelectedCandidate, plan.Policy
 	target.Runtime.BedrockOfficialDownload = true
 	env, err = replaceBedrockVersion(env, c, target.Runtime)
@@ -331,7 +345,13 @@ func (b *instanceRuntimeBackend) bedrockVersionUpdate(ctx context.Context, journ
 	if err != nil || (state.State != "running" && state.State != "stopped") {
 		return errInstanceBusy
 	}
-	evidence := bedrockVersionUpdateRecovery{journal.OperationID, journal.PlanFingerprint, previous, target, imageID, state.State == "running"}
+	evidence := bedrockVersionUpdateRecovery{
+		OperationID: journal.OperationID, PlanFingerprint: journal.PlanFingerprint,
+		Previous: repaired, Target: target, ImageID: imageID, WasRunning: state.State == "running",
+	}
+	if repair {
+		evidence.LegacyEnvironmentSHA256 = previous.EnvironmentSHA256
+	}
 	// Persist the original lifecycle intent before the graceful stop can begin.
 	preserveIntent := func() error {
 		return b.writeJSON(b.bedrockVersionRecoveryPath(journal), evidence, true)
@@ -350,6 +370,15 @@ func (b *instanceRuntimeBackend) bedrockVersionUpdate(ctx context.Context, journ
 			return &minecraftStackMaintenanceError{message: "Update cancelled because player interruption was not confirmed. Minecraft was left untouched."}
 		}
 		return err
+	}
+	if repair {
+		if err = b.repairCommittedBedrockBooleans(ctx, previous); err != nil {
+			return err
+		}
+		previous, err = b.readRecord(id)
+		if err != nil || !sameBedrockVersionRecord(previous, repaired) {
+			return errInstanceRecovery
+		}
 	}
 
 	backup, err := b.backupStorage(ctx, "create-version-update", id)
@@ -456,11 +485,15 @@ func (b *instanceRuntimeBackend) recoverBedrockVersionUpdate(ctx context.Context
 	if !sameBedrockVersionRecord(expected, evidence.Target) {
 		return errInstanceRecovery
 	}
+	if hash := evidence.LegacyEnvironmentSHA256; hash != "" &&
+		(!instanceSHA256Pattern.MatchString(hash) || hash == evidence.Previous.EnvironmentSHA256) {
+		return errInstanceRecovery
+	}
 	if restore.UpdateOperation != journal.OperationID {
-		if restoreErr == nil && !restoreTerminal(restore.Stage) || !sameBedrockVersionRecord(record, evidence.Previous) {
+		if restoreErr == nil && !restoreTerminal(restore.Stage) {
 			return errInstanceRecovery
 		}
-		return b.verifyBedrockRecoveryIntent(ctx, evidence.Previous, evidence, "")
+		return b.recoverBedrockBeforeVersionRestore(ctx, record, evidence)
 	}
 	if restore.UpdateTargetConfig != bedrockVersionRecordHash(evidence.Target) ||
 		restore.UpdateOriginalConfig != bedrockVersionRecordHash(evidence.Previous) || restore.OriginallyRunning != evidence.WasRunning {
@@ -554,6 +587,64 @@ func (b *instanceRuntimeBackend) recoverBedrockVersionUpdate(ctx context.Context
 		return err
 	}
 	return b.finishBedrockVersionRollback(ctx, restore, evidence)
+}
+
+// Shutdown intent precedes the compatibility repair. Before restore staging
+// exists, either verified environment commitment may still be on disk.
+func (b *instanceRuntimeBackend) recoverBedrockBeforeVersionRestore(ctx context.Context, record instanceRuntimeRecord, evidence bedrockVersionUpdateRecovery) error {
+	if evidence.LegacyEnvironmentSHA256 == "" {
+		return b.verifyBedrockRecoveryIntent(ctx, evidence.Previous, evidence, "")
+	}
+	id := record.Runtime.ID
+	legacy := evidence.Previous
+	legacy.EnvironmentSHA256 = evidence.LegacyEnvironmentSHA256
+	if pending, err := b.pending(id); err != nil {
+		return err
+	} else if pending {
+		dir, _, _ := b.paths(id)
+		raw, err := b.readPrivate(filepath.Join(dir, "pending.json"))
+		var publication instanceActivationEvidence
+		if err != nil || instanceDecode(raw, &publication) != nil || publication.LiveDefinition || len(publication.Changes) != 0 ||
+			!sameBedrockVersionRecord(publication.Previous, legacy) || !sameBedrockVersionRecord(publication.Target, evidence.Previous) {
+			return errInstanceRecovery
+		}
+		env, changed, err := migrateLegacyBedrockBooleans(publication.Environment)
+		if err != nil || !changed || instanceHash(env) != evidence.Previous.EnvironmentSHA256 {
+			return errInstanceRecovery
+		}
+		if err = b.recover(ctx, id); err != nil {
+			return err
+		}
+		record, err = b.readRecord(id)
+		if err != nil {
+			return err
+		}
+	}
+	if sameBedrockVersionRecord(record, evidence.Previous) {
+		return b.verifyBedrockRecoveryIntent(ctx, record, evidence, "")
+	}
+	if !sameBedrockVersionRecord(record, legacy) {
+		return errInstanceRecovery
+	}
+	env, _, err := b.readCommittedRuntimeFiles(record)
+	if err != nil {
+		return err
+	}
+	env, changed, err := migrateLegacyBedrockBooleans(env)
+	if err != nil || !changed || instanceHash(env) != evidence.Previous.EnvironmentSHA256 {
+		return errInstanceRecovery
+	}
+	state, err := b.observeRaw(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !evidence.WasRunning || state.State != "stopped" {
+		return b.verifyBedrockRecoveryIntent(ctx, legacy, evidence, "")
+	}
+	if err := b.repairCommittedBedrockBooleans(ctx, legacy); err != nil {
+		return err
+	}
+	return b.verifyBedrockRecoveryIntent(ctx, evidence.Previous, evidence, "")
 }
 
 func (b *instanceRuntimeBackend) finishBedrockVersionRollback(ctx context.Context, restore instanceRestoreJournal, evidence bedrockVersionUpdateRecovery) error {

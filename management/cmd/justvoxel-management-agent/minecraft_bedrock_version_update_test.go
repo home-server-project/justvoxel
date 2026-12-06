@@ -155,7 +155,11 @@ func newBedrockUpdateFixture(t *testing.T) *bedrockUpdateFixture {
 			return json.Marshal(instanceRestoreInspection{Metadata: metadata, Integrity: "verified", Fingerprint: fingerprint})
 		case "prepare-version-update":
 			binding := strings.Split(args[8], ":")
-			j := instanceRestoreJournal{Schema: 1, ID: id, Transaction: strings.Repeat("a", 32), ConfigSHA256: bedrockVersionRecordHash(record),
+			committed, err := f.backend.readRecord(id)
+			if err != nil || bedrockVersionRecordHash(committed) != binding[2] {
+				t.Fatal("restore preparation did not bind the active commitment", err)
+			}
+			j := instanceRestoreJournal{Schema: 1, ID: id, Transaction: strings.Repeat("a", 32), ConfigSHA256: bedrockVersionRecordHash(committed),
 				Parent: []uint64{1, 2}, Original: []uint64{1, 3}, Replacement: []uint64{1, 4}, Archive: bedrockTestArchive,
 				Fingerprint: fingerprint, Stage: "ready_to_apply", OriginallyRunning: args[7] == "true",
 				UpdateOperation: binding[0], UpdateTargetConfig: binding[1], UpdateOriginalConfig: binding[2]}
@@ -355,12 +359,18 @@ func TestBedrockVersionRuntimeVerificationAndRecovery(t *testing.T) {
 	for _, scenario := range []struct {
 		name                                        string
 		stopped, badVersion, badBackup, badRecovery bool
+		legacy, badRepair                           bool
 	}{
 		{name: "successful running"},
 		{name: "successful stopped", stopped: true},
 		{name: "failed cold backup", badBackup: true},
 		{name: "ready but wrong version", badVersion: true},
 		{name: "world recovery requires retry", badVersion: true, badRecovery: true},
+		{name: "legacy running update", legacy: true},
+		{name: "legacy stopped update", legacy: true, stopped: true},
+		{name: "legacy rollback", legacy: true, badVersion: true},
+		{name: "legacy backup failure", legacy: true, badBackup: true},
+		{name: "interrupted legacy repair", legacy: true, badRepair: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			x := newBedrockUpdateFixture(t)
@@ -373,16 +383,26 @@ func TestBedrockVersionRuntimeVerificationAndRecovery(t *testing.T) {
 			if scenario.stopped {
 				x.states[id], x.containers[id] = "inactive", ""
 			}
+			_, envPath, quadletPath := x.backend.paths(id)
+			quadlet := publicationFixtureBytes(t, x.backend, quadletPath)
+			original := publicationFixtureBytes(t, x.backend, envPath)
+			if scenario.legacy {
+				original = append(original, []byte("# Retain unrelated settings\r\nEXTRA_SETTING=\"FALSE\"\r\n")...)
+				x.record = commitPublicationFixture(t, x.backend, x.record, legacyBedrockFixtureEnvironment(original), quadlet)
+			}
 			plan := x.plan(t, "recommended", "")
 			journal, _, err := x.server.operations.beginMinecraftMaintenance(plan.PlanFingerprint, operationTypeMinecraftUpdate, id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			r := minecraftStackUpdateRequest{NativeBedrock: true, InstanceID: id, Policy: "recommended", PlanFingerprint: plan.PlanFingerprint, ConfirmPlayers: true}
+			if scenario.badRepair {
+				x.failReload = 2
+			}
 			err = executeMinecraftStackUpdate(context.Background(), x.server, journal.OperationID, r, session{})
 			want := operationSucceeded
 			version, world := bedrockTestNewVersion, "upgraded world"
-			if scenario.badVersion || scenario.badBackup {
+			if scenario.badVersion || scenario.badBackup || scenario.badRepair {
 				if err == nil {
 					t.Fatal("failed verification or backup reported success")
 				}
@@ -428,6 +448,15 @@ func TestBedrockVersionRuntimeVerificationAndRecovery(t *testing.T) {
 			}
 			if scenario.badBackup && slices.Contains(x.steps, "activate") {
 				t.Fatal("target activated without completing the cold backup")
+			}
+			expectedEnv := original
+			if version == bedrockTestNewVersion {
+				expectedEnv = bytes.Replace(original, []byte("VERSION="+bedrockTestOldVersion+"\n"), []byte("VERSION="+bedrockTestNewVersion+"\n"), 1)
+				expectedEnv = append(expectedEnv, []byte("DIRECT_DOWNLOAD_URL="+officialBedrockArtifactURL(version)+"\n")...)
+			}
+			if !bytes.Equal(publicationFixtureBytes(t, x.backend, envPath), expectedEnv) ||
+				!bytes.Equal(publicationFixtureBytes(t, x.backend, quadletPath), quadlet) || x.backend.verifyLive(current) != nil {
+				t.Fatal("version update or recovery changed unrelated runtime bytes")
 			}
 			if other, err := x.backend.readRecord(siblingID); err != nil || !reflect.DeepEqual(sibling, other) {
 				t.Fatal("Bedrock update changed a sibling instance", err)

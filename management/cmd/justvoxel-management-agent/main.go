@@ -170,7 +170,16 @@ func main() {
 			fatal("The staged update could not be prepared. Reboot was cancelled: %v", err)
 		}
 
-	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify":
+	case "instance-bedrock-start-pre":
+		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
+			fatal("invalid Bedrock startup repair request")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := instanceRuntimes.repairBedrockAtStartPre(ctx, args[1]); err != nil {
+			fatal("Bedrock startup repair: %v", err)
+		}
+	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
 			if args[0] == "instance-container-publish" {
 				traceInheritedOperationMessage(err.Error())

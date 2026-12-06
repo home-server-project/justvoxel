@@ -24,6 +24,8 @@ type minecraftServerSummary struct {
 	ConnectionAvailable, NetworkMember                      bool
 	ConnectionJavaPort, ConnectionBedrockPort               int
 	ConnectionBedrockEnabled                                bool
+	NativeBedrock                                           bool
+	NativeBedrockTCPPort                                    int
 	MOTD                                                    string
 	CanStart, CanStop, CanRestart, RecoveryStop             bool
 }
@@ -208,6 +210,10 @@ func (a *App) independentServerSummary(ctx context.Context, session string, inst
 			s.Version = c.Version
 		}
 		s.JavaPort, s.BedrockEnabled, s.BedrockPort = c.JavaPort, c.BedrockEnabled, c.BedrockPort
+		s.NativeBedrock = c.Software == "bedrock"
+		if s.NativeBedrock && validConnectionPort(c.BedrockTCPPort) {
+			s.NativeBedrockTCPPort = c.BedrockTCPPort
+		}
 		s.MOTD = c.MOTD
 		s.JavaMemory, s.ContainerMemory = c.JavaMemory, c.ContainerMemory
 		s.BootKnown, s.StartOnBoot = true, c.StartOnBoot

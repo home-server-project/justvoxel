@@ -665,6 +665,46 @@ func TestMinecraftServerCardAuthoritativeConnectionPorts(t *testing.T) {
 	}
 }
 
+func TestMinecraftServerCardNativeBedrockPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		tcp                   int
+		connectionUnavailable bool
+		want                  string
+	}{
+		{name: "configured TCP port", tcp: 19137, want: "19137"},
+		{name: "no cross-play connection response", tcp: 19137, connectionUnavailable: true, want: "19137"},
+		{name: "missing TCP port", want: "Unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, f := newServerInventoryApp(t)
+			const nativeID, javaID = "jv-family1", "jv-kids001"
+			native := f.runtimes[nativeID]
+			native.Software, native.JavaPort, native.BedrockEnabled, native.BedrockPort = "bedrock", 0, false, 0
+			native.BedrockTCPPort, native.BedrockUDPStart, native.BedrockUDPEnd = tc.tcp, 19140, 19149
+			f.runtimes[nativeID] = native
+			f.connections = map[string]api.MinecraftConnection{
+				nativeID: {ID: nativeID, JavaPort: 25569, BedrockEnabled: true, BedrockPort: 19132},
+				javaID:   {ID: javaID, JavaPort: 25570},
+			}
+			f.connectionErrors = map[string]bool{nativeID: tc.connectionUnavailable}
+			body := inventoryRequest(app, "GET", "", "").Body.String()
+			card := func(id string) string {
+				return regexp.MustCompile(`(?s)<article[^>]*data-server-id="` + id + `".*?</article>`).FindString(body)
+			}
+			if got := card(nativeID); !strings.Contains(got, "<span>Java port</span><strong>Disabled</strong>") ||
+				!strings.Contains(got, "<span>Bedrock port</span><strong>"+tc.want+"</strong>") ||
+				strings.Contains(got, "19140") || strings.Contains(got, "19149") {
+				t.Fatal("native Bedrock card did not use the configured TCP port", got)
+			}
+			if got := card(javaID); !strings.Contains(got, "<span>Java port</span><strong>25570</strong>") ||
+				!strings.Contains(got, "<span>Bedrock port</span><strong>Disabled</strong>") {
+				t.Fatal("standalone Java card lost its authoritative connection", got)
+			}
+		})
+	}
+}
+
 func TestNetworkMemberEffectiveBootControlsPreservePreference(t *testing.T) {
 	for _, state := range []string{"running", "stopped", "failed"} {
 		app, f := newServerInventoryApp(t)

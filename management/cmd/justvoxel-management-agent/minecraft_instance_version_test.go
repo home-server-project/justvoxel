@@ -487,6 +487,203 @@ func TestLegacyBedrockBooleanMigration(t *testing.T) {
 	}
 }
 
+func legacyBedrockFixtureEnvironment(environment []byte) []byte {
+	environment = bytes.Replace(environment, []byte("ENABLE_LAN_VISIBILITY=false\n"), []byte("ENABLE_LAN_VISIBILITY=FALSE\n"), 1)
+	return bytes.Replace(environment, []byte("ALLOW_LIST=false\n"), []byte("ALLOW_LIST=FALSE\n"), 1)
+}
+
+func TestBedrockStartupRepairsCommittedEnvironment(t *testing.T) {
+	for _, scenario := range []string{"start", "failed start", "lowercase", "restart", "boot", "boot lowercase with lock held", "boot lock busy", "boot pending", "boot live container", "boot after ExecStartPre"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			f, record := newContainerPublicationFixture(t, "bedrock", "1.26.66.1", "")
+			b, id := f.backend, record.Runtime.ID
+			dir, envPath, quadletPath := b.paths(id)
+			configPath := filepath.Join(dir, "config.json")
+			f.states[id], f.containers[id] = "inactive", ""
+			boot := strings.HasPrefix(scenario, "boot")
+			lowercase := strings.Contains(scenario, "lowercase")
+			if boot {
+				record.Runtime.StartOnBoot = false
+			}
+			correct := append(publicationFixtureBytes(t, b, envPath), []byte("# Keep unrelated settings\r\nCUSTOM_VALUE=\"FALSE\"\r\n")...)
+			input := correct
+			if !lowercase {
+				input = legacyBedrockFixtureEnvironment(correct)
+			}
+			quadlet := publicationFixtureBytes(t, b, quadletPath)
+			if boot {
+				quadlet = []byte(instanceQuadletWithoutBoot(quadlet) + "\n# Start on Boot disabled; service remains manually startable.\n")
+			}
+			record = commitPublicationFixture(t, b, record, input, quadlet)
+			if boot {
+				next := record
+				next.Runtime.StartOnBoot = true
+				records, err := b.records()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = b.apply(ctx, record, instanceReplaceRecord(records, next), f.snapshot); err != nil {
+					t.Fatal(err)
+				}
+				record, err = b.readRecord(id)
+				if err != nil || !record.Runtime.StartOnBoot || !bytes.Equal(publicationFixtureBytes(t, b, envPath), input) {
+					t.Fatal("setting Start on Boot changed the committed environment", err)
+				}
+				quadlet = publicationFixtureBytes(t, b, quadletPath)
+			}
+			beforeConfig := publicationFixtureBytes(t, b, configPath)
+			beforeEnv, err := os.Stat(envPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldLock := pluginRuntimeLockPath
+			pluginRuntimeLockPath = filepath.Join(t.TempDir(), "maintenance.lock")
+			t.Cleanup(func() { pluginRuntimeLockPath = oldLock })
+
+			base := b.command
+			starts, stops, dryRuns := 0, 0, 0
+			b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				switch {
+				case boot && command == "systemctl" && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service":
+					substate := "start-pre"
+					if scenario == "boot after ExecStartPre" {
+						substate = "start"
+					}
+					return []byte("LoadState=loaded\nActiveState=activating\nSubState=" + substate + "\nJob=3\n"), nil
+				case boot && command == "systemctl" && args[0] != "show":
+					t.Fatal("ExecStartPre attempted systemd lifecycle changes", args)
+				case command == "systemctl" && args[0] == "--no-block" && args[1] == "start":
+					starts++
+					current, err := b.readRecord(id)
+					if err != nil || b.verifyLive(current) != nil || !bytes.Equal(publicationFixtureBytes(t, b, envPath), correct) {
+						t.Fatal("systemd start was queued before the repair committed", err)
+					}
+				case command == "podman" && args[0] == "logs":
+					return []byte("There are 1/1 players online"), nil
+				case command == "podman" && args[0] == "exec" && args[2] == "send-command":
+					if args[3] == "stop" {
+						stops++
+					}
+					if !bytes.Equal(publicationFixtureBytes(t, b, envPath), input) {
+						t.Fatal("running Bedrock environment was modified")
+					}
+					return nil, nil
+				case command == "env":
+					dryRuns++
+					lock, err := acquirePluginRuntimeLock()
+					if err == nil {
+						lock.Close()
+						t.Fatal("repair staged files without maintenance ownership")
+					}
+					if !errors.Is(err, errPluginRuntimeLockBusy) || f.containers[id] == "running" {
+						t.Fatal("repair did not require maintenance and a quiescent container", err)
+					}
+				}
+				return base(ctx, command, args...)
+			}
+			if !boot || lowercase || scenario == "boot lock busy" {
+				lock, err := acquirePluginRuntimeLock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+			}
+			switch scenario {
+			case "boot pending":
+				if err := b.writeJSON(filepath.Join(dir, "pending.json"), struct{}{}, false); err != nil {
+					t.Fatal(err)
+				}
+			case "boot live container", "restart":
+				f.states[id], f.containers[id] = "active", "running"
+			case "failed start":
+				f.states[id], f.containers[id] = "failed", "exited"
+			}
+
+			switch {
+			case boot:
+				err = b.repairBedrockAtStartPre(ctx, id)
+			case scenario == "restart":
+				var confirmation *instancePlayersConfirmation
+				if err = b.publicActionWithWarnings(ctx, id, "restart", false); !errors.As(err, &confirmation) ||
+					starts != 0 || stops != 0 || dryRuns != 0 || !bytes.Equal(publicationFixtureBytes(t, b, envPath), input) {
+					t.Fatal("restart bypassed player confirmation", err)
+				}
+				err = b.publicActionWithWarnings(ctx, id, "restart", true)
+			default:
+				err = b.publicActionWithWarnings(ctx, id, "start", true)
+			}
+			if boot && scenario != "boot" && !lowercase {
+				if err == nil || starts != 0 || dryRuns != 0 || !bytes.Equal(publicationFixtureBytes(t, b, configPath), beforeConfig) ||
+					!bytes.Equal(publicationFixtureBytes(t, b, envPath), input) {
+					t.Fatal("unsafe boot repair changed committed state", err)
+				}
+				return
+			}
+			if err != nil || (!boot && starts != 1) || (scenario == "restart" && stops != 1) {
+				t.Fatal("Bedrock lifecycle did not complete", err, starts, stops)
+			}
+			if lowercase {
+				afterEnv, err := os.Stat(envPath)
+				if err != nil || !os.SameFile(beforeEnv, afterEnv) || dryRuns != 0 ||
+					!bytes.Equal(publicationFixtureBytes(t, b, configPath), beforeConfig) {
+					t.Fatal("compatible environment was rewritten", err)
+				}
+			} else if dryRuns != 1 {
+				t.Fatal("legacy repair did not use the activation transaction", dryRuns)
+			}
+			record.EnvironmentSHA256 = instanceHash(correct)
+			current, err := b.readRecord(id)
+			if err != nil || !reflect.DeepEqual(record, current) || b.verifyLive(current) != nil ||
+				!bytes.Equal(publicationFixtureBytes(t, b, envPath), correct) || !bytes.Equal(publicationFixtureBytes(t, b, quadletPath), quadlet) {
+				t.Fatal("startup changed unrelated committed runtime bytes", err)
+			}
+		})
+	}
+}
+
+func TestStoppedBedrockContainerUpdateRepairsBeforeImagePublication(t *testing.T) {
+	f, record := newContainerPublicationFixture(t, "bedrock", "1.26.66.1", "")
+	b, id := f.backend, record.Runtime.ID
+	_, envPath, quadletPath := b.paths(id)
+	correct := append(publicationFixtureBytes(t, b, envPath), []byte("# Keep me\r\nCUSTOM_VALUE=\"unchanged\"\r\n")...)
+	quadlet := publicationFixtureBytes(t, b, quadletPath)
+	record = commitPublicationFixture(t, b, record, legacyBedrockFixtureEnvironment(correct), quadlet)
+	ctx := context.Background()
+	repair := []string{"instance-bedrock-repair-stopped", id}
+	oldLock := pluginRuntimeLockPath
+	pluginRuntimeLockPath = filepath.Join(t.TempDir(), "maintenance.lock")
+	t.Cleanup(func() { pluginRuntimeLockPath = oldLock })
+	lock, err := acquirePluginRuntimeLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := instanceVersionCommand(ctx, repair); err == nil || !bytes.Equal(publicationFixtureBytes(t, b, envPath), legacyBedrockFixtureEnvironment(correct)) {
+		t.Fatal("container update modified a running environment", err)
+	}
+	f.states[id], f.containers[id] = "inactive", ""
+	if err := instanceVersionCommand(ctx, repair); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("b", 64)
+	base := b.command
+	b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if command == "podman" && args[0] == "image" {
+			return []byte(digest), nil
+		}
+		return base(ctx, command, args...)
+	}
+	if err := instanceVersionCommand(ctx, []string{"instance-container-publish", id, digest}); err != nil {
+		t.Fatal(err)
+	}
+	current, err := b.readRecord(id)
+	if err != nil || current.Runtime.ImageDigest != digest || current.EnvironmentSHA256 != instanceHash(correct) ||
+		current.QuadletSHA256 == record.QuadletSHA256 || b.verifyLive(current) != nil || !bytes.Equal(publicationFixtureBytes(t, b, envPath), correct) {
+		t.Fatal("image publication lost the repaired commitment", err)
+	}
+}
+
 func TestContainerPublicationCommandPreservesCommittedSelection(t *testing.T) {
 	originalDigest := "sha256:" + strings.Repeat("a", 64)
 	newDigest := "sha256:" + strings.Repeat("b", 64)

@@ -29,6 +29,7 @@ type instanceRuntimeStatus struct {
 	resettableFailure bool
 	inactiveFailure   bool
 	containerRunning  bool
+	startPreQuiescent bool
 	// Separate systemd, podman ps and inspect calls can straddle container exit.
 	shutdownObservationTransient bool
 }
@@ -127,6 +128,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 		result.State = "restart_pending"
 	case props["ActiveState"] == "activating":
 		result.State = "starting"
+		result.startPreQuiescent = props["SubState"] == "start-pre" && !idle && quiescent
 	case !idle:
 		result.State = "transitioning"
 	case props["ActiveState"] == "failed":
@@ -406,8 +408,11 @@ func (b *instanceRuntimeBackend) actionWithObservedRecordShutdown(ctx context.Co
 				return instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
 			}
 		case "failed":
-			if err = b.normalizeStoppedFailure(ctx, state); err != nil {
-				return err
+			nativeBedrock := record.Runtime.Software == "bedrock"
+			if !(nativeBedrock && state.inactiveFailure) {
+				if err = b.normalizeStoppedFailureWithExit(ctx, state, nativeBedrock); err != nil {
+					return err
+				}
 			}
 		case "stopped":
 		default:
@@ -422,6 +427,11 @@ func (b *instanceRuntimeBackend) actionWithObservedRecordShutdown(ctx context.Co
 		return instanceRuntimeFailure("Instance cannot be started in its current state.")
 	}
 	if record.Runtime.Software == "bedrock" {
+		// The lifecycle request owns maintenance. Restart reaches here only
+		// after player checks and confirmed graceful shutdown.
+		if err := b.repairCommittedBedrockBooleans(ctx, record); err != nil {
+			return err
+		}
 		ports, e := holdNativeBedrock(record.Runtime)
 		if e != nil {
 			return e

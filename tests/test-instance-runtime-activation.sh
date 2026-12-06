@@ -77,6 +77,7 @@ export PATH="${test_root}/bin:${PATH}"
 sed -e "s|/etc/justvoxel/instances|${test_root}/etc/justvoxel/instances|g" \
     -e "s|/etc/containers/systemd|${test_root}/etc/containers/systemd|g" \
     -e "s|/var/lib/justvoxel/instances|${test_root}/var/lib/justvoxel/instances|g" \
+    -e "s|/usr/libexec/justvoxel/management-agent|${test_root}/management-agent|g" \
     -e 's/\$EUID == 0 \&\& //' \
     "${repo_root}/mjust/libexec/validate-instance-runtime-commit" > "${test_root}/guard"
 sed "s|source /usr/libexec/justvoxel/mjust/common.sh|source ${test_root}/common.sh|" \
@@ -125,6 +126,28 @@ reject_guard() {
     fi
 }
 bash "${test_root}/guard" jv-a1b2c3
+cat > "${test_root}/management-agent" <<'STUB'
+#!/usr/bin/bash
+[[ "$*" == "instance-bedrock-start-pre jv-a1b2c3" ]] || exit 1
+printf 'repair\n' >> "${TEST_ROOT}/startup-calls"
+STUB
+chmod 0755 "${test_root}/management-agent"
+run_start_pre() {
+    bash -c 'export SYSTEMD_EXEC_PID=$$; exec bash "$@"' _ "${test_root}/guard" jv-a1b2c3
+}
+run_start_pre
+[[ ! -e ${test_root}/startup-calls ]]
+cp "${dir}/config.json" "${dir}/fixture-config"
+jq '.runtime.software = "bedrock"' "${dir}/fixture-config" > "${dir}/config.json"
+bash "${test_root}/guard" jv-a1b2c3
+[[ ! -e ${test_root}/startup-calls ]]
+run_start_pre
+[[ $(cat "${test_root}/startup-calls") == repair ]]
+printf '{}' > "${dir}/pending.json"
+if run_start_pre; then exit 1; fi
+[[ $(cat "${test_root}/startup-calls") == repair ]]
+rm -- "${dir}/pending.json"
+mv -- "${dir}/fixture-config" "${dir}/config.json"
 reject_guard invalid
 # An interrupted physical migration never starts through a guessed current ID
 # or without an operation-bound live Agent permit.

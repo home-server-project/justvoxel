@@ -55,8 +55,8 @@
       </div>
       {{if .ConfigurationError}}<p class="notice error workspace-notification" data-notification="error">{{ts .ConfigurationError}}</p>{{end}}
       <div class="minecraft-server-metrics">
-        <div><span>{{if .NetworkMember}}{{t "ui.0107f8e4ef57"}}{{else}}{{t "ui.d12eefdf97ff"}}{{end}}</span><strong>{{if .ConnectionAvailable}}{{if .ConnectionJavaPort}}{{.ConnectionJavaPort}}{{else}}{{t "ui.ca1844969742"}}{{end}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
-        <div><span>{{if .NetworkMember}}{{t "ui.9a017bf3c24b"}}{{else}}{{t "ui.f34bf1022246"}}{{end}}</span><strong>{{if .ConnectionAvailable}}{{if .ConnectionBedrockEnabled}}{{.ConnectionBedrockPort}}{{else}}{{t "ui.75081b593d15"}}{{end}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
+        <div><span>{{if .NetworkMember}}{{t "ui.0107f8e4ef57"}}{{else}}{{t "ui.d12eefdf97ff"}}{{end}}</span><strong>{{if and .NativeBedrock (not .NetworkMember)}}{{t "ui.75081b593d15"}}{{else if and .ConnectionAvailable .ConnectionJavaPort}}{{.ConnectionJavaPort}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
+        <div><span>{{if .NetworkMember}}{{t "ui.9a017bf3c24b"}}{{else}}{{t "ui.f34bf1022246"}}{{end}}</span><strong>{{if and .NativeBedrock (not .NetworkMember)}}{{if .NativeBedrockTCPPort}}{{.NativeBedrockTCPPort}}{{else}}{{t "ui.ca1844969742"}}{{end}}{{else if .ConnectionAvailable}}{{if .ConnectionBedrockEnabled}}{{.ConnectionBedrockPort}}{{else}}{{t "ui.75081b593d15"}}{{end}}{{else}}{{t "ui.ca1844969742"}}{{end}}</strong></div>
         <div data-server-ram data-server-state="{{.RuntimeState}}"><span>RAM</span><strong data-server-ram-value>{{if eq .RuntimeState "stopped"}}---{{else}}{{t "ui.ca1844969742"}}{{end}}</strong><svg data-server-ram-graph viewBox="0 0 116 12" preserveAspectRatio="none" aria-hidden="true"></svg></div>
       </div>
       <div class="minecraft-server-switches" data-server-normal-actions>

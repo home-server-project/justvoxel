@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -219,6 +221,72 @@ func migrateLegacyBedrockBooleans(environment []byte) ([]byte, bool, error) {
 		lines[i] = strings.Replace(lines[i], "=FALSE", "=false", 1)
 	}
 	return []byte(strings.Join(lines, "\n")), true, nil
+}
+
+type bedrockStartPreRepairKey struct{}
+
+// The caller holds maintenance. Keep already compatible runtime files intact.
+func (b *instanceRuntimeBackend) repairCommittedBedrockBooleans(ctx context.Context, record instanceRuntimeRecord) error {
+	env, _, err := b.readCommittedRuntimeFiles(record)
+	if err != nil {
+		return err
+	}
+	_, changed, err := migrateLegacyBedrockBooleans(env)
+	if err != nil || !changed {
+		return err
+	}
+	snapshot, _, _, err := b.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	records, err := b.records()
+	if err != nil {
+		return err
+	}
+	return b.applyRuntime(ctx, record, records, snapshot, false, false, true)
+}
+
+// Called by the verified ExecStartPre guard, including on deployed Quadlets.
+// Only a repair needs the flock. A synchronous maintenance start with a
+// compatible environment can finish while its caller owns maintenance.
+func (b *instanceRuntimeBackend) repairBedrockAtStartPre(ctx context.Context, id string) error {
+	record, err := b.readRecord(id)
+	if err != nil {
+		return err
+	}
+	if record.Runtime.Software != "bedrock" {
+		return errInstanceRecovery
+	}
+	env, _, err := b.readCommittedRuntimeFiles(record)
+	if err != nil {
+		return err
+	}
+	_, changed, err := migrateLegacyBedrockBooleans(env)
+	if err != nil || !changed {
+		return err
+	}
+	lock, err := acquirePluginRuntimeLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = b.requireNoInstanceRestore(); err != nil {
+		return err
+	}
+	dir, _, _ := b.paths(id)
+	for _, name := range []string{"factory-reset.json", "data-migration.json"} {
+		if _, err = os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return errInstanceRecovery
+		}
+	}
+	record, err = b.readRecord(id)
+	if err != nil {
+		return err
+	}
+	if record.Runtime.Software != "bedrock" {
+		return errInstanceRecovery
+	}
+	return b.repairCommittedBedrockBooleans(context.WithValue(ctx, bedrockStartPreRepairKey{}, id), record)
 }
 
 var bedrockPlayersPattern = regexp.MustCompile(`There are ([0-9]+)/([0-9]+) players online`)

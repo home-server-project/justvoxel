@@ -135,6 +135,18 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	switch args[0] {
+	case "instance-bedrock-repair-stopped":
+		if len(args) != 2 || previous.Runtime.Software != "bedrock" {
+			return errInstanceID
+		}
+		return b.repairCommittedBedrockBooleans(ctx, previous)
+	case "instance-bedrock-verify-running":
+		if len(args) != 2 || previous.Runtime.Software != "bedrock" {
+			return errInstanceID
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+		return b.verifyRunningBedrockVersion(ctx, previous.Runtime)
 	case "instance-switch-content-verify":
 		if len(args) != 5 || !validSetupServerType(args[2]) || !instanceRuntimeVersionPattern.MatchString(args[3]) || args[3] == "LATEST" {
 			return errInstanceID

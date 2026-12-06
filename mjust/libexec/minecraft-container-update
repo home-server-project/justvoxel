@@ -31,6 +31,13 @@ verify_container_runtime_unchanged() {
     [[ ${container_id} == "$(jq -r .container_id <<< "${initial_plan}")" && ${running} == "${old_running}" ]] ||
         container_failure 'Container identity changed during the update. Refresh and review again.'
 }
+verify_running_stack() {
+    if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
+        jv_trace_run /usr/libexec/justvoxel/management-agent instance-bedrock-verify-running "${id}"
+    else
+        JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 jv_trace_run /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "$1"
+    fi
+}
 [[ $# -ge 3 && $1 == --instance && $2 =~ ^jv-[a-z0-9]{6,12}$ ]] || exit 2
 id="$2"; mode="$3"; shift 3
 case "${mode}" in
@@ -66,7 +73,11 @@ if [[ ${mode} == verify ]]; then
         # A pull-only operation may deliberately leave the previous image running.
         digest="$(podman image inspect "${running}" --format '{{.Digest}}')" || container_failure 'Running image could not be inspected.'
         [[ ${digest} =~ ^sha256:[a-f0-9]{64}$ ]] || container_failure 'Running image identity could not be verified.'
-        JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${MINECRAFT_VERSION}"
+        if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
+            /usr/libexec/justvoxel/management-agent instance-bedrock-verify-running "${id}"
+        else
+            JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${MINECRAFT_VERSION}"
+        fi
     fi
     exit 0
 fi
@@ -157,12 +168,12 @@ cleanup() {
             jv_trace_run /usr/libexec/justvoxel/management-agent instance-container-publish "${id}" "${old_digest}" || recovery=no
         fi
         if [[ ${recovery} == yes && ${server_stopped} == true ]]; then
-            start_selected_server && wait_for_rcon 900 || recovery=no
+            start_selected_server && { [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]] || wait_for_rcon 900; } || recovery=no
         fi
         if [[ ${recovery} == yes && ${container_running} == true ]]; then
             [[ $(systemctl show --property=ActiveState --value "${JV_INSTANCE_UNIT}") == active &&
                $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}') == "${recovery_id}" ]] &&
-                JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 jv_trace_run /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${old_version}" || recovery=no
+                verify_running_stack "${old_version}" || recovery=no
         fi
         if [[ ${recovery} != yes ]]; then
             if [[ ${server_stopped} == true ]]; then
@@ -230,6 +241,10 @@ current_record_hash="$(sha256sum "/etc/justvoxel/instances/${id}/config.json")" 
 [[ ${current_record_hash} == "$(jq -r .record <<< "${initial_plan}")" ]] ||
     container_failure 'Committed instance definition changed before image publication.'
 verify_container_runtime_unchanged
+if [[ ${MINECRAFT_SERVER_TYPE} == bedrock && ${container_running} == false ]]; then
+    # Running instances keep their environment until a later stopped start.
+    jv_trace_run /usr/libexec/justvoxel/management-agent instance-bedrock-repair-stopped "${id}" || exit "$?"
+fi
 jv_trace_stage 'Publishing selected image'
 publication_attempted=true
 jv_trace_run /usr/libexec/justvoxel/management-agent instance-container-publish "${id}" "${remote}" ||
@@ -248,9 +263,9 @@ fi
 if [[ ${restart} == true ]]; then
     jv_trace_stage 'Starting and verifying selected server'
     start_selected_server
-    wait_for_rcon 900
+    [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]] || wait_for_rcon 900
     [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}') == "${new_id}" ]] || exit 1
-    JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 jv_trace_run /usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance "${id}" "${old_version}"
+    verify_running_stack "${old_version}"
     jv_trace_output 'Selected server restarted and verified.'
 else
     load_container_instance

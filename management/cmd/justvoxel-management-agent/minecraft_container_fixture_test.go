@@ -97,6 +97,11 @@ systemctl(){
    return 98
   fi
   printf 'crossplay lock acquired\n' >> "$FIXTURE_ROOT/calls"
+  if [[ $FIXTURE_REPOSITORY == */minecraft-bedrock-server && -f $FIXTURE_ROOT/legacy-booleans ]]; then
+   [[ $(cat "$FIXTURE_ROOT/active") == inactive && ! -s $FIXTURE_ROOT/running ]] || return 99
+   printf 'Bedrock ExecStartPre repair\n' >> "$FIXTURE_ROOT/calls"
+   rm "$FIXTURE_ROOT/legacy-booleans"
+  fi
   if [[ -f $FIXTURE_ROOT/start-fail ]]; then rm "$FIXTURE_ROOT/start-fail"; return 19; fi
   printf active > "$FIXTURE_ROOT/active"
   if [[ $(jq -r .runtime.image_digest "$FIXTURE_ROOT/instances/jv-a1b2c3/config.json") == "$FIXTURE_REMOTE" ]];then if [[ -f $FIXTURE_ROOT/wrong-new-id ]]; then printf wrong-id > "$FIXTURE_ROOT/running"; else printf new-id > "$FIXTURE_ROOT/running"; fi;else printf old-id > "$FIXTURE_ROOT/running";fi;;
@@ -153,7 +158,14 @@ podman(){
    '{{.Image}}') [[ -n $(cat "$FIXTURE_ROOT/running") ]] || return 1; cat "$FIXTURE_ROOT/running";;
    '{{.Id}}') printf fixture-container-id;;
    *) return 94;;esac;;
- exec) [[ $2 == minecraft-jv-a1b2c3 && $3 == rcon-cli && -n $(cat "$FIXTURE_ROOT/running") ]] || return 1; cat "$FIXTURE_ROOT/players";;
+ exec)
+  [[ $2 == minecraft-jv-a1b2c3 && -n $(cat "$FIXTURE_ROOT/running") ]] || return 1
+  if [[ $FIXTURE_REPOSITORY == */minecraft-bedrock-server ]]; then
+   [[ $3 == send-command && ( $4 == stop || $4 == 'say Server shutting down in 60 seconds' ) ]]
+  else
+   [[ $3 == rcon-cli ]] || return 1
+   cat "$FIXTURE_ROOT/players"
+  fi;;
  kill) return 0;;
  *) return 94;;esac
 }
@@ -186,6 +198,10 @@ podman(){
 		f.write(name, text)
 	}
 	f.write("validate-instance-runtime-commit", "#!/bin/bash\n[[ $1 == jv-a1b2c3 ]]\n")
+	f.write("api-client", `#!/bin/bash
+[[ "$*" == "GET /v1/minecraft/instances/jv-a1b2c3/players" ]] || exit 1
+jq -cn --argjson online "$(cat "$FIXTURE_ROOT/bedrock-players")" '{id:"jv-a1b2c3",state:"online",online:$online,maximum:20}'
+`)
 	f.write("verify-minecraft-stack", "#!/bin/bash\nif [[ -f $FIXTURE_ROOT/verify-new-fail && $(cat $FIXTURE_ROOT/running) == new-id ]]; then exit 22; fi\nif [[ -f $FIXTURE_ROOT/fail-old && $(jq -r .runtime.image_digest $FIXTURE_ROOT/instances/jv-a1b2c3/config.json) == $FIXTURE_OLD ]]; then exit 1; fi\nprintf 'verify %s\\n' \"$*\" >> \"$FIXTURE_ROOT/calls\"\n")
 	f.write("management-agent", `#!/bin/bash
 printf 'agent %s\n' "$*" >> "$FIXTURE_ROOT/calls"
@@ -205,6 +221,11 @@ if [[ $1 == instance-container-history ]]; then
 fi
 [[ $2 == jv-a1b2c3 ]] || exit 95
 case "$1" in
+ instance-bedrock-repair-stopped)
+  [[ $# == 2 && $(cat "$FIXTURE_ROOT/active") != active ]] || exit 95
+  if flock -n "$FIXTURE_ROOT/lock" true; then exit 95; fi;;
+ instance-bedrock-verify-running)
+  [[ $# == 2 && $(cat "$FIXTURE_ROOT/active") == active && ! -e $FIXTURE_ROOT/legacy-booleans ]];;
  instance-container-publish)
   printf 'publish-state %s %s\n' "$(cat "$FIXTURE_ROOT/active")" "$(cat "$FIXTURE_ROOT/running")" >> "$FIXTURE_ROOT/calls"
   if [[ -e $FIXTURE_ROOT/instances/$2/pending.json ]]; then
@@ -346,6 +367,14 @@ func TestContainerHelperUsesCommittedSoftwareRepository(t *testing.T) {
 			}
 			data, err := f.apply(plan, false, false, false)
 			calls := assertCalls("podman pull "+newRef, "podman image inspect "+newRef+" --format {{.Digest}}", publish+f.remote)
+			repair := strings.Index(calls, "agent instance-bedrock-repair-stopped jv-a1b2c3\n")
+			if tt.software == "bedrock" && !tt.failPublication {
+				if repair < 0 || repair >= strings.Index(calls, publish+f.remote) {
+					t.Fatal("stopped Bedrock repair must precede image publication", calls)
+				}
+			} else if repair >= 0 {
+				t.Fatal("repair ran outside stopped native Bedrock maintenance", calls)
+			}
 			// Initial planning, post-pull check, replanning and pre-publication check.
 			if strings.Count(calls, registry+"\n") != 4 || !strings.Contains(f.text("trace"), "Checking "+channel+"...\n") {
 				t.Fatalf("update did not recheck the reviewed channel:\n%s", calls)
@@ -699,6 +728,38 @@ func TestContainerHelperRestartTransactionOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBedrockContainerUpdateUsesStartupRepairHandoff(t *testing.T) {
+	f := newContainerImageFixture(t, "docker.io/itzg/minecraft-bedrock-server", "stable", "bedrock", "1.26.66.1", true)
+	f.write("legacy-booleans", "")
+	f.write("bedrock-players", "1")
+	if _, err := f.apply(f.status(), true, false, false); err == nil {
+		t.Fatal("container update bypassed player confirmation")
+	}
+	calls := f.text("calls")
+	if strings.Contains(calls, "send-command stop") || strings.Contains(calls, "instance-bedrock-repair-stopped") ||
+		strings.Contains(calls, "Bedrock ExecStartPre repair") {
+		t.Fatal("unconfirmed update changed the running server", calls)
+	}
+	f.write("calls", "")
+	if data, err := f.apply(f.status(), true, false, true); err != nil {
+		t.Fatalf("%v %s", err, data)
+	}
+	calls = f.text("calls")
+	if strings.Contains(calls, "rcon-cli") || strings.Contains(calls, "instance-bedrock-repair-stopped") {
+		t.Fatal("Bedrock update used Java readiness or tried to repair before shutdown", calls)
+	}
+	for _, want := range []string{
+		"send-command stop", "systemctl --no-block stop", "flock -u 9",
+		"systemctl start", "Bedrock ExecStartPre repair", "flock 9", "agent instance-bedrock-verify-running jv-a1b2c3",
+	} {
+		_, remaining, found := strings.Cut(calls, want)
+		if !found {
+			t.Fatal("missing or out-of-order native Bedrock update step", want, calls)
+		}
+		calls = remaining
 	}
 }
 

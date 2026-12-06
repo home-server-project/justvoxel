@@ -1,7 +1,6 @@
 #!/usr/bin/bash
 set -euo pipefail
-# No legacy config, repair, world creation, or secret output. A pending apply
-# blocks startup until the administrator retries recovery through the Agent.
+# A pending apply blocks startup until the administrator retries recovery.
 fail() { echo 'ERROR: instance runtime is incomplete or requires recovery.' >&2; exit 1; }
 [[ $EUID == 0 && $# == 1 && $1 =~ ^jv-[a-z0-9]{6,12}$ ]] || fail
 # An interrupted appliance-wide publication must recover before any backend
@@ -23,6 +22,7 @@ done
 [[ ! -e ${dir}/pending.json && ! -L ${dir}/pending.json ]] || fail
 # Independent restore never borrows the activation pending.json schema. A
 # crashed transaction inhibits boot; only its live Agent may verify a restart.
+operation_start=no
 journal="${dir}/restore-journal.json"
 if [[ -e ${journal} || -L ${journal} ]]; then
     [[ -f ${journal} && ! -L ${journal} && $(stat -c '%u:%g:%a' -- "${journal}") == 0:0:600 ]] || fail
@@ -30,6 +30,7 @@ if [[ -e ${journal} || -L ${journal} ]]; then
     case ${stage} in
         completed|rolled_back) ;;
         runtime_verification|rollback_verification)
+            operation_start=yes
             permit="/run/justvoxel/instance-restore-start-${id}.json"
             [[ -f ${permit} && ! -L ${permit} && $(stat -c '%u:%g:%a' -- "${permit}") == 0:0:600 ]] || fail
             tx="$(jq -er '.transaction | select(test("^[a-f0-9]{32}$"))' "${journal}")" || fail
@@ -46,6 +47,7 @@ fi
 # never a selected-server alias. Only its live root Agent may permit startup.
 journal="${dir}/data-migration.json"
 if [[ -e ${journal} || -L ${journal} ]]; then
+    operation_start=yes
     [[ -f ${journal} && ! -L ${journal} && $(stat -c '%u:%g:%a' -- "${journal}") == 0:0:600 ]] || fail
     op="$(jq -er --arg id "${id}" 'select(.schema == 1 and .id == $id) | .operation_id | select(test("^[0-9a-f-]{36}$"))' "${journal}")" || fail
     permit="/run/justvoxel/data-migration-start-${id}.json"
@@ -67,6 +69,7 @@ if [[ -e ${identity} || -L ${identity} ]]; then
 else
     # Identity absence is allowed only while this live Agent verifies the exact
     # operation-bound provisional Setup. Persistent evidence alone grants nothing.
+    operation_start=yes
     for path in /run/justvoxel/setup-instance-start /var/lib/justvoxel-instance-runtime; do
         [[ -d ${path} && ! -L ${path} && $(realpath -e -- "${path}") == "${path}" ]] || fail
         [[ $(stat -c '%u:%g:%a' -- "${path}") == 0:0:700 ]] || fail
@@ -106,3 +109,9 @@ expected_quadlet="$(jq -er '.quadlet_sha256' "${config}")" || fail
 actual_env="$(sha256sum -- "${env}")" || fail
 actual_quadlet="$(sha256sum -- "${quadlet}")" || fail
 [[ ${actual_env%% *} == "${expected_env}" && ${actual_quadlet%% *} == "${expected_quadlet}" ]] || fail
+# Only the direct ExecStartPre invocation may repair a deployed environment.
+# Operation-bound starts must retain the configuration their permits verified.
+if [[ ${SYSTEMD_EXEC_PID:-} == "$$" && ${operation_start} == no ]] &&
+   jq -e '.runtime.software == "bedrock"' "${config}" >/dev/null; then
+    /usr/libexec/justvoxel/management-agent instance-bedrock-start-pre "${id}" || fail
+fi

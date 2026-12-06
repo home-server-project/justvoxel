@@ -676,6 +676,7 @@ func (b *instanceRuntimeBackend) applyVersion(ctx context.Context, previous inst
 func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, maintenance, containerOnly, legacyBedrock bool) (result error) {
 	id := previous.Runtime.ID
 	bedrockVersion, _ := ctx.Value(bedrockVersionPublicationKey{}).(bool)
+	startPre := legacyBedrock && ctx.Value(bedrockStartPreRepairKey{}) == id
 	committedOnly := containerOnly || legacyBedrock || bedrockVersion
 	diagnostic := errContainerPublishRecovery
 	if containerOnly {
@@ -837,10 +838,12 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		return errInstanceBusy
 	}
 	if legacyBedrock {
-		if !migrated && (state.State == "stopped" || state.State == "running") {
+		safe := state.State == "stopped" || state.resettableFailure || state.inactiveFailure ||
+			(startPre && state.startPreQuiescent)
+		if !migrated && (safe || state.State == "running") {
 			return nil
 		}
-		if state.State != "stopped" {
+		if !safe || (startPre && !state.startPreQuiescent) {
 			return instanceRuntimeFailure("Stop the selected Bedrock instance before applying the legacy configuration repair.")
 		}
 	}
@@ -910,7 +913,9 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 
 		}
 	}
-	if state.State != "stopped" && state.State != "failed" && state.State != "configured" && !((bootOnly || channelOnly || whitelistOnly) && state.State == "running") {
+	if state.State != "stopped" && state.State != "failed" && state.State != "configured" &&
+		!((bootOnly || channelOnly || whitelistOnly) && state.State == "running") &&
+		!(legacyBedrock && startPre && state.startPreQuiescent) {
 		return instanceRuntimeFailure("Stop the selected instance before changing its runtime configuration.")
 	}
 	if !maintenance && previous.EnvironmentSHA256 != "" && previous.Runtime.Version != next.Runtime.Version {
@@ -1079,7 +1084,8 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		}
 		diagnostic = errContainerPublishLifecycle
 		observed, err := b.observeRaw(ctx, id)
-		if err != nil || observed.State != state.State || observed.resettableFailure != state.resettableFailure || observed.inactiveFailure != state.inactiveFailure {
+		if err != nil || observed.State != state.State || observed.resettableFailure != state.resettableFailure || observed.inactiveFailure != state.inactiveFailure ||
+			(startPre && !observed.startPreQuiescent) {
 			return errContainerPublishLifecycle
 		}
 	}
@@ -1107,7 +1113,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	fail := func() error {
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if b.rollback(recoveryCtx, evidence) != nil {
+		if b.rollbackActivation(recoveryCtx, evidence, startPre) != nil {
 			return errInstanceRecovery
 		}
 		if err := os.RemoveAll(bundlePath); err != nil {
@@ -1126,8 +1132,10 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	}
 	stage = matrixFixtureStorage
 	diagnostic = errContainerPublishStorage
-	if err = b.storage(ctx, "provision", next); err != nil {
-		return fail()
+	if !legacyBedrock {
+		if err = b.storage(ctx, "provision", next); err != nil {
+			return fail()
+		}
 	}
 	if err = b.storage(ctx, "validate", next); err != nil {
 		return fail()
@@ -1139,7 +1147,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 			return fail()
 		}
 	}
-	if !containerOnly {
+	if !containerOnly && !(bootOnly && next.Runtime.Software == "bedrock") {
 		if err = b.writePrivate(env, files.Environment, previous.EnvironmentSHA256 != ""); err != nil {
 			return fail()
 		}
@@ -1152,9 +1160,12 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	if err = b.writeJSON(filepath.Join(dir, "config.json"), next, true); err != nil {
 		return fail()
 	}
-	// daemon-reload does not start a unit. Pending inhibits any simultaneous start.
-	if _, err = b.command(ctx, "systemctl", "daemon-reload"); err != nil {
-		return fail()
+	// The executing startup guard only replaces the environment. The current
+	// unit already names that file and must not wait for a reload from its child.
+	if !startPre {
+		if _, err = b.command(ctx, "systemctl", "daemon-reload"); err != nil {
+			return fail()
+		}
 	}
 	if err = b.verifyHashes(next); err != nil {
 		return fail()
@@ -1168,7 +1179,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	if state.State == "failed" {
 		expected = "failed"
 	}
-	if err != nil || observed.State != expected {
+	if err != nil || (startPre && !observed.startPreQuiescent) || (!startPre && observed.State != expected) {
 		return fail()
 	}
 	diagnostic = errContainerPublishApply
@@ -1222,8 +1233,18 @@ func (b *instanceRuntimeBackend) validateBundle(ctx context.Context, path string
 	return nil
 }
 func (b *instanceRuntimeBackend) rollback(ctx context.Context, e instanceActivationEvidence) error {
+	return b.rollbackActivation(ctx, e, false)
+}
+
+func (b *instanceRuntimeBackend) rollbackActivation(ctx context.Context, e instanceActivationEvidence, startPre bool) error {
 	id := e.ID
 	dir, env, q := b.paths(id)
+	if startPre {
+		state, err := b.observeRaw(ctx, id)
+		if err != nil || !state.startPreQuiescent {
+			return errInstanceRecovery
+		}
+	}
 	if e.Previous.Runtime.Whitelist != e.Target.Runtime.Whitelist {
 		state, err := b.observeRaw(ctx, id)
 		if err != nil {
@@ -1251,11 +1272,15 @@ func (b *instanceRuntimeBackend) rollback(ctx context.Context, e instanceActivat
 				return errInstanceRecovery
 			}
 		}
-		if err := b.writePrivate(env, e.Environment, true); err != nil {
-			return err
+		if e.Previous.Runtime.Software != "bedrock" || e.Previous.EnvironmentSHA256 != e.Target.EnvironmentSHA256 {
+			if err := b.writePrivate(env, e.Environment, true); err != nil {
+				return err
+			}
 		}
-		if err := b.writePrivate(q, e.Quadlet, true); err != nil {
-			return err
+		if !startPre {
+			if err := b.writePrivate(q, e.Quadlet, true); err != nil {
+				return err
+			}
 		}
 	} else {
 		// Delete only exact files from this attempted activation, never unknown files.
@@ -1282,8 +1307,10 @@ func (b *instanceRuntimeBackend) rollback(ctx context.Context, e instanceActivat
 	if err := b.writeJSON(filepath.Join(dir, "config.json"), e.Previous, true); err != nil {
 		return err
 	}
-	if _, err := b.command(ctx, "systemctl", "daemon-reload"); err != nil {
-		return err
+	if !startPre {
+		if _, err := b.command(ctx, "systemctl", "daemon-reload"); err != nil {
+			return err
+		}
 	}
 	if e.Previous.EnvironmentSHA256 != "" {
 		if err := b.verifyHashes(e.Previous); err != nil {
@@ -1298,7 +1325,9 @@ func (b *instanceRuntimeBackend) rollback(ctx context.Context, e instanceActivat
 		if observed.State != "configured" {
 			return errInstanceRecovery
 		}
-	} else if observed.State != "stopped" && observed.State != "running" && observed.State != "failed" {
+	} else if startPre && !observed.startPreQuiescent {
+		return errInstanceRecovery
+	} else if !startPre && observed.State != "stopped" && observed.State != "running" && observed.State != "failed" {
 		return errInstanceRecovery
 	}
 	return b.clearPending(filepath.Join(dir, "pending.json"))
