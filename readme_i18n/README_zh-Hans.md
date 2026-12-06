@@ -39,6 +39,21 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/home-server-project/justvoxel/actions/workflows/build.yml">
+    <img src="https://github.com/home-server-project/justvoxel/actions/workflows/build.yml/badge.svg?branch=main" alt="Stable">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml">
+    <img src="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml/badge.svg?branch=testing" alt="Testing">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/home-server-project/justvoxel" alt="Apache 2.0">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel">
+    <img src="https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&amp;logoColor=black" alt="Linux">
+  </a>
+</p>
+
+<p align="center">
   <a href="#-安装-justvoxel">安装</a> •
   <a href="#-轻松托管-minecraft-服务器">功能</a> •
   <a href="../docs/INSTALLER.md">文档</a>
