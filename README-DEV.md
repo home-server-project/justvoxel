@@ -52,6 +52,8 @@ When contributing, prefer small, understandable changes that reuse existing arch
 
 See [AGENTS.md](AGENTS.md) for repository guidance.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for ways to contribute and what to verify before opening a pull request.
+
 ## AI-assisted development
 
 AI-assisted development and contributions are welcome. Contributors are free to choose their preferred development tools, environment, and workflow.
