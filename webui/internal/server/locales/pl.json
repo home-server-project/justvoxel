@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Dostępna aktualizacja: {components}.",
+  "version.update.available_many": "Dostępne aktualizacje: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} jest aktualny.",
   "runtime.stop_unverified": "Nie można potwierdzić, że serwer został zatrzymany.",
   "runtime.stop_review_again": "Potwierdzenie wygasło lub nie dotyczy już tego żądania. Sprawdź ponownie zatrzymanie serwera.",
   "runtime.stop_before_keep": "Nie można zweryfikować bieżącego kontenera. Zatrzymaj serwer przed zachowaniem bieżącej wersji.",

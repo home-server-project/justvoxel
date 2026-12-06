@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Update available: {components}.",
+  "version.update.available_many": "Updates available: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} is up to date.",
   "runtime.stop_unverified": "The server could not be verified as stopped.",
   "runtime.stop_review_again": "Server Stop confirmation expired or no longer matches. Review Stop again.",
   "runtime.stop_before_keep": "Current container runtime could not be verified. Stop the server before keeping the current version.",

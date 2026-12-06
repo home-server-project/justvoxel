@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "更新があります：{components}。",
+  "version.update.available_many": "複数の更新があります：{components}。",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary}Minecraft {installed} は最新です。",
   "runtime.stop_unverified": "サーバーが停止したことを確認できませんでした。",
   "runtime.stop_review_again": "停止の確認が期限切れか、現在の操作と一致しません。停止操作をもう一度確認してください。",
   "runtime.stop_before_keep": "現在のコンテナを確認できませんでした。現在のバージョンを維持する前に、サーバーを停止してください。",

@@ -1,10 +1,13 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { readFileSync } = require('./helpers/webui-i18n.cjs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-const source = readFileSync(path.join(__dirname, '../webui/internal/server/static/version-workspace.js'), 'utf8');
+const serverRoot = path.join(__dirname, '../webui/internal/server');
+const workspaceScript = path.join(serverRoot, 'static/version-workspace.js');
+const source = readFileSync(workspaceScript, 'utf8');
 const operationStateSource = source.slice(source.indexOf('  const requestMaintenance ='), source.indexOf('  const statusURL ='));
 const operationFrameSource = source.slice(source.indexOf('  const operationFrame ='), source.indexOf('  const watchUpdate ='));
 const versionRenderTail = source.indexOf('      await settleSelectChange();\n      if (!current()) return;\n      content.replaceChildren(root);');
@@ -192,11 +195,12 @@ test('a saved preference initializes Version without changing the configured run
 });
 
 test('native Bedrock uses the shared status grid and Version form', async () => {
-  const renderSource = source.slice(source.indexOf('  const render = async'), source.indexOf('  window.addEventListener("justvoxel:server-selection-changed"'));
+  const renderSource = source.slice(source.indexOf('  const versionUpdateSummary ='), source.indexOf('  window.addEventListener("justvoxel:server-selection-changed"'));
   const content = new Element('div');
   const status = {
     server_type: 'bedrock', server_software: 'Bedrock', installed: '1.26.50',
     configured_version: '1.26.48.1', available: '1.26.51.1', recommended: '1.26.51.1',
+    selected_candidate: '1.26.51.1',
     available_channel: 'RELEASE', minecraft_state: 'updates_available', stack_state: 'updates_available',
     geyser_state: 'not_applicable', floodgate_state: 'not_applicable', viaversion_state: 'not_applicable',
     image_tag: 'stable', policy: 'pinned', preferred_version_policy: 'latest', server_supported: true,
@@ -221,6 +225,8 @@ test('native Bedrock uses the shared status grid and Version form', async () => 
   assert.match(labels, /Installed: 1\.26\.50/);
   assert.match(labels, /Recommended: 1\.26\.51\.1/);
   assert.match(labels, /Minecraft update: Update available/);
+  assert.equal(nodes.find(node => node.className === 'notice success').textContent,
+    'Update available: Minecraft 1.26.50 → 1.26.51.1.');
   const grid = nodes.find(node => node.className === 'version-status-grid');
   assert.equal(grid.children.length, 12);
   assert.deepEqual(grid.children.slice(7).map(node => node.textContent), [
@@ -260,30 +266,98 @@ test('Bedrock Apply uses the matching review and asks for interruption only for 
   assert.equal(preference.consent, undefined);
 });
 
-test('Version status has full-width green success and yellow compatibility notices', () => {
-  const start = source.indexOf('        const panel = card(', source.indexOf('  const render = async'));
-  const panelSource = source.slice(start, source.indexOf('        root.appendChild(panel);', start) + '        root.appendChild(panel);'.length);
+const localizedWorkspace = fs.readFileSync(workspaceScript, 'utf8');
+const localesDir = path.join(serverRoot, 'locales');
+const readLocale = locale => JSON.parse(fs.readFileSync(path.join(localesDir, locale + '.json'), 'utf8'));
+const englishLocale = readLocale('en');
+const i18nSource = fs.readFileSync(path.join(serverRoot, 'static/i18n.js'), 'utf8');
+
+function renderVersionNotice(overrides, locale = 'en') {
+  const summaryStart = localizedWorkspace.indexOf('  const versionUpdateSummary =');
+  const renderStart = localizedWorkspace.indexOf('  const render = async');
+  const panelStart = localizedWorkspace.indexOf('        const panel = card(', renderStart);
+  const panelEnd = localizedWorkspace.indexOf('        root.appendChild(panel);', panelStart) + '        root.appendChild(panel);'.length;
+  const root = new Element('div');
+  const context = vm.createContext({
+    root,
+    status: {stack_state: 'updates_available', installed: '26.3', minecraft_state: 'up_to_date', geyser_state: 'disabled', floodgate_state: 'disabled', ...overrides},
+    nativeBedrock: false, preferredPolicy: 'recommended',
+    justVoxelLanguage: {locale, source: englishLocale, messages: locale === 'en' ? englishLocale : readLocale(locale)},
+    document: {createElement: tag => new Element(tag), addEventListener() {}},
+    card: () => new Element('section'),
+    line: (label, value) => Object.assign(new Element('div'), {textContent: label + ': ' + value}),
+    stackLabel: value => value === 'disabled' ? 'Cross-play off' : value,
+    policyLabel: value => value, releaseLabel: value => value,
+  });
+  vm.runInContext(i18nSource, context);
+  vm.runInContext(localizedWorkspace.slice(summaryStart, renderStart) + localizedWorkspace.slice(panelStart, panelEnd), context);
+  const notice = root.all().find(node => node.tag === 'p');
+  assert.equal(notice.parent, root.children[0], 'notice is a full-width sibling of the version grid');
+  return notice;
+}
+
+for (const [name, overrides, expected] of [
+  ['Geyser only', {geyser_state: 'updates_available'}, 'Update available: Geyser. Minecraft 26.3 is up to date.'],
+  ['Floodgate only', {floodgate_state: 'updates_available'}, 'Update available: Floodgate. Minecraft 26.3 is up to date.'],
+  ['Geyser and Floodgate', {geyser_state: 'updates_available', floodgate_state: 'updates_available'},
+    'Updates available: Geyser and Floodgate. Minecraft 26.3 is up to date.'],
+  ['Minecraft only', {minecraft_state: 'updates_available', installed: '26.2', selected_candidate: '26.3'},
+    'Update available: Minecraft 26.2 → 26.3.'],
+  ['Minecraft, Geyser and Floodgate', {minecraft_state: 'updates_available', installed: '26.2', selected_candidate: '26.3',
+    geyser_state: 'updates_available', floodgate_state: 'updates_available'},
+    'Updates available: Minecraft 26.2 → 26.3, Geyser and Floodgate.'],
+  ['Container image within the reviewed stack', {image_state: 'updates_available', geyser_state: 'updates_available',
+    viaversion_state: 'managed_automatically'}, 'Updates available: Geyser and Container image. Minecraft 26.3 is up to date.'],
+  ['unknown installed version', {installed: '', geyser_state: 'updates_available'}, 'Update available: Geyser.'],
+  ['Minecraft status unavailable', {minecraft_state: 'unavailable', floodgate_state: 'updates_available'}, 'Update available: Floodgate.'],
+  ['verified candidate older than newest available', {minecraft_state: 'updates_available', installed: '1.20.6',
+    selected_candidate: '1.21.4', available: '1.21.8'}, 'Update available: Minecraft 1.20.6 → 1.21.4.'],
+  ['different installed version', {installed: '1.20.6', image_state: 'updates_available'},
+    'Update available: Container image. Minecraft 1.20.6 is up to date.'],
+  ['no identified update', {viaversion_state: 'updates_available', geyser_state: 'managed_automatically'},
+    'Compatible server updates are ready to review.'],
+  ['up-to-date stack', {stack_state: 'up_to_date'}, 'Your JustVoxel server is up to date. No action needed.'],
+]) {
+  test(`Version update notice covers ${name}`, () => {
+    const notice = renderVersionNotice(overrides);
+    assert.equal(notice.className, 'notice success');
+    assert.equal(notice.textContent, expected);
+  });
+}
+
+test('Version status warnings take precedence over component summaries', () => {
   const reason = 'Server update information could not be verified. Try again later.';
-  for (const [stackState, detail, expectedClass, expectedText, crossplayEnabled] of [
-    ['unavailable', reason, 'notice warning', reason],
-    ['up_to_date', '', 'notice success', 'Your JustVoxel server is up to date. No action needed.'],
-    ['updates_available', '', 'notice success', 'Compatible server updates are ready to review.'],
-    ['updates_available', reason, 'notice warning', reason, true],
+  const incompatible = 'Bedrock cross-play is not supported for the selected Minecraft version.';
+  for (const [stackState, detail, crossplayEnabled] of [
+    ['unavailable', reason, false],
+    ['updates_available', incompatible, true],
   ]) {
-    const root = new Element('div');
-    vm.runInNewContext(panelSource, {
-      root, status: {stack_state: stackState, reason: detail, minecraft_state: 'up_to_date', geyser_state: 'disabled', floodgate_state: 'disabled', crossplay_enabled: crossplayEnabled, crossplay_compatible: false},
-      nativeBedrock: false, preferredPolicy: 'recommended', document: {createElement: tag => new Element(tag)},
-      card: () => new Element('section'), line: (label, value) => Object.assign(new Element('div'), {textContent: label + ': ' + value}),
-      stackLabel: value => value === 'disabled' ? 'Cross-play off' : value,
-      policyLabel: value => value,
+    const notice = renderVersionNotice({
+      stack_state: stackState, reason: detail, image_state: 'updates_available',
+      crossplay_enabled: crossplayEnabled, crossplay_compatible: false,
     });
-    const notice = root.all().find(node => node.tag === 'p');
-    assert.equal(notice.className, expectedClass);
-    assert.equal(notice.textContent, expectedText);
-    assert.equal(notice.parent, root.children[0], 'notice is a full-width sibling of the version grid');
-    assert.ok(root.all().some(node => node.textContent === 'Geyser: Cross-play off'));
+    assert.equal(notice.className, 'notice warning');
+    assert.equal(notice.textContent, detail);
   }
+});
+
+test('Version summaries localize their component list and keep placeholders consistent across locales', () => {
+  const expectedPlaceholders = {
+    'version.update.available_one': ['components'],
+    'version.update.available_many': ['components'],
+    'version.update.minecraft_transition': ['candidate', 'installed'],
+    'version.update.with_current_minecraft': ['installed', 'summary'],
+  };
+  for (const filename of fs.readdirSync(localesDir).filter(name => name.endsWith('.json'))) {
+    const messages = readLocale(path.basename(filename, '.json'));
+    for (const [key, expected] of Object.entries(expectedPlaceholders)) {
+      assert.ok(messages[key], `${filename}: ${key}`);
+      const placeholders = [...messages[key].matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
+      assert.deepEqual(placeholders, expected, `${filename}: ${key}`);
+    }
+  }
+  const notice = renderVersionNotice({geyser_state: 'updates_available', image_state: 'updates_available'}, 'fr-FR');
+  assert.equal(notice.textContent, 'Mises à jour disponibles\u00a0: Geyser et Image du conteneur. Minecraft 26.3 est à jour.');
 });
 
 test('review Apply never automatically replans or retries', async () => {

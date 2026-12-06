@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Mise à jour disponible : {components}.",
+  "version.update.available_many": "Mises à jour disponibles : {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} est à jour.",
   "runtime.stop_unverified": "Impossible de vérifier que le serveur est arrêté.",
   "runtime.stop_review_again": "La confirmation a expiré ou ne correspond plus à la demande. Vérifiez de nouveau l’arrêt.",
   "runtime.stop_before_keep": "Impossible de vérifier le conteneur actuel. Arrêtez le serveur avant de conserver la version actuelle.",

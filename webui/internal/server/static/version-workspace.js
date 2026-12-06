@@ -720,6 +720,29 @@ if (versionLauncher && versionDialog) {
     } catch (failure) { if (!current() || failure.staleSelection) return; if (!quiet) jvNotify(state, "error", failure.message); statusLine.replaceChildren(...line(jvT("ui.920e413c7d41"), jvT("ui.9f52572c6702")).children); }
   };
 
+  const versionUpdateSummary = (status) => {
+    const updates = [];
+    if (status.minecraft_state === "updates_available") {
+      updates.push(status.installed && status.selected_candidate
+        ? jvT("version.update.minecraft_transition", { installed: status.installed, candidate: status.selected_candidate })
+        : "Minecraft");
+    }
+    if (status.geyser_state === "updates_available") updates.push("Geyser");
+    if (status.floodgate_state === "updates_available") updates.push("Floodgate");
+    if (status.image_state === "updates_available") updates.push(jvT("ui.2fb5567b1a57"));
+    if (!updates.length) return jvT("ui.a538aa9e9da3");
+
+    const locale = globalThis.justVoxelLanguage?.locale || "en";
+    // The English notification uses list punctuation without the serial comma.
+    const components = new Intl.ListFormat(locale === "en" ? "en-GB" : locale).format(updates);
+    const summary = updates.length === 1
+      ? jvT("version.update.available_one", { components })
+      : jvT("version.update.available_many", { components });
+    return status.minecraft_state === "up_to_date" && status.installed
+      ? jvT("version.update.with_current_minecraft", { summary, installed: status.installed })
+      : summary;
+  };
+
   const render = async (message = "", confirmedOperation = completedOperation, failed = false, quiet = false) => {
     const ticket = ++sequence;
     const selection = globalThis.justVoxelSelectionGeneration.version;
@@ -790,7 +813,7 @@ if (versionLauncher && versionDialog) {
         panel.appendChild(grid);
         const compatibility = document.createElement("p");
         const unverified = status.stack_state === "unavailable" || (status.crossplay_enabled && !status.crossplay_compatible);
-        const success = status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? jvT("ui.a538aa9e9da3") : "";
+        const success = status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? versionUpdateSummary(status) : "";
         compatibility.className = unverified ? "notice warning" : success ? "notice success" : "muted compact";
         compatibility.textContent = (!unverified && success) || (status.reason && jvS(status.reason)) || jvT("ui.24be41e9e99d");
         panel.appendChild(compatibility);

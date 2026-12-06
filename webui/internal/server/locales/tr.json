@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Güncelleme var: {components}.",
+  "version.update.available_many": "Güncellemeler var: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} güncel.",
   "runtime.stop_unverified": "Sunucunun durduğu doğrulanamadı.",
   "runtime.stop_review_again": "Durdurma onayının süresi doldu veya onay artık istekle eşleşmiyor. Durdurma işlemini yeniden inceleyin.",
   "runtime.stop_before_keep": "Mevcut kapsayıcı doğrulanamadı. Geçerli sürümü korumadan önce sunucuyu durdurun.",

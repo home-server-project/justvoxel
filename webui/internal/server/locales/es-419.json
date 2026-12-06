@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Actualización disponible: {components}.",
+  "version.update.available_many": "Actualizaciones disponibles: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} está al día.",
   "runtime.stop_unverified": "No se pudo verificar que el servidor esté detenido.",
   "runtime.stop_review_again": "La confirmación venció o ya no coincide. Vuelve a revisar la detención.",
   "runtime.stop_before_keep": "No se pudo verificar el contenedor actual. Detén el servidor antes de conservar la versión actual.",

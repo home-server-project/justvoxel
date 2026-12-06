@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "有可用更新：{components}。",
+  "version.update.available_many": "有多項可用更新：{components}。",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary}Minecraft {installed} 已是最新版本。",
   "runtime.stop_unverified": "無法確認伺服器已停止。",
   "runtime.stop_review_again": "停止確認已過期或與目前的要求不符。請重新檢查停止操作。",
   "runtime.stop_before_keep": "無法驗證目前的容器。保留目前版本前，請先停止伺服器。",

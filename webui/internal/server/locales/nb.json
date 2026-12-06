@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Oppdatering tilgjengelig: {components}.",
+  "version.update.available_many": "Oppdateringer tilgjengelige: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Minecraft {installed} er oppdatert.",
   "runtime.stop_unverified": "Det kunne ikke bekreftes at serveren har stoppet.",
   "runtime.stop_review_again": "Bekreftelsen er utløpt eller samsvarer ikke lenger med forespørselen. Se gjennom stoppforespørselen på nytt.",
   "runtime.stop_before_keep": "Gjeldende container kunne ikke verifiseres. Stopp serveren før du beholder gjeldende versjon.",

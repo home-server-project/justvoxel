@@ -1,4 +1,8 @@
 {
+  "version.update.available_one": "Доступно обновление: {components}.",
+  "version.update.available_many": "Доступны обновления: {components}.",
+  "version.update.minecraft_transition": "Minecraft {installed} → {candidate}",
+  "version.update.with_current_minecraft": "{summary} Установлена актуальная версия Minecraft {installed}.",
   "runtime.stop_unverified": "Не удалось подтвердить, что сервер остановлен.",
   "runtime.stop_review_again": "Срок подтверждения истёк или оно больше не соответствует запросу. Проверьте остановку ещё раз.",
   "runtime.stop_before_keep": "Не удалось проверить текущий контейнер. Остановите сервер, прежде чем сохранить текущую версию.",
