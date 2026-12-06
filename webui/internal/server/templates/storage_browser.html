@@ -327,6 +327,9 @@
           <div><dt>{{t "ui.03a94e18279e"}}</dt><dd data-detail-system></dd></div>
           <div><dt>{{t "ui.8ac767353080"}}</dt><dd data-detail-readonly></dd></div>
         </dl>
+        <div class="notice storage-protected-note" data-storage-protected-note hidden>{{t "ui.a6fba1b19c7b"}}</div>
+      </div>
+      <div class="action-row storage-detail-footer jv-popup-actions">
         <div class="storage-detail-actions" data-storage-detail-actions hidden>
           <span class="muted">{{t "ui.1d210499376b"}}</span>
           <details class="storage-action-menu" data-storage-action-menu>
@@ -346,9 +349,8 @@
             </div>
           </details>
         </div>
-        <div class="notice storage-protected-note" data-storage-protected-note hidden>{{t "ui.a6fba1b19c7b"}}</div>
+        <button type="button" class="secondary" data-popup-dismiss data-storage-detail-close>{{t "ui.7d9eb7acb13e"}}</button>
       </div>
-      <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-storage-detail-close>{{t "ui.7d9eb7acb13e"}}</button></div>
     </div>
 
 {{end}}
@@ -363,6 +365,8 @@
           <div><dt>{{t "ui.340e0cf3bfa8"}}</dt><dd><code data-storage-free-device></code></dd></div>
           <div><dt>{{t "ui.e674447337e8"}}</dt><dd data-storage-free-size></dd></div>
         </dl>
+      </div>
+      <div class="action-row storage-detail-footer jv-popup-actions">
         <div class="storage-detail-actions">
           <span class="muted">{{t "ui.dfef473eaf10"}}</span>
           <details class="storage-action-menu" data-storage-free-action-menu>
@@ -372,8 +376,8 @@
             </div>
           </details>
         </div>
+        <button type="button" class="secondary" data-popup-dismiss data-storage-free-detail-close>{{t "ui.7d9eb7acb13e"}}</button>
       </div>
-      <div class="action-row jv-popup-actions"><button type="button" class="secondary" data-popup-dismiss data-storage-free-detail-close>{{t "ui.7d9eb7acb13e"}}</button></div>
     </div>
 
 {{end}}

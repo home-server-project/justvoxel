@@ -197,7 +197,7 @@ func TestMinecraftNetworkCorrectionPreservesCSS(t *testing.T) {
 		"static/new-backups.css":       "4b5901253b2541cee6966c71e4a425abf880411a66abb97d6286a6f151e53077",
 		"static/playit-setup.css":      "fdaae36a639c41bc22374d42a70803b771e4a07f35810464080923e7582d39b1",
 		"static/setup-review.css":      "6c0660c192991de203bd692fc6ff838fddf0944b60181d4032e1d35d9dac7fab",
-		"static/storage-browser.css":   "be0b11086de437ce49e9f61737cdddaa98b5b3ba241a28cff9da6e29dee7a8f7",
+		"static/storage-browser.css":   "42439e7ad8e4cebd09c552c8ef9d7e7a3fe64c7d1199de8981e316ed47984e0e",
 	}
 	for path, want := range baseline {
 		data, err := englishPresentationAsset(path)

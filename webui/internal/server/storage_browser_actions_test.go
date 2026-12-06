@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -592,8 +593,9 @@ func TestStoragePartitionDialogsUseSharedBodyScrolling(t *testing.T) {
 	}
 	styles := string(css)
 	for _, want := range []string{
+		"dialog.jv-popup:is(.storage-detail-dialog,.storage-action-dialog)[open]{display:block;overflow:auto;overscroll-behavior:contain}",
+		".jv-popup:is(.storage-detail-dialog,.storage-action-dialog) .jv-popup-body{overflow:visible}",
 		".storage-detail-list{max-height:none;overflow:visible}",
-		".storage-action-warnings{max-height:none;overflow:visible}",
 	} {
 		if !strings.Contains(styles, want) {
 			t.Errorf("Storage dialog layout missing %q", want)
@@ -705,10 +707,11 @@ func TestStorageBrowserActionDialogUsesViewportHeight(t *testing.T) {
 		t.Fatal(err)
 	}
 	styles := string(css)
-	if strings.Contains(styles, "760px") {
+	if regexp.MustCompile(`[{;]\s*(?:min-|max-)?height\s*:[^;{}]*\b760px\b`).MatchString(styles) {
 		t.Fatal("storage action dialog still has a fixed desktop height cap")
 	}
 	for _, want := range []string{
+		"dialog.jv-popup.storage-action-dialog{--jv-popup-width:760px}",
 		"body:has(.storage-action-dialog:modal){overflow:hidden}",
 		".storage-action-warnings .storage-warning-panel{padding:.5rem .65rem;line-height:1.35}",
 	} {

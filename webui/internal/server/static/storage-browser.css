@@ -77,13 +77,17 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 }
 
 
-.storage-detail-actions{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-top:.75rem;padding-top:.7rem;border-top:1px solid #2b333b}
+.jv-popup .storage-detail-footer{position:relative;flex-wrap:nowrap}
+.storage-detail-footer>button{overflow-wrap:anywhere}
+.storage-detail-actions{display:flex;flex:1 1 auto;align-items:center;justify-content:flex-end;gap:.45rem;min-width:0}
+.storage-detail-actions>.muted{margin-right:auto;overflow-wrap:anywhere}
 .storage-action-menu{position:relative}
 .storage-action-menu>summary{display:grid;place-items:center;width:38px;height:34px;border:1px solid #3a454e;border-radius:9px;background:#222a31;color:#eef1f4;cursor:pointer;list-style:none;font-size:1.25rem;font-weight:800;line-height:1}
 .storage-action-menu>summary::-webkit-details-marker{display:none}
 .storage-action-menu[open]>summary,.storage-action-menu>summary:hover,.storage-action-menu>summary:focus-visible{background:#313c46;border-color:#5c6b76}
 .storage-action-menu-popover{position:absolute;right:0;bottom:calc(100% + .45rem);z-index:10;display:grid;min-width:180px;padding:.4rem;border:1px solid #3a454e;border-radius:10px;background:#171d22;box-shadow:0 14px 36px #0008}
-[data-storage-detail-actions] .storage-action-menu-popover{width:max-content;white-space:nowrap}
+.storage-detail-footer .storage-action-menu{position:static;flex:none}
+.storage-detail-footer .storage-action-menu-popover{position:absolute;inset:auto 0 calc(100% + .45rem) auto;width:max-content;min-width:min(180px,100%);max-width:100%;max-height:40dvh;overflow:auto;overflow-wrap:anywhere}
 .storage-action-menu-popover :is(button,a){display:flex;align-items:center;gap:.5rem;width:100%;padding:.58rem .65rem;border:0;border-radius:7px;background:transparent;color:#eef1f4;text-align:left;font-family:inherit;font-size:.82rem;font-weight:650;line-height:normal}
 .storage-action-menu-popover :is(button,a):hover,.storage-action-menu-popover :is(button,a):focus-visible{background:#273039}
 .storage-action-icon{display:inline-grid;place-items:center;flex:0 0 18px;width:18px;height:18px;color:#9fb3a7}
@@ -95,15 +99,13 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 
 
 
-.storage-action-mount-field{margin:.8rem 0}
-.storage-action-review{margin-top:.8rem;padding:.8rem;border:1px solid #303942;border-radius:10px;background:#10161a}
-.storage-action-review dl div{padding:.42rem 0}
+.storage-action-review{padding:.6rem;border:1px solid #303942;border-radius:10px;background:#10161a}
 .storage-action-warnings{display:grid;gap:.45rem;margin-top:.7rem}
+.storage-action-warnings:empty{display:none}
 .storage-action-warnings .notice{margin:0;font-size:.8rem}
 .storage-action-warnings .storage-warning-panel{padding:.5rem .65rem;line-height:1.35}
 .storage-warning-panel ul{margin:0;padding-left:1.1rem}
 .storage-warning-panel li+li{margin-top:.25rem}
-.storage-action-review label{margin:.75rem 0 0}
 .storage-action-review label code{display:inline-block;margin-left:.25rem;color:#ffbd9f}
 .storage-action-error{margin:.75rem 0 0;padding:.65rem .75rem;border:1px solid #a64c4c;border-radius:8px;background:#5b282833;color:#ffc1b8;font-size:.8rem}
 
@@ -111,11 +113,8 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 
 @media(max-width:520px){
   .storage-action-menu-popover{position:fixed;left:.75rem;right:.75rem;bottom:1rem;min-width:0}
-  [data-storage-detail-actions] .storage-action-menu-popover{width:auto}
-
 }
 @media(prefers-color-scheme:light){
-  .storage-detail-actions{border-color:#e2e7ea}
   .storage-action-menu>summary{background:#f1f4f6;border-color:#cbd4da;color:#1a2025}
   .storage-action-menu[open]>summary,.storage-action-menu>summary:hover,.storage-action-menu>summary:focus-visible{background:#e5eaed;border-color:#aab8c1}
   .storage-action-menu-popover{background:#fff;border-color:#d9dfe3;color:#1a2025;box-shadow:0 14px 36px #0003}
@@ -136,8 +135,8 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 .storage-whole-player-confirmation input{width:auto}
 .storage-whole-player-confirmation .compact{flex-basis:100%}
 
-.storage-confirmation{margin-top:.85rem;padding-top:.8rem;border-top:1px solid #2b333b}
-.storage-confirm-selected{margin:0 0 .65rem;color:#aab5bd;font-size:.88rem}
+.storage-confirmation{margin-top:.5rem;padding-top:.5rem;border-top:1px solid #2b333b}
+.storage-confirm-selected{margin:0 0 .45rem;color:#aab5bd;font-size:.88rem}
 .storage-confirm-selected strong{display:block;margin-top:.15rem;color:#ff6b61;font-size:1rem;font-weight:800}
 .storage-confirm-slider{--confirm-progress:0;position:relative;height:54px;border:1px solid #4a5862;border-radius:14px;background:#10161a;overflow:hidden;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
 .storage-confirm-slider:focus-within{box-shadow:0 0 0 2px #80caa055}
@@ -151,14 +150,14 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 .storage-confirm-toggle-callout{display:inline-flex;align-items:center;gap:.5rem;color:#eef1f4;font-size:1.08rem;font-weight:850}
 .storage-confirm-toggle-callout::before{content:">";color:#aeb8c0;font-size:1.25rem;font-weight:950}
 .storage-confirm-toggle-arrow{font-size:1.65rem;font-weight:900;line-height:1}
-.storage-confirm-toggle{appearance:none;width:50px;height:28px;margin:0;border:1px solid #4a5862;border-radius:999px;background:radial-gradient(circle at 13px 50%,#f2f5f7 0 9px,transparent 10px),#303942;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease}
+.storage-confirm-toggle{appearance:none;flex:none;width:50px;height:28px;margin:0;border:1px solid #4a5862;border-radius:999px;background:radial-gradient(circle at 13px 50%,#f2f5f7 0 9px,transparent 10px),#303942;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease}
 .storage-confirm-toggle:checked{border-color:#ff5f56;background:radial-gradient(circle at calc(100% - 13px) 50%,#fff 0 9px,transparent 10px),#e6534b;box-shadow:0 0 0 1px #ff5f5644}
 .storage-confirm-toggle:focus-visible{outline:2px solid #80caa0;outline-offset:2px}
 .storage-action-buttons .danger:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:520px){
-  .storage-confirm-slider{height:50px}
-  .storage-confirm-slider-thumb{width:44px;height:44px}
-  .storage-confirm-slider-text{padding:0 55px;font-size:.78rem}
+  .storage-confirm-slider{display:grid;height:auto;min-height:50px}
+  .storage-confirm-slider-thumb{top:50%;transform:translateY(-50%);width:44px;height:44px}
+  .storage-confirm-slider-text{position:static;padding:.2rem min(55px,23%);font-size:.78rem}
   .storage-confirm-toggle-callout{font-size:1rem}
   .storage-confirm-toggle-arrow{font-size:1.5rem}
 }
@@ -184,7 +183,6 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 .storage-minecraft-progress-heading{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.45rem}
 .storage-minecraft-progress-heading strong{font-size:.95rem}
 .storage-minecraft-dialog [data-storage-minecraft-progress] .details{margin:.65rem 0}
-.storage-minecraft-dialog [data-storage-minecraft-review-panel]{display:grid;gap:.7rem}
 .storage-minecraft-dialog [data-storage-minecraft-progress]{display:grid;gap:.7rem}
 /* The selected disk card above already identifies this partition group. */
 .storage-partition-group{padding:0;border:0;background:transparent}
@@ -215,16 +213,23 @@ button.storage-partition-card:hover,button.storage-partition-card:focus-visible{
 
 body:has(.storage-action-dialog:modal){overflow:hidden}
 
-
+dialog.jv-popup.storage-action-dialog{--jv-popup-width:760px}
+/* Let storage content size its dialog. Scroll the full card when the viewport is short. */
+dialog.jv-popup:is(.storage-detail-dialog,.storage-action-dialog)[open]{display:block;overflow:auto;overscroll-behavior:contain}
+.jv-popup:is(.storage-detail-dialog,.storage-action-dialog) .jv-popup-body{overflow:visible}
+.storage-action-dialog :is(.jv-popup-body,[data-storage-create-review-panel],[data-storage-minecraft-review-panel]){display:grid;gap:.5rem}
+.storage-action-dialog :is(.jv-popup-body,[data-storage-create-review-panel],[data-storage-minecraft-review-panel])>*{margin:0}
+.storage-action-dialog :is(dl.storage-action-review,.storage-action-review>dl)>div{min-width:0;padding:.3rem 0}
+.storage-action-dialog .storage-action-review>.storage-action-warnings{margin-top:.5rem}
+.storage-action-dialog .storage-confirm-toggle-callout{min-width:0}
+@media(min-width:700px){
+  .storage-action-dialog :is(dl.storage-action-review,.storage-action-review>dl){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1rem}
+}
 
 .storage-detail-role{margin:.55rem 0 .3rem}
 .storage-detail-list{max-height:none;overflow:visible}
 .storage-detail-list div{padding:.35rem 0}
 .storage-detail-actions-preview{margin-top:.5rem;padding:.5rem .6rem}
-.storage-detail-actions{margin-top:.5rem;padding-top:.5rem}
-.storage-action-review{margin-top:.55rem;padding:.6rem}
-.storage-action-review dl div{padding:.3rem 0}
-.storage-action-warnings{max-height:none;overflow:visible}
 
 
 @media(max-width:700px){

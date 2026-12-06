@@ -58,6 +58,8 @@ test('all template modals use the shared header, scroll area and final action ro
       assert.ok(markup.indexOf('jv-popup-body') < footer.index);
       if (key === 'terminal-settings-dialog') {
         assert.match(footer[1], /^\s*<button\b[^>]*\sdata-terminal-settings-reset(?=\s|>)[^>]*>[^<]*<\/button>\s*<button\b(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*\sdata-popup-dismiss(?:\s|>))/);
+      } else if (key === 'storage-detail-dialog' || key === 'storage-free-detail-dialog') {
+        assert.match(markup.slice(footer.index), /<\/details>\s*<\/div>\s*<button(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*data-popup-dismiss)[^>]*>[^<]*<\/button>\s*<\/div>/);
       } else {
         assert.match(footer[1], /^\s*<button(?=[^>]*class="secondary")(?=[^>]*type="button")(?=[^>]*data-popup-dismiss)/);
       }
@@ -87,7 +89,7 @@ test('all generated modal definitions and former native confirmations use the sh
     const count = (source.match(/\bjvConfirmPopup\(/g) || []).length;
     if (count) confirms[file] = count;
   }
-  assert.deepEqual(confirms, {'agent-gateway.js': 1, 'app.js': 3, 'network-workspace.js': 1, 'version-workspace.js': 1});
+  assert.deepEqual(confirms, {'agent-gateway.js': 1, 'app.js': 3, 'network-workspace.js': 1, 'version-workspace.js': 2});
   const backup = read('static/new-backups.js');
   assert.match(backup, /\.backup-restore-review,\.backup-automatic-review,\.backup-destination-review/);
   assert.match(backup, /form\?\.reset\(\);\s*reviewDialog\.close/);

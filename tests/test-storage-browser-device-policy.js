@@ -25,12 +25,15 @@ function check(data, status, expected) {
   assert.deepEqual(context.actionButtons.filter(button => !button.hidden).map(button => button.dataset.storageAction).sort(), expected.sort());
 }
 check(usb, {persistence: "none", mounted: false}, ["mount-for-now", "mount-permanently"]);
+assert.equal(context.detailActions.hidden, false);
 assert.equal(context.migrateButton.hidden, true);
 check(usb, {persistence: "none", mounted: true}, ["unmount-for-now", "make-permanent"]);
 check(usb, {persistence: "justvoxel", mounted: true}, ["unmount-for-now", "remove-permanent"]);
 check(usb, {persistence: "justvoxel", mounted: false, mount_point: "/var/mnt/sda"}, ["mount-now", "remove-permanent"]);
 check({...usb, system: "Yes"}, {persistence: "none"}, []);
+assert.equal(context.detailActions.hidden, true);
 check({...usb, readonly: "Yes"}, {persistence: "none"}, []);
+assert.equal(context.detailActions.hidden, true);
 for (const filesystem of ["xfs", "ext4", "btrfs", "ntfs", "vfat", "exfat"]) {
   check({...usb, filesystem}, {persistence: "none", mounted: false}, ["mount-for-now", "mount-permanently"]);
 }
@@ -78,6 +81,7 @@ context.options = {inlineDetails: true, onSelect() {}, canSelect: device => devi
 const setupPartition = {path: "/dev/vdb1", type: "part", filesystem: "xfs", minecraftCandidate: "Yes"};
 const permanentMount = {persistence: "justvoxel", mounted: true, current_mount_point: "/var/mnt/vdb1", mount_point: "/var/mnt/vdb1"};
 check(setupPartition, permanentMount, ["format", "delete_partition", "unmount-for-now", "remove-permanent"]);
+assert.equal(context.detailActions.hidden, false);
 assert.equal(context.setupChoice.hidden, false);
 assert.equal(context.migrateButton.hidden, true);
 for (const protection of [{system: "Yes"}, {readonly: "Yes"}]) {
@@ -86,3 +90,12 @@ for (const protection of [{system: "Yes"}, {readonly: "Yes"}]) {
   assert.equal(context.detailActions.hidden, true);
   assert.equal(context.protectedNote.hidden, false);
 }
+check({...setupPartition, path: "/dev/unavailable"}, permanentMount, ["format", "delete_partition", "unmount-for-now", "remove-permanent"]);
+assert.equal(context.setupChoice.hidden, true);
+assert.equal(context.detailActions.hidden, false);
+assert.equal(context.protectedNote.hidden, true);
+
+context.options.inlineDetails = false;
+check({...setupPartition, system: "Yes"}, permanentMount, []);
+assert.equal(context.setupChoice.hidden, true);
+assert.equal(context.detailActions.hidden, true);

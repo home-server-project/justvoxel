@@ -40,7 +40,7 @@
       options.onSelect(selectedPartition.path, selectedMountStatus);
       closeDetailDialog();
     });
-    detailActions?.append(setupChoice);
+    detailClose?.before(setupChoice);
   }
 
   const selectionStatus = options.onSelect && detailDialog ? document.createElement("div") : null;
@@ -48,7 +48,8 @@
     selectionStatus.className = "notice compact";
     selectionStatus.dataset.setupMountStatus = "";
     selectionStatus.setAttribute("role", "status");
-    detailDialog.append(selectionStatus);
+    selectionStatus.hidden = true;
+    detailDialog.querySelector(".jv-popup-body")?.append(selectionStatus);
   }
   function selectionFeedback(message, failed = false) {
     if (!selectionStatus) return;
@@ -302,7 +303,9 @@
 
   function configurePartitionActions(data, status) {
     const protectedPartition = data.system === "Yes" || data.readonly === "Yes";
-    if (setupChoice) setupChoice.hidden = !options.canSelect?.(data.path, status);
+    if (setupChoice) {
+      setupChoice.hidden = !options.canSelect?.(data.path, status) || (protectedPartition && !options.inlineDetails);
+    }
 
     if (detailActions) detailActions.hidden = protectedPartition && !(options.inlineDetails && setupChoice && !setupChoice.hidden);
     if (protectedNote) protectedNote.hidden = !protectedPartition;
