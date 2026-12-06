@@ -368,34 +368,40 @@ Böylece JustVoxel'i güncellemek Minecraft sürümünüzü siz fark etmeden de�
 
 ## 📊 JustVoxel diğer projelerle nasıl karşılaştırılır?
 
-JustVoxel'i geleneksel Minecraft kontrol panellerinden ayıran özellik, **işletim sistemi ile Minecraft yönetim katmanını tek bir hazır sunucu sisteminde birleştirmesidir**.
+JustVoxel, işletim sistemini ve Minecraft yönetimini sistem imajlarıyla yönetilen tek bir sunucu cihazında birleştirir. MineOS Node da Debian tabanlı geleneksel bir TurnKey sunucu cihazı sunar. Tabloda hem sunucu cihazları hem de uygulamalar için kurulum seçenekleri yer alır.
 
-| Özellik | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Özellik | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Minecraft'a özel eksiksiz sunucu işletim sistemi | ⭐ | — | — | — |
+| Dağıtım modeli | ⭐ Sunucu cihazı için değişmez işletim sistemi | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Birden fazla Minecraft sunucusu | ✅ | ✅ | ✅ | ✅ |
-| Java ve Bedrock sunucu desteği | ✅ | ✅ | ✅ | 🟡 Java ve eski PocketMine desteği |
+| Java ve Bedrock | ✅ | ✅ | ✅ | 🟡 Java + eski PocketMine sürümleri |
 | Rehberli eklenti ve mod keşfi | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Ana sistemin ağ, depolama ve işletim sistemi yönetimi | ⭐ | — | — | — |
-| Tümleşik özel erişim ve oyun tünelleri | ⭐ 4 seçenek | — | — | — |
-| MCP ve REST üzerinden yapay zekâ ve otomasyon ağ geçidi | ⭐ | — | — | — |
-| Yerleşik Telegram ve Discord yönetimi | ⭐ | — | — | — |
-| Dizüstü bilgisayar kapağı ve ekranı için sistem denetimleri | ✅ HWS | — | — | — |
-| İmajla yönetilen değişmez işletim sistemi güncellemeleri | ✅ | — | — | — |
-| Terminal yönetim arayüzü | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Kurulum modeli | Eksiksiz bootc sunucu sistemi | Docker / Compose uygulaması | Docker, Linux veya Windows üzerinde kontrol paneli | Linux/BSD üzerinde Node.js uygulaması |
+| Tümleşik Minecraft proxy yönetimi | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 BungeeCord desteği |
+| Yedekleme ve geri yükleme | ✅ | ✅ | ✅ | ✅ |
+| Genel görev zamanlama | 🟡 Zamanlanmış yedeklemeler | ✅ | ✅ | ✅ |
+| Ana makinenin ağ ve depolama yönetimi | ⭐ | — | — | — |
+| Tümleşik özel erişim ve oyun tünelleme | ⭐ 4 sağlayıcı | — | — | — |
+| Yönlendiricide port yönlendirme yönetimi | ⭐ MikroTik RouterOS | — | — | — |
+| UPS yönetimi ve koruması | ⭐ NUT | — | — | — |
+| Yerleşik etkileşimli mesajlaşma botları | ⭐ Telegram, Discord | 🟡 Webhook üzerinden Discord bildirimleri | 🟡 Webhook bildirimleri | — |
+| Yapay zekâ ve otomasyon ağ geçidi (MCP + REST) | ⭐ | — | — | — |
+| Dizüstü bilgisayar kapağı ve ekranı denetimleri | ✅ HWS | — | — | — |
+| Değişmez ana makine işletim sistemi güncellemeleri | ⭐ bootc | — | — | — |
+| Terminal yönetim arayüzü | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft sunucu konsolu | ✅ CLI |
 
-⭐ öne çıkan &nbsp;•&nbsp; ✅ destekleniyor &nbsp;•&nbsp; 🟡 kısmi veya eski destek &nbsp;•&nbsp; — incelenen temel proje belgelerinde yer almıyor
+⭐ öne çıkan özellik &nbsp;•&nbsp; ✅ destekleniyor &nbsp;•&nbsp; 🟡 kısmi veya ilişkili özellik &nbsp;•&nbsp; — incelenen temel proje belgelerinde doğrulanmadı
 
-**Karşılaştırmanın son inceleme tarihi 16 Kasım 2026.** Amaç diğer projeleri “kötü” ilan etmek değil. MineOS ve Crafty, kendiniz yönetmek istediğiniz bir işletim sistemine zaten sahipseniz çok iyi seçenekler olabilecek Minecraft yönetim uygulamalarıdır. JustVoxel, Minecraft panelinin **ve onu çalıştıran sunucu sisteminin** tek bir ürün olarak yönetilmesini isteyen kullanıcılara yöneliktir.
+**Karşılaştırma en son 6 Aralık 2026 tarihinde gözden geçirildi.** Projelerin resmî belgelerine ve kod depolarına dayanır. Uygulamalı karşılaştırma testleri içermez. Haricî araçlar ek özellikler sağlayabilir.
 
-Karşılaştırma, projelerin güncel belgelerine ve depolarına dayanır:
+MineOS SvelteKit, Crafty Controller ve MineOS Node genel görev zamanlama sunar. JustVoxel şu anda zamanlanmış yedeklemeleri destekler ve daha kapsamlı zamanlama [yol haritasında](../docs/ROADMAP.md#scheduling) yer alır.
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [Kaynak kodu](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+İncelenen resmî kaynaklar
 
-Karşılaştırmada güncelliğini yitirmiş veya haksız bir değerlendirme varsa lütfen bir GitHub issue'su açın. JustVoxel'i daha olumsuz gösteren düzeltmelere de açığız.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Sürümler](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Kaynak kodu](https://gitlab.com/crafty-controller/crafty-4) · [Görev zamanlayıcı](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Yedekleme yöneticisi](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhook'lar](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [macOS kurulumu](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Minecraft sunucusu oluşturma](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Belgeler](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Karşılaştırmada yanlış, güncelliğini yitirmiş veya adil olmayan bir bilgi varsa lütfen bir bildirim açın. JustVoxel’in karşılaştırmadaki konumunu daha olumsuz gösteren düzeltmeler de memnuniyetle karşılanır.
 
 ## 📚 Belgeler
 

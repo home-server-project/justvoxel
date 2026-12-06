@@ -368,34 +368,40 @@ Vous pouvez ainsi mettre à jour JustVoxel sans changement implicite de version 
 
 ## 📊 Comment JustVoxel se compare-t-il aux autres solutions ?
 
-À la différence d’un panneau de gestion Minecraft classique, JustVoxel réunit **le système d’exploitation et les outils de gestion de Minecraft dans un seul produit**.
+JustVoxel réunit le système d’exploitation et la gestion de Minecraft dans un serveur dédié géré par image système. MineOS Node propose aussi un serveur dédié TurnKey classique basé sur Debian. Le tableau présente à la fois des systèmes dédiés et des applications à installer.
 
-| Fonctionnalité | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Fonctionnalité | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Système d’exploitation complet dédié à Minecraft | ⭐ | — | — | — |
+| Mode de déploiement | ⭐ Système d’exploitation immuable pour serveur dédié | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Plusieurs serveurs Minecraft | ✅ | ✅ | ✅ | ✅ |
-| Prise en charge des serveurs Java et Bedrock | ✅ | ✅ | ✅ | 🟡 Java et prise en charge historique de PocketMine |
+| Java et Bedrock | ✅ | ✅ | ✅ | 🟡 Java + prise en charge des anciennes versions de PocketMine |
 | Recherche guidée de plugins et de mods | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Gestion du réseau, du stockage et du système d’exploitation de l’hôte | ⭐ | — | — | — |
-| Accès privé et tunnels de jeu intégrés | ⭐ 4 options | — | — | — |
-| Passerelle MCP et REST pour l’IA et l’automatisation | ⭐ | — | — | — |
-| Gestion intégrée via Telegram et Discord | ⭐ | — | — | — |
-| Réglages du capot et de l’écran des ordinateurs portables | ✅ HWS | — | — | — |
-| Mises à jour par image du système d’exploitation immuable | ✅ | — | — | — |
-| Interface d’administration en mode terminal | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Mode d’installation | Système bootc complet | Application Docker / Compose | Panneau de gestion sous Docker, Linux ou Windows | Application Node.js sous Linux/BSD |
+| Gestion intégrée des proxys Minecraft | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Prise en charge de BungeeCord |
+| Sauvegarde et restauration | ✅ | ✅ | ✅ | ✅ |
+| Planification générale des tâches | 🟡 Sauvegardes planifiées | ✅ | ✅ | ✅ |
+| Administration du réseau et du stockage de l’hôte | ⭐ | — | — | — |
+| Accès privé et tunnels de jeu intégrés | ⭐ 4 fournisseurs | — | — | — |
+| Gestion de la redirection de ports du routeur | ⭐ MikroTik RouterOS | — | — | — |
+| Gestion des onduleurs et protection électrique | ⭐ NUT | — | — | — |
+| Bots de messagerie interactifs natifs | ⭐ Telegram, Discord | 🟡 Notifications Discord par webhook | 🟡 Notifications par webhook | — |
+| Passerelle pour l’IA et l’automatisation (MCP + REST) | ⭐ | — | — | — |
+| Gestion du capot et de l’écran des ordinateurs portables | ✅ HWS | — | — | — |
+| Mises à jour du système d’exploitation immuable de l’hôte | ⭐ bootc | — | — | — |
+| Interface d’administration en terminal | ✅ mjust | ✅ CLI/TUI | 🟡 Console du serveur Minecraft | ✅ CLI |
 
-⭐ point fort &nbsp;•&nbsp; ✅ pris en charge &nbsp;•&nbsp; 🟡 prise en charge partielle ou historique &nbsp;•&nbsp; — absent de la documentation principale consultée
+⭐ fonctionnalité distinctive &nbsp;•&nbsp; ✅ pris en charge &nbsp;•&nbsp; 🟡 fonctionnalité partielle ou connexe &nbsp;•&nbsp; — non établi dans la documentation principale consultée
 
-**Dernière vérification du comparatif le 16 novembre 2026.** Ce comparatif vise à situer chaque projet selon vos besoins. MineOS et Crafty sont des applications de gestion de Minecraft qui peuvent très bien convenir si vous disposez déjà d’un système d’exploitation que vous souhaitez administrer vous-même. JustVoxel s’adresse aux personnes qui souhaitent gérer **le panneau Minecraft et le système sur lequel il fonctionne** comme un seul produit.
+**Comparaison révisée le 6 décembre 2026.** La comparaison s’appuie sur la documentation et les dépôts officiels des projets. Elle ne comprend pas de tests comparatifs en pratique. Des outils externes peuvent apporter des fonctionnalités supplémentaires.
 
-Le comparatif s’appuie sur la documentation et les dépôts des projets consultés à cette date.
+MineOS SvelteKit, Crafty Controller et MineOS Node offrent une planification générale des tâches. JustVoxel propose actuellement des sauvegardes planifiées. Une planification plus étendue figure dans sa [feuille de route](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [code source](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Sources officielles consultées
 
-Si un élément du comparatif est obsolète ou injuste, ouvrez un ticket. Les corrections sont bienvenues même lorsqu’elles sont moins favorables à JustVoxel.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Versions publiées](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Code source](https://gitlab.com/crafty-controller/crafty-4) · [Planificateur de tâches](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Gestionnaire de sauvegardes](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhooks](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Installation sur macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Création de serveurs Minecraft](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Documentation](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Si un élément de la comparaison est inexact, obsolète ou injuste, veuillez ouvrir un ticket. Les corrections qui rendent la comparaison moins favorable à JustVoxel sont également les bienvenues.
 
 ## 📚 Documentation
 

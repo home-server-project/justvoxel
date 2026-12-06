@@ -366,34 +366,40 @@ JustVoxel은 Home Server Base 10 / AlmaLinux 10을 기반으로 하며, 이미�
 
 ## 📊 JustVoxel과 다른 프로젝트 비교
 
-JustVoxel은 기존 Minecraft 제어 패널과 성격이 다릅니다. **운영체제와 Minecraft 관리 계층을 하나의 어플라이언스로 제공합니다.**
+JustVoxel은 운영체제와 Minecraft 관리 계층을 시스템 이미지로 관리하는 하나의 어플라이언스로 통합합니다. MineOS Node도 Debian 기반의 일반적인 TurnKey 어플라이언스를 제공합니다. 아래 표에는 어플라이언스와 애플리케이션 배포 방식이 모두 포함되어 있습니다.
 
-| 기능 | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| 기능 | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| 완전한 Minecraft 어플라이언스 OS | ⭐ | — | — | — |
-| 여러 Minecraft 서버 운영 | ✅ | ✅ | ✅ | ✅ |
-| Java 및 Bedrock 서버 지원 | ✅ | ✅ | ✅ | 🟡 Java 및 레거시 PocketMine 지원 |
-| 플러그인 및 모드 검색 지원 | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| 호스트 네트워크, 저장소 및 OS 관리 | ⭐ | — | — | — |
-| 통합 비공개 접근 및 게임 터널링 | ⭐ 4개 옵션 | — | — | — |
-| MCP 및 REST 기반 AI 및 자동화 게이트웨이 | ⭐ | — | — | — |
-| Telegram 및 Discord 관리 기능 내장 | ⭐ | — | — | — |
+| 배포 방식 | ⭐ 불변 어플라이언스 운영체제 | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
+| 여러 Minecraft 서버 | ✅ | ✅ | ✅ | ✅ |
+| Java 및 Bedrock | ✅ | ✅ | ✅ | 🟡 Java + 레거시 PocketMine |
+| 플러그인·모드 탐색 안내 | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| 통합 Minecraft 프록시 관리 | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 BungeeCord 지원 |
+| 백업 및 복원 | ✅ | ✅ | ✅ | ✅ |
+| 범용 작업 예약 | 🟡 예약 백업 | ✅ | ✅ | ✅ |
+| 호스트 네트워크 및 저장소 관리 | ⭐ | — | — | — |
+| 통합 비공개 접속 및 게임 터널링 | ⭐ 제공업체 4곳 | — | — | — |
+| 라우터 포트 포워딩 관리 | ⭐ MikroTik RouterOS | — | — | — |
+| UPS 관리 및 보호 | ⭐ NUT | — | — | — |
+| 기본 제공 대화형 메시징 봇 | ⭐ Telegram, Discord | 🟡 웹훅을 통한 Discord 알림 | 🟡 웹훅 알림 | — |
+| AI 및 자동화 게이트웨이(MCP + REST) | ⭐ | — | — | — |
 | 노트북 덮개 및 화면 제어 | ✅ HWS | — | — | — |
-| 이미지로 관리되는 불변 OS 업데이트 | ✅ | — | — | — |
-| 터미널 관리 인터페이스 | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| 설치 방식 | 독립형 bootc 어플라이언스 | Docker / Compose 애플리케이션 | Docker, Linux 또는 Windows에서 실행되는 제어 패널 | Linux/BSD용 Node.js 애플리케이션 |
+| 불변 호스트 운영체제 업데이트 | ⭐ bootc | — | — | — |
+| 터미널 관리 인터페이스 | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft 서버 콘솔 | ✅ CLI |
 
-⭐ 두드러진 기능 &nbsp;•&nbsp; ✅ 지원 &nbsp;•&nbsp; 🟡 부분 지원 또는 레거시 지원 &nbsp;•&nbsp; — 검토한 프로젝트의 핵심 문서에서 다루지 않음
+⭐ 두드러지는 기능 &nbsp;•&nbsp; ✅ 지원 &nbsp;•&nbsp; 🟡 부분 지원 또는 관련 기능 &nbsp;•&nbsp; — 검토한 프로젝트의 핵심 문서에서 확인되지 않음
 
-**비교 최종 검토일은 2026년 11월 16일입니다.** 다른 프로젝트를 깎아내리기 위한 비교가 아닙니다. 직접 관리하고 싶은 운영체제가 이미 있다면 MineOS와 Crafty는 훌륭한 선택이 될 수 있는 Minecraft 관리 애플리케이션입니다. JustVoxel은 Minecraft 패널과 **그 기반이 되는 서버 어플라이언스**를 하나의 제품으로 관리하고 싶은 사용자를 위한 것입니다.
+**비교 최종 검토일은 2026년 12월 6일입니다.** 각 프로젝트의 공식 문서와 저장소를 바탕으로 비교했습니다. 직접 사용해 보는 비교 시험은 포함하지 않았습니다. 외부 도구로 추가 기능을 이용할 수 있습니다.
 
-비교에는 각 프로젝트의 현재 문서와 저장소를 사용했습니다.
+MineOS SvelteKit, Crafty Controller, MineOS Node는 범용 작업 예약을 지원합니다. JustVoxel은 현재 예약 백업을 지원하며, 더 폭넓은 예약 기능은 [로드맵](../docs/ROADMAP.md#scheduling)에 포함되어 있습니다.
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [소스 코드](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+검토한 공식 출처
 
-오래되었거나 공정하지 않은 비교 항목이 있다면 이슈를 등록해 주세요. JustVoxel에 불리한 정정도 환영합니다.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [릴리스](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [소스 코드](https://gitlab.com/crafty-controller/crafty-4) · [작업 스케줄러](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [백업 관리자](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [웹훅](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [macOS 설치](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Minecraft 서버 만들기](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [문서](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+비교 내용이 부정확하거나 오래되었거나 공정하지 않다면 이슈를 열어 주세요. JustVoxel에 불리해지는 정정도 환영합니다.
 
 ## 📚 문서
 

@@ -28,6 +28,8 @@ not require appliance runtime testing.
 
 - Architecture, development principles, AI-assisted development, branches, and build channels are covered in the [developer guide](README-DEV.md).
 - Technical guidance and protected functionality are documented in [AGENTS.md](AGENTS.md) and the [repository skills](.agents/skills/).
+- Contributions must [preserve existing working functionality](README-DEV.md#preserve-working-functionality) and avoid introducing regressions.
+- The existing [CurseForge distribution behavior](README-DEV.md#protected-curseforge-integration) is a protected product invariant and must not be modified without explicit maintainer approval.
 - Build and validation mechanics are covered in the [build guide](docs/BUILD.md).
 - Project direction and planned functionality are listed in the [roadmap](docs/ROADMAP.md).
 - Community expectations are set out in the [Code of Conduct](CODE_OF_CONDUCT.md).

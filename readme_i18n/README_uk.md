@@ -368,34 +368,40 @@ JustVoxel — система на основі Home Server Base 10 / AlmaLinux 1
 
 ## 📊 Як JustVoxel виглядає на тлі інших проєктів?
 
-JustVoxel відрізняється від традиційної панелі керування Minecraft тим, що **операційна система та засоби керування Minecraft утворюють єдину серверну систему**.
+JustVoxel об’єднує операційну систему та керування Minecraft в одному серверному пристрої, яким керують за допомогою системних образів. MineOS Node також пропонує класичний серверний пристрій TurnKey на базі Debian. Таблиця охоплює встановлення як серверних пристроїв, так і застосунків.
 
-| Можливість | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Можливість | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Повноцінна спеціалізована ОС для Minecraft | ⭐ | — | — | — |
+| Модель розгортання | ⭐ Незмінна ОС серверного пристрою | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Кілька серверів Minecraft | ✅ | ✅ | ✅ | ✅ |
-| Підтримка серверів Java та Bedrock | ✅ | ✅ | ✅ | 🟡 Java та підтримка застарілого PocketMine |
-| Вбудований пошук плагінів і модів | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Керування мережею, сховищем та ОС хоста | ⭐ | — | — | — |
-| Вбудований приватний доступ та ігрові тунелі | ⭐ 4 варіанти | — | — | — |
-| Шлюз MCP + REST для ШІ й автоматизації | ⭐ | — | — | — |
-| Вбудоване керування через Telegram і Discord | ⭐ | — | — | — |
-| Керування екраном і реакцією на закриття кришки ноутбука | ✅ HWS | — | — | — |
-| Оновлення незмінної ОС за допомогою образів | ✅ | — | — | — |
-| Термінальний інтерфейс керування | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Спосіб встановлення | Повна серверна система bootc | Застосунок Docker / Compose | Панель керування в Docker, Linux або Windows | Застосунок Node.js у Linux/BSD |
+| Java і Bedrock | ✅ | ✅ | ✅ | 🟡 Java + підтримка старіших версій PocketMine |
+| Пошук плагінів і модів із підказками | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| Інтегроване керування проксі-серверами Minecraft | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Підтримка BungeeCord |
+| Резервне копіювання та відновлення | ✅ | ✅ | ✅ | ✅ |
+| Загальне планування завдань | 🟡 Резервне копіювання за розкладом | ✅ | ✅ | ✅ |
+| Керування мережею та сховищем хоста | ⭐ | — | — | — |
+| Інтегровані приватний доступ та ігрові тунелі | ⭐ 4 постачальники | — | — | — |
+| Керування переспрямуванням портів на маршрутизаторі | ⭐ MikroTik RouterOS | — | — | — |
+| Керування ДБЖ і захист живлення | ⭐ NUT | — | — | — |
+| Вбудовані інтерактивні боти для месенджерів | ⭐ Telegram, Discord | 🟡 Сповіщення Discord через вебхуки | 🟡 Сповіщення через вебхуки | — |
+| Шлюз для ШІ й автоматизації (MCP + REST) | ⭐ | — | — | — |
+| Керування кришкою й екраном ноутбука | ✅ HWS | — | — | — |
+| Оновлення незмінної ОС хоста | ⭐ bootc | — | — | — |
+| Інтерфейс керування в терміналі | ✅ mjust | ✅ CLI/TUI | 🟡 Консоль сервера Minecraft | ✅ CLI |
 
-⭐ особлива перевага &nbsp;•&nbsp; ✅ підтримується &nbsp;•&nbsp; 🟡 часткова або застаріла підтримка &nbsp;•&nbsp; — не описано в розглянутій основній документації проєкту
+⭐ відмінна можливість &nbsp;•&nbsp; ✅ підтримується &nbsp;•&nbsp; 🟡 часткова або споріднена функціональність &nbsp;•&nbsp; — не підтверджено в переглянутій основній документації проєктів
 
-**Порівняння востаннє перевірено 16 листопада 2026 року.** Його мета — пояснити відмінності, а не назвати решту проєктів «поганими». MineOS і Crafty — застосунки для керування Minecraft, які можуть чудово підійти, якщо у вас уже є ОС і ви хочете адмініструвати її самостійно. JustVoxel призначено для тих, хто хоче керувати панеллю Minecraft **і серверною системою, на якій вона працює,** як єдиним продуктом.
+**Порівняння востаннє перевірено 6 грудня 2026 року.** Воно ґрунтується на офіційній документації та репозиторіях проєктів. Практичні порівняльні випробування не проводилися. Зовнішні інструменти можуть надавати додаткові можливості.
 
-Для порівняння використано актуальну документацію та репозиторії проєктів:
+MineOS SvelteKit, Crafty Controller і MineOS Node підтримують загальне планування завдань. JustVoxel наразі підтримує резервне копіювання за розкладом, а ширші можливості планування внесено до [плану розвитку](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [вихідний код](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Переглянуті офіційні джерела
 
-Якщо якийсь пункт порівняння застарів або здається вам несправедливим, повідомте про це в розділі Issues. Вітаємо й виправлення, у яких порівняння буде не на користь JustVoxel.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Випуски](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Вихідний код](https://gitlab.com/crafty-controller/crafty-4) · [Планувальник завдань](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Керування резервними копіями](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Вебхуки](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Встановлення на macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Створення сервера Minecraft](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Документація](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Якщо якийсь пункт порівняння неточний, застарілий або несправедливий, створіть звернення. Виправлення, після яких JustVoxel виглядає менш виграшно, також вітаються.
 
 ## 📚 Документація
 

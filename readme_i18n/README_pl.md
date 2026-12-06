@@ -368,34 +368,40 @@ Aktualizacja urządzenia nie zmienia więc po cichu wersji Minecraft, a wprowadz
 
 ## 📊 Jak JustVoxel wypada na tle innych projektów?
 
-JustVoxel różni się od tradycyjnych paneli do zarządzania serwerami Minecraft: **system operacyjny i warstwa zarządzania serwerami Minecraft tworzą jedno rozwiązanie**.
+JustVoxel łączy system operacyjny i zarządzanie Minecraftem w jednym urządzeniu serwerowym zarządzanym poprzez obrazy systemu. MineOS Node również oferuje klasyczne urządzenie serwerowe TurnKey oparte na Debianie. Tabela obejmuje instalację zarówno urządzeń serwerowych, jak i aplikacji.
 
-| Funkcja | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Funkcja | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Kompletny system operacyjny do hostowania serwerów Minecraft | ⭐ | — | — | — |
+| Model wdrożenia | ⭐ Niezmienny system operacyjny urządzenia serwerowego | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Wiele serwerów Minecraft | ✅ | ✅ | ✅ | ✅ |
-| Obsługa serwerów Java i Bedrock | ✅ | ✅ | ✅ | 🟡 Java i obsługa starszego PocketMine |
-| Wyszukiwanie wtyczek i modów z pomocą panelu | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Zarządzanie siecią, pamięcią masową i systemem operacyjnym hosta | ⭐ | — | — | — |
-| Zintegrowany dostęp prywatny i tunelowanie połączeń z grą | ⭐ 4 opcje | — | — | — |
-| Brama MCP + REST dla AI i automatyzacji | ⭐ | — | — | — |
-| Wbudowane zarządzanie przez Telegram i Discord | ⭐ | — | — | — |
-| Sterowanie reakcją na zamknięcie pokrywy i ekranem laptopa | ✅ HWS | — | — | — |
-| Aktualizacje niezmiennego systemu operacyjnego za pomocą obrazów | ✅ | — | — | — |
-| Terminalowy interfejs zarządzania | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Sposób instalacji | Kompletny system oparty na bootc | Aplikacja Docker / Compose | Panel zarządzania w Docker, Linux lub Windows | Aplikacja Node.js w systemie Linux/BSD |
+| Java i Bedrock | ✅ | ✅ | ✅ | 🟡 Java + obsługa starszych wersji PocketMine |
+| Wyszukiwanie wtyczek i modów z pomocą kreatora | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| Zintegrowane zarządzanie serwerami proxy Minecraft | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Obsługa BungeeCord |
+| Kopie zapasowe i przywracanie | ✅ | ✅ | ✅ | ✅ |
+| Ogólne planowanie zadań | 🟡 Zaplanowane kopie zapasowe | ✅ | ✅ | ✅ |
+| Zarządzanie siecią i pamięcią masową hosta | ⭐ | — | — | — |
+| Zintegrowany dostęp prywatny i tunele do gier | ⭐ 4 dostawców | — | — | — |
+| Zarządzanie przekierowaniem portów na routerze | ⭐ MikroTik RouterOS | — | — | — |
+| Zarządzanie zasilaczem UPS i ochrona zasilania | ⭐ NUT | — | — | — |
+| Wbudowane interaktywne boty w komunikatorach | ⭐ Telegram, Discord | 🟡 Powiadomienia Discord za pomocą webhooków | 🟡 Powiadomienia za pomocą webhooków | — |
+| Brama dla AI i automatyzacji (MCP + REST) | ⭐ | — | — | — |
+| Obsługa pokrywy i ekranu laptopa | ✅ HWS | — | — | — |
+| Aktualizacje niezmiennego systemu operacyjnego hosta | ⭐ bootc | — | — | — |
+| Interfejs administracyjny w terminalu | ✅ mjust | ✅ CLI/TUI | 🟡 Konsola serwera Minecraft | ✅ CLI |
 
-⭐ cecha wyróżniająca &nbsp;•&nbsp; ✅ funkcja obsługiwana &nbsp;•&nbsp; 🟡 obsługa częściowa lub starszych rozwiązań &nbsp;•&nbsp; — funkcji nie opisano w przejrzanej podstawowej dokumentacji projektu
+⭐ wyróżniająca się funkcja &nbsp;•&nbsp; ✅ obsługiwane &nbsp;•&nbsp; 🟡 funkcja częściowa lub pokrewna &nbsp;•&nbsp; — brak potwierdzenia w przejrzanej głównej dokumentacji projektu
 
-**Ostatnia weryfikacja porównania: 16 listopada 2026 r.** Celem zestawienia nie jest przedstawienie innych projektów w złym świetle. MineOS i Crafty to aplikacje do zarządzania serwerami Minecraft, które mogą być świetnym wyborem, jeśli masz już system operacyjny i chcesz samodzielnie nim administrować. JustVoxel jest przeznaczony dla osób, które chcą zarządzać panelem Minecraft **wraz z systemem serwerowym, na którym ten panel działa**, jako jednym produktem.
+**Ostatni przegląd porównania odbył się 6 grudnia 2026 r.** Porównanie opiera się na oficjalnej dokumentacji i repozytoriach projektów. Nie obejmuje praktycznych testów porównawczych. Narzędzia zewnętrzne mogą zapewniać dodatkowe funkcje.
 
-Porównanie opiera się na aktualnej dokumentacji i repozytoriach projektów:
+MineOS SvelteKit, Crafty Controller i MineOS Node umożliwiają ogólne planowanie zadań. JustVoxel obecnie obsługuje harmonogram kopii zapasowych, a szersze planowanie uwzględnia w [planie rozwoju](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [kod źródłowy](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Sprawdzone źródła oficjalne
 
-Jeśli któraś pozycja jest nieaktualna lub niesprawiedliwa, otwórz zgłoszenie w repozytorium. Mile widziane są również poprawki, po których JustVoxel wypadnie mniej korzystnie.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Wydania](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Kod źródłowy](https://gitlab.com/crafty-controller/crafty-4) · [Harmonogram zadań](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Zarządzanie kopiami zapasowymi](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhooki](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Instalacja w macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Tworzenie serwera Minecraft](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Dokumentacja](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Jeśli któryś wpis jest nieścisły, nieaktualny lub niesprawiedliwy, otwórz zgłoszenie. Mile widziane są również poprawki, po których JustVoxel wypada gorzej.
 
 ## 📚 Dokumentacja
 

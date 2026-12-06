@@ -368,34 +368,40 @@ OS のアップデートは、Minecraft のバージョンや、サーバーソ�
 
 ## 📊 JustVoxel とほかのプロジェクトの比較
 
-JustVoxel は、**OS と Minecraft の管理機能をひとつのアプライアンスにまとめた**プロジェクトです。この点が、従来の Minecraft 管理パネルと異なります。
+JustVoxel は、OS と Minecraft の管理機能を、システムイメージで管理する一つのアプライアンスに統合しています。MineOS Node も、Debian をベースとする従来型の TurnKey アプライアンスを提供しています。下の表には、アプライアンス形式とアプリケーション形式の導入方法を掲載しています。
 
-| 機能 | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| 機能 | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Minecraft 専用アプライアンスとして完結する OS | ⭐ | — | — | — |
+| 導入形態 | ⭐ イミュータブルなアプライアンス OS | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | 複数の Minecraft サーバー | ✅ | ✅ | ✅ | ✅ |
-| Java と Bedrock のサーバーに対応 | ✅ | ✅ | ✅ | 🟡 Java と旧来の PocketMine に対応 |
-| 案内に沿ってプラグインや MOD を探す機能 | ✅ Modrinth、Hangar、CurseForge | ✅ Modrinth、CurseForge | — | — |
-| ホストのネットワーク、ストレージ、OS の管理 | ⭐ | — | — | — |
-| プライベートアクセス・ゲームトンネルの連携 | ⭐ 4 種類 | — | — | — |
-| MCP・REST による AI・自動化ゲートウェイ | ⭐ | — | — | — |
-| 標準の Telegram・Discord 管理機能 | ⭐ | — | — | — |
+| Java と Bedrock | ✅ | ✅ | ✅ | 🟡 Java ＋ 旧版の PocketMine |
+| ガイド付きのプラグイン・MOD 検索 | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| 統合型 Minecraft プロキシ管理 | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 BungeeCord 対応 |
+| バックアップと復元 | ✅ | ✅ | ✅ | ✅ |
+| 汎用タスクのスケジュール設定 | 🟡 定期バックアップ | ✅ | ✅ | ✅ |
+| ホストのネットワークとストレージの管理 | ⭐ | — | — | — |
+| 統合型のプライベートアクセスとゲーム用トンネル | ⭐ 4 つのプロバイダー | — | — | — |
+| ルーターのポート転送管理 | ⭐ MikroTik RouterOS | — | — | — |
+| UPS の管理と保護 | ⭐ NUT | — | — | — |
+| 組み込みの対話型メッセージングボット | ⭐ Telegram, Discord | 🟡 Webhook による Discord 通知 | 🟡 Webhook 通知 | — |
+| AI・自動化ゲートウェイ（MCP + REST） | ⭐ | — | — | — |
 | ノート PC のふたと画面の制御 | ✅ HWS | — | — | — |
-| イメージ単位で管理する変更不可の OS のアップデート | ✅ | — | — | — |
-| ターミナル管理インターフェース | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| インストール形態 | 完結した bootc アプライアンス | Docker / Compose アプリケーション | Docker、Linux、Windows で動作する管理パネル | Linux / BSD で動作する Node.js アプリケーション |
+| イミュータブルなホスト OS の更新 | ⭐ bootc | — | — | — |
+| ターミナル管理インターフェース | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft サーバーのコンソール | ✅ CLI |
 
-⭐ 特長 &nbsp;•&nbsp; ✅ 対応 &nbsp;•&nbsp; 🟡 一部対応・旧来の機能 &nbsp;•&nbsp; — 確認したプロジェクトの主要ドキュメントに記載なし
+⭐ 特徴的な機能 &nbsp;•&nbsp; ✅ 対応 &nbsp;•&nbsp; 🟡 一部対応または関連機能あり &nbsp;•&nbsp; — 確認した主要プロジェクト文書では裏付けが取れていない
 
-**比較の最終確認日：2026 年 11 月 16 日。** この比較は、各プロジェクトの用途の違いを示すためのものです。自分で管理したい OS がすでにある場合、Minecraft 管理アプリケーションの MineOS や Crafty は有力な選択肢です。JustVoxel は、Minecraft の管理パネルと**その基盤となるサーバーアプライアンス**をひとつの製品として管理したい人向けです。
+**比較の最終確認日：2026 年 12 月 6 日。** 各プロジェクトの公式文書とリポジトリをもとに比較しています。実機を使った比較検証は行っていません。外部ツールによって追加の機能を利用できる場合があります。
 
-比較には、各プロジェクトの現行ドキュメントとリポジトリを使用しています。
+MineOS SvelteKit、Crafty Controller、MineOS Node は、汎用タスクのスケジュール設定に対応しています。JustVoxel は現在、定期バックアップに対応しており、より幅広いスケジュール設定を[ロードマップ](../docs/ROADMAP.md#scheduling)に掲載しています。
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [ソースコード](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+参照した公式資料
 
-比較に古い情報や公平でない記述があれば、Issue を作成してください。JustVoxel に不利になる訂正も歓迎します。
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [リリース](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [ソースコード](https://gitlab.com/crafty-controller/crafty-4) · [タスクスケジューラー](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [バックアップ管理](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhook](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [macOS へのインストール](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Minecraft サーバーの作成](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [ドキュメント](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+比較表に不正確な記述、古い情報、不公平な記述があれば、Issue を作成してください。JustVoxel に不利になる訂正も歓迎します。
 
 ## 📚 ドキュメント
 

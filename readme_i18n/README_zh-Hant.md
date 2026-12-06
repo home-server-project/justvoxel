@@ -368,34 +368,40 @@ JustVoxel 採用映像管理，建構於 Home Server Base 10／AlmaLinux 10 之�
 
 ## 📊 JustVoxel 和其他專案有何差異？
 
-JustVoxel 與傳統 Minecraft 控制面板是不同類型的專案。它將**作業系統和 Minecraft 管理層整合成一套伺服器系統**。
+JustVoxel 將作業系統與 Minecraft 管理層整合到一套透過系統映像管理的專用伺服器系統中。MineOS Node 也提供以 Debian 為基礎的傳統 TurnKey 專用伺服器系統。下表涵蓋專用系統和應用程式兩類部署方式。
 
-| 功能 | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| 功能 | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| 完整的 Minecraft 伺服器作業系統 | ⭐ | — | — | — |
+| 部署方式 | ⭐ 不可變的專用伺服器作業系統 | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | 多個 Minecraft 伺服器 | ✅ | ✅ | ✅ | ✅ |
-| 支援 Java 和 Bedrock 伺服器 | ✅ | ✅ | ✅ | 🟡 支援 Java 和舊版 PocketMine |
-| 引導探索外掛與模組 | ✅ Modrinth、Hangar、CurseForge | ✅ Modrinth、CurseForge | — | — |
-| 主機網路、儲存與作業系統管理 | ⭐ | — | — | — |
-| 整合私人存取與遊戲隧道 | ⭐ 4 種選項 | — | — | — |
-| MCP + REST AI 與自動化閘道 | ⭐ | — | — | — |
-| 原生 Telegram 與 Discord 管理 | ⭐ | — | — | — |
-| 筆記型電腦上蓋和螢幕控制 | ✅ HWS | — | — | — |
-| 以映像管理的不可變作業系統更新 | ✅ | — | — | — |
-| 終端機管理介面 | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| 安裝方式 | 完整的 bootc 伺服器系統 | Docker / Compose 應用程式 | 在 Docker、Linux 或 Windows 上執行的控制面板 | 在 Linux/BSD 上執行的 Node.js 應用程式 |
+| Java 和 Bedrock | ✅ | ✅ | ✅ | 🟡 Java + 舊版 PocketMine |
+| 引導式外掛與模組搜尋 | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| 整合式 Minecraft 代理伺服器管理 | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 支援 BungeeCord |
+| 備份與還原 | ✅ | ✅ | ✅ | ✅ |
+| 通用工作排程 | 🟡 排程備份 | ✅ | ✅ | ✅ |
+| 主機網路與儲存空間管理 | ⭐ | — | — | — |
+| 整合式私人存取與遊戲通道 | ⭐ 4 家服務供應商 | — | — | — |
+| 路由器連接埠轉送管理 | ⭐ MikroTik RouterOS | — | — | — |
+| UPS 管理與保護 | ⭐ NUT | — | — | — |
+| 原生互動式訊息機器人 | ⭐ Telegram, Discord | 🟡 透過 Webhook 傳送 Discord 通知 | 🟡 Webhook 通知 | — |
+| AI 與自動化閘道（MCP + REST） | ⭐ | — | — | — |
+| 筆電上蓋與螢幕控制 | ✅ HWS | — | — | — |
+| 不可變主機作業系統更新 | ⭐ bootc | — | — | — |
+| 終端機管理介面 | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft 伺服器主控台 | ✅ CLI |
 
-⭐ 特色功能 &nbsp;•&nbsp; ✅ 支援 &nbsp;•&nbsp; 🟡 部分支援或舊版支援 &nbsp;•&nbsp; — 查閱的專案核心文件未提及
+⭐ 特色功能 &nbsp;•&nbsp; ✅ 支援 &nbsp;•&nbsp; 🟡 部分支援或具備相關功能 &nbsp;•&nbsp; — 查閱的專案核心文件未能證實
 
-**上次檢視比較內容：2026 年 11 月 16 日。** 這項比較無意將其他專案一概評為「不好」。如果你已有想自行管理的作業系統，MineOS 和 Crafty 都可以是很好的 Minecraft 管理工具。JustVoxel 適合希望將 Minecraft 面板**連同底層的伺服器系統**一起管理的人。
+**比較最後審閱於 2026 年 12 月 6 日。** 本比較依據各專案的官方文件與程式碼儲存庫，未進行實際操作或效能評測。外部工具可能提供額外功能。
 
-這項比較以各專案當時的文件和儲存庫為依據：
+MineOS SvelteKit、Crafty Controller 和 MineOS Node 均提供通用工作排程。JustVoxel 目前支援排程備份，更廣泛的排程功能已列入[開發藍圖](../docs/ROADMAP.md#scheduling)。
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [原始碼](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+已查閱的官方來源
 
-如果任何比較項目已過時或有失公允，歡迎提出議題。即使更正後對 JustVoxel 較不利，也歡迎提出。
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [發行版本](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [原始碼](https://gitlab.com/crafty-controller/crafty-4) · [工作排程器](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [備份管理員](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhook](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [在 macOS 上安裝](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [建立 Minecraft 伺服器](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [文件](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+如果發現比較內容不正確、過時或不公平，請提出議題。即使修正會讓 JustVoxel 在比較中表現得較差，也歡迎提出。
 
 ## 📚 文件
 

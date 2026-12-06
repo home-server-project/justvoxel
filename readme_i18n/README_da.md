@@ -368,34 +368,40 @@ Du kan derfor opdatere JustVoxel og beholde din Minecraft-version. Du kan også 
 
 ## 📊 Hvordan klarer JustVoxel sig i sammenligningen?
 
-JustVoxel adskiller sig fra traditionelle Minecraft-kontrolpaneler ved at samle **operativsystemet og administrationen af Minecraft i ét serversystem**.
+JustVoxel samler operativsystemet og Minecraft-administrationen i én appliance, der administreres via systemimages. MineOS Node tilbyder også en traditionel TurnKey-appliance baseret på Debian. Tabellen viser installationsmuligheder for både appliances og applikationer.
 
-| Funktion | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Funktion | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Komplet operativsystem til Minecraft-servere | ⭐ | — | — | — |
+| Implementeringsmodel | ⭐ Uforanderligt operativsystem til en appliance | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Flere Minecraft-servere | ✅ | ✅ | ✅ | ✅ |
-| Understøttelse af Java- og Bedrock-servere | ✅ | ✅ | ✅ | 🟡 Java og ældre PocketMine-understøttelse |
-| Vejledt søgning efter plugins og mods | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Administration af værtens netværk, lager og operativsystem | ⭐ | — | — | — |
-| Integreret privat adgang og spiltunneler | ⭐ 4 muligheder | — | — | — |
-| MCP- og REST-gateway til AI og automatisering | ⭐ | — | — | — |
-| Indbygget administration via Telegram og Discord | ⭐ | — | — | — |
-| Indstillinger for låg og skærm på bærbare | ✅ HWS | — | — | — |
-| Imagebaserede opdateringer af et uforanderligt operativsystem | ✅ | — | — | — |
-| Administration fra terminalen | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Installationsmodel | Komplet bootc-serversystem | Docker-/Compose-program | Kontrolpanel i Docker eller på Linux eller Windows | Node.js-program på Linux/BSD |
+| Java og Bedrock | ✅ | ✅ | ✅ | 🟡 Java + understøttelse af ældre PocketMine-versioner |
+| Guidet søgning efter plugins og mods | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| Integreret administration af Minecraft-proxyer | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Understøttelse af BungeeCord |
+| Sikkerhedskopiering og gendannelse | ✅ | ✅ | ✅ | ✅ |
+| Generel opgaveplanlægning | 🟡 Planlagte sikkerhedskopier | ✅ | ✅ | ✅ |
+| Administration af værtens netværk og lager | ⭐ | — | — | — |
+| Integreret privat adgang og tunneler til spil | ⭐ 4 udbydere | — | — | — |
+| Administration af portvideresendelse på routeren | ⭐ MikroTik RouterOS | — | — | — |
+| UPS-administration og -beskyttelse | ⭐ NUT | — | — | — |
+| Indbyggede interaktive beskedbots | ⭐ Telegram, Discord | 🟡 Discord-notifikationer via webhooks | 🟡 Notifikationer via webhooks | — |
+| Gateway til AI og automatisering (MCP + REST) | ⭐ | — | — | — |
+| Styring af låg og skærm på bærbare computere | ✅ HWS | — | — | — |
+| Opdateringer til værtens uforanderlige operativsystem | ⭐ bootc | — | — | — |
+| Administrationsgrænseflade i terminalen | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft-serverkonsol | ✅ CLI |
 
-⭐ særlig styrke &nbsp;•&nbsp; ✅ understøttet &nbsp;•&nbsp; 🟡 delvis eller ældre understøttelse &nbsp;•&nbsp; — fremgår ikke af den gennemgåede dokumentation for projektets kernefunktioner
+⭐ særlig funktion &nbsp;•&nbsp; ✅ understøttet &nbsp;•&nbsp; 🟡 delvis eller beslægtet funktionalitet &nbsp;•&nbsp; — ikke bekræftet i den gennemgåede projektdokumentation
 
-**Sammenligningen blev senest gennemgået den 16. november 2026.** Formålet er at vise, hvad de forskellige projekter tilbyder. MineOS og Crafty er programmer til Minecraft-administration og kan være gode valg, hvis du allerede har et operativsystem, du selv vil administrere. JustVoxel henvender sig til dig, der vil administrere Minecraft-kontrolpanelet **og det underliggende serversystem** som ét produkt.
+**Sammenligningen blev senest gennemgået den 6. december 2026.** Den bygger på projekternes officielle dokumentation og kodearkiver. Der indgår ingen praktiske sammenligningstest. Eksterne værktøjer kan tilbyde yderligere funktioner.
 
-Sammenligningen bygger på projekternes aktuelle dokumentation og kildekodearkiver.
+MineOS SvelteKit, Crafty Controller og MineOS Node tilbyder generel opgaveplanlægning. JustVoxel understøtter i dag planlagte sikkerhedskopier og har bredere opgaveplanlægning på sin [udviklingsplan](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [Kildekode](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Gennemgåede officielle kilder
 
-Opret gerne en sag, hvis en oplysning i sammenligningen er forældet eller giver et skævt billede. Rettelser er også velkomne, hvis de stiller JustVoxel dårligere i sammenligningen.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Udgivelser](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Kildekode](https://gitlab.com/crafty-controller/crafty-4) · [Opgaveplanlægning](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Administration af sikkerhedskopier](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhooks](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Installation på macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Oprettelse af Minecraft-servere](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Dokumentation](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Hvis noget i sammenligningen er forkert, forældet eller urimeligt, så opret gerne en sag. Rettelser, der får JustVoxel til at klare sig dårligere i sammenligningen, er også velkomne.
 
 ## 📚 Dokumentation
 

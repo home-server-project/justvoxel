@@ -368,34 +368,40 @@ Dengan begitu, pembaruan perangkat tidak diam-diam mengubah versi Minecraft. Per
 
 ## 📊 Bagaimana JustVoxel dibandingkan dengan proyek lain?
 
-JustVoxel memiliki cakupan berbeda dari panel kontrol Minecraft tradisional karena **sistem operasi dan pengelolaan Minecraft terintegrasi dalam satu produk**.
+JustVoxel menyatukan sistem operasi dan pengelolaan Minecraft dalam satu perangkat server yang dikelola melalui image sistem. MineOS Node juga menawarkan perangkat server TurnKey konvensional berbasis Debian. Tabel mencakup opsi pemasangan perangkat server dan aplikasi.
 
-| Kemampuan | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Kemampuan | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| OS lengkap untuk perangkat server Minecraft | ⭐ | — | — | — |
+| Model penerapan | ⭐ Sistem operasi imutabel untuk perangkat server | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Beberapa server Minecraft | ✅ | ✅ | ✅ | ✅ |
-| Dukungan server Java + Bedrock | ✅ | ✅ | ✅ | 🟡 Dukungan Java + PocketMine versi lama |
-| Pencarian plugin dan mod dengan panduan | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Pengelolaan jaringan, penyimpanan, dan OS host | ⭐ | — | — | — |
-| Akses privat / terowongan game terintegrasi | ⭐ 4 opsi | — | — | — |
-| Gateway MCP + REST untuk AI dan otomatisasi | ⭐ | — | — | — |
-| Pengelolaan melalui integrasi bawaan Telegram + Discord | ⭐ | — | — | — |
-| Kontrol penutup dan layar laptop | ✅ HWS | — | — | — |
-| Pembaruan OS imutabel melalui citra sistem | ✅ | — | — | — |
-| Antarmuka pengelolaan terminal | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Model instalasi | Sistem bootc siap pakai | Aplikasi Docker / Compose | Panel kontrol di Docker, Linux, atau Windows | Aplikasi Node.js di Linux/BSD |
+| Java dan Bedrock | ✅ | ✅ | ✅ | 🟡 Java + dukungan PocketMine versi lama |
+| Pencarian plugin dan mod terpandu | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| Pengelolaan proxy Minecraft terintegrasi | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Dukungan BungeeCord |
+| Pencadangan dan pemulihan | ✅ | ✅ | ✅ | ✅ |
+| Penjadwalan tugas umum | 🟡 Pencadangan terjadwal | ✅ | ✅ | ✅ |
+| Administrasi jaringan dan penyimpanan host | ⭐ | — | — | — |
+| Akses privat dan terowongan gim terintegrasi | ⭐ 4 penyedia | — | — | — |
+| Pengelolaan penerusan port router | ⭐ MikroTik RouterOS | — | — | — |
+| Pengelolaan dan perlindungan UPS | ⭐ NUT | — | — | — |
+| Bot perpesanan interaktif bawaan | ⭐ Telegram, Discord | 🟡 Notifikasi Discord melalui webhook | 🟡 Notifikasi melalui webhook | — |
+| Gerbang untuk AI dan otomatisasi (MCP + REST) | ⭐ | — | — | — |
+| Kontrol tutup dan layar laptop | ✅ HWS | — | — | — |
+| Pembaruan sistem operasi host yang imutabel | ⭐ bootc | — | — | — |
+| Antarmuka administrasi di terminal | ✅ mjust | ✅ CLI/TUI | 🟡 Konsol server Minecraft | ✅ CLI |
 
-⭐ unggulan &nbsp;•&nbsp; ✅ didukung &nbsp;•&nbsp; 🟡 sebagian/versi lama &nbsp;•&nbsp; — tidak tercakup dalam dokumentasi inti proyek yang ditinjau
+⭐ fitur unggulan &nbsp;•&nbsp; ✅ didukung &nbsp;•&nbsp; 🟡 fitur sebagian atau terkait &nbsp;•&nbsp; — belum terkonfirmasi dalam dokumentasi inti proyek yang ditinjau
 
-**Perbandingan terakhir ditinjau pada 16 November 2026.** Setiap proyek memiliki kegunaannya masing-masing. MineOS dan Crafty dapat menjadi pilihan yang sangat baik untuk mengelola Minecraft jika Anda sudah memiliki sistem operasi yang ingin Anda kelola sendiri. JustVoxel ditujukan bagi pengguna yang ingin panel Minecraft **dan sistem server yang menjalankannya** dikelola sebagai satu produk.
+**Perbandingan terakhir ditinjau pada 6 Desember 2026.** Perbandingan ini didasarkan pada dokumentasi dan repositori resmi proyek. Perbandingan ini tidak mencakup uji banding langsung. Alat eksternal dapat menyediakan kemampuan tambahan.
 
-Perbandingan ini mengacu pada dokumentasi dan repositori terbaru dari proyek-proyek berikut.
+MineOS SvelteKit, Crafty Controller, dan MineOS Node menyediakan penjadwalan tugas umum. JustVoxel saat ini mendukung pencadangan terjadwal dan mencantumkan penjadwalan yang lebih luas dalam [peta jalan](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [kode sumber](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Sumber resmi yang ditinjau
 
-Jika ada bagian perbandingan yang sudah tidak berlaku atau kurang adil, silakan buka isu. Koreksi tetap kami terima meskipun membuat JustVoxel tampak kurang unggul.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Rilis](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Kode sumber](https://gitlab.com/crafty-controller/crafty-4) · [Penjadwal tugas](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Pengelola cadangan](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhook](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Pemasangan di macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Pembuatan server Minecraft](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Dokumentasi](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Jika ada informasi yang tidak akurat, kedaluwarsa, atau tidak adil, silakan buka laporan. Koreksi yang membuat JustVoxel tampak kurang baik dalam perbandingan juga kami sambut.
 
 ## 📚 Dokumentasi
 

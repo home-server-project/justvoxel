@@ -368,34 +368,40 @@ JustVoxel 是一套通过镜像管理的专用系统，基于 Home Server Base 1
 
 ## 📊 JustVoxel 与其他项目有何不同？
 
-JustVoxel 与传统 Minecraft 控制面板的定位不同：**操作系统与 Minecraft 管理层共同组成一套专用系统**。
+JustVoxel 将操作系统与 Minecraft 管理层整合到一套通过系统镜像管理的专用服务器系统中。MineOS Node 也提供基于 Debian 的传统 TurnKey 专用服务器系统。下表涵盖专用系统和应用程序两类部署方式。
 
-| 功能 | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| 功能 | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| 完整的 Minecraft 专用操作系统 | ⭐ | — | — | — |
-| 多台 Minecraft 服务器 | ✅ | ✅ | ✅ | ✅ |
-| Java 版和基岩版服务器支持 | ✅ | ✅ | ✅ | 🟡 支持 Java 版及旧版 PocketMine |
-| 引导式插件和模组查找 | ✅ Modrinth、Hangar、CurseForge | ✅ Modrinth、CurseForge | — | — |
-| 宿主机网络、存储与操作系统管理 | ⭐ | — | — | — |
-| 集成私有访问和游戏隧道 | ⭐ 4 种方案 | — | — | — |
-| MCP + REST AI 与自动化网关 | ⭐ | — | — | — |
-| 原生 Telegram 和 Discord 管理功能 | ⭐ | — | — | — |
-| 笔记本合盖行为和屏幕控制 | ✅ HWS | — | — | — |
-| 基于镜像的不可变操作系统更新 | ✅ | — | — | — |
-| 终端管理界面 | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| 安装方式 | 完整的 bootc 专用系统 | Docker / Compose 应用 | 运行在 Docker、Linux 或 Windows 上的控制面板 | 运行在 Linux/BSD 上的 Node.js 应用 |
+| 部署方式 | ⭐ 不可变的专用服务器操作系统 | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
+| 多个 Minecraft 服务器 | ✅ | ✅ | ✅ | ✅ |
+| Java 和 Bedrock | ✅ | ✅ | ✅ | 🟡 Java + 旧版 PocketMine |
+| 引导式插件与模组查找 | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
+| 集成的 Minecraft 代理管理 | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 支持 BungeeCord |
+| 备份与恢复 | ✅ | ✅ | ✅ | ✅ |
+| 通用任务调度 | 🟡 定时备份 | ✅ | ✅ | ✅ |
+| 主机网络与存储管理 | ⭐ | — | — | — |
+| 集成的私有访问与游戏隧道 | ⭐ 4 家服务提供商 | — | — | — |
+| 路由器端口转发管理 | ⭐ MikroTik RouterOS | — | — | — |
+| UPS 管理与保护 | ⭐ NUT | — | — | — |
+| 原生交互式消息机器人 | ⭐ Telegram, Discord | 🟡 通过 Webhook 发送 Discord 通知 | 🟡 Webhook 通知 | — |
+| AI 与自动化网关（MCP + REST） | ⭐ | — | — | — |
+| 笔记本电脑合盖与屏幕控制 | ✅ HWS | — | — | — |
+| 不可变主机操作系统更新 | ⭐ bootc | — | — | — |
+| 终端管理界面 | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft 服务器控制台 | ✅ CLI |
 
-⭐ 特色功能 &nbsp;•&nbsp; ✅ 支持 &nbsp;•&nbsp; 🟡 部分支持或仅支持旧版 &nbsp;•&nbsp; — 所查阅的项目核心文档未涵盖
+⭐ 特色功能 &nbsp;•&nbsp; ✅ 支持 &nbsp;•&nbsp; 🟡 部分支持或具备相关功能 &nbsp;•&nbsp; — 查阅的项目核心文档未能证实
 
-**对比信息最后核对日期：2026 年 11 月 16 日。** 这份对比并非要否定其他项目。如果你已有操作系统，并希望自行管理，MineOS 和 Crafty 都可能是很合适的 Minecraft 管理应用。JustVoxel 面向希望将 Minecraft 面板**连同底层服务器系统**作为一个产品统一管理的用户。
+**比较最后审阅于 2026 年 12 月 6 日。** 本比较依据各项目的官方文档和代码仓库，未进行实际操作或基准测试。外部工具可能提供额外功能。
 
-对比依据为各项目当前的文档和代码仓库：
+MineOS SvelteKit、Crafty Controller 和 MineOS Node 均提供通用任务调度。JustVoxel 目前支持定时备份，更广泛的调度功能已列入[路线图](../docs/ROADMAP.md#scheduling)。
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [源代码](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+已查阅的官方来源
 
-如果对比内容已经过时或有失公允，请提交 issue。即使更正后的对比对 JustVoxel 不利，我们也同样欢迎。
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [发布版本](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [源代码](https://gitlab.com/crafty-controller/crafty-4) · [任务调度器](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [备份管理器](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhook](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [在 macOS 上安装](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [创建 Minecraft 服务器](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [文档](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+如果发现比较内容不准确、过时或不公平，请提交议题。即使修正会让 JustVoxel 在比较中表现得更逊色，也欢迎提出。
 
 ## 📚 文档
 

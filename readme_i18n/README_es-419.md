@@ -368,34 +368,40 @@ Así, actualizar el equipo no cambia silenciosamente tu versión de Minecraft, y
 
 ## 📊 ¿Cómo se compara JustVoxel con otros proyectos?
 
-JustVoxel se diferencia de un panel de control tradicional de Minecraft porque **el sistema operativo y las herramientas de administración de Minecraft forman un solo producto**.
+JustVoxel integra el sistema operativo y la administración de Minecraft en un solo sistema dedicado que se administra mediante imágenes. MineOS Node también ofrece un sistema dedicado TurnKey convencional basado en Debian. La tabla incluye opciones de instalación tanto para sistemas dedicados como para aplicaciones.
 
-| Función | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Función | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Sistema operativo completo dedicado a Minecraft | ⭐ | — | — | — |
+| Modelo de implementación | ⭐ Sistema operativo inmutable para un equipo dedicado | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Varios servidores de Minecraft | ✅ | ✅ | ✅ | ✅ |
-| Compatibilidad con servidores Java y Bedrock | ✅ | ✅ | ✅ | 🟡 Java y compatibilidad heredada con PocketMine |
+| Java y Bedrock | ✅ | ✅ | ✅ | 🟡 Java + compatibilidad con versiones antiguas de PocketMine |
 | Búsqueda guiada de plugins y mods | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Administración de la red, el almacenamiento y el sistema operativo del equipo | ⭐ | — | — | — |
-| Acceso privado y túneles para juegos integrados | ⭐ 4 opciones | — | — | — |
-| Puerta de enlace MCP y REST para IA y automatización | ⭐ | — | — | — |
-| Administración integrada mediante Telegram y Discord | ⭐ | — | — | — |
+| Administración integrada de proxies de Minecraft | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 Compatibilidad con BungeeCord |
+| Copias de seguridad y restauración | ✅ | ✅ | ✅ | ✅ |
+| Programación general de tareas | 🟡 Copias de seguridad programadas | ✅ | ✅ | ✅ |
+| Administración de la red y el almacenamiento del equipo | ⭐ | — | — | — |
+| Acceso privado y túneles para juegos integrados | ⭐ 4 proveedores | — | — | — |
+| Administración del reenvío de puertos del router | ⭐ MikroTik RouterOS | — | — | — |
+| Administración y protección por UPS | ⭐ NUT | — | — | — |
+| Bots de mensajería interactivos nativos | ⭐ Telegram, Discord | 🟡 Notificaciones de Discord mediante webhooks | 🟡 Notificaciones mediante webhooks | — |
+| Pasarela para IA y automatización (MCP + REST) | ⭐ | — | — | — |
 | Controles de tapa y pantalla para laptops | ✅ HWS | — | — | — |
-| Actualizaciones del sistema operativo inmutable mediante imágenes | ✅ | — | — | — |
-| Interfaz de administración para la terminal | ✅ mjust | ✅ CLI/TUI de mineos | — | ✅ CLI |
-| Modelo de instalación | Sistema dedicado completo con bootc | Aplicación Docker / Compose | Panel de control en Docker, Linux o Windows | Aplicación Node.js en Linux/BSD |
+| Actualizaciones del sistema operativo inmutable del equipo | ⭐ bootc | — | — | — |
+| Interfaz de administración en la terminal | ✅ mjust | ✅ CLI/TUI | 🟡 Consola del servidor de Minecraft | ✅ CLI |
 
-⭐ función destacada &nbsp;•&nbsp; ✅ compatible &nbsp;•&nbsp; 🟡 compatibilidad parcial o heredada &nbsp;•&nbsp; — no figura en la documentación principal del proyecto que se revisó
+⭐ función destacada &nbsp;•&nbsp; ✅ compatible &nbsp;•&nbsp; 🟡 función parcial o relacionada &nbsp;•&nbsp; — sin confirmar en la documentación principal revisada
 
-**Última revisión de la comparación: 16 de noviembre de 2026.** El objetivo no es descalificar a los demás proyectos. MineOS y Crafty son aplicaciones de administración de Minecraft que pueden ser excelentes opciones si ya tienes un sistema operativo que quieres administrar por tu cuenta. JustVoxel está pensado para quienes quieren administrar el panel de Minecraft **y el sistema que lo ejecuta** como un solo producto.
+**Última revisión de la comparación el 6 de diciembre de 2026.** La comparación se basa en la documentación y los repositorios oficiales de los proyectos. No incluye pruebas comparativas de uso real. Las herramientas externas pueden ofrecer funciones adicionales.
 
-La comparación se basa en la documentación y los repositorios actuales de los proyectos:
+MineOS SvelteKit, Crafty Controller y MineOS Node ofrecen programación general de tareas. JustVoxel permite programar copias de seguridad e incluye más opciones de programación en su [plan de desarrollo](../docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [código fuente](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Fuentes oficiales consultadas
 
-Si algún dato de la comparación está desactualizado o te parece injusto, abre una incidencia. También son bienvenidas las correcciones que dejen a JustVoxel en una posición menos favorable.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Versiones publicadas](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Código fuente](https://gitlab.com/crafty-controller/crafty-4) · [Programador de tareas](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Administrador de copias de seguridad](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhooks](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [Instalación en macOS](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Creación de servidores de Minecraft](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Documentación](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+Si algún dato de la comparación es incorrecto, está desactualizado o te parece injusto, abre un reporte. También son bienvenidas las correcciones que dejen a JustVoxel en una posición menos favorable.
 
 ## 📚 Documentación
 

@@ -54,6 +54,28 @@ See [AGENTS.md](AGENTS.md) for repository guidance.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for ways to contribute and what to verify before opening a pull request.
 
+### Preserve working functionality
+
+**Working functionality must remain working.**
+
+Bug fixes, repairs, new features, refactoring, and improvements must not break, remove, or unnecessarily alter existing working functionality.
+
+Changes must remain within their intended scope. Relevant regression testing must verify that affected existing functionality continues to work.
+
+If a proposed change requires modifying another established working feature, obtain explicit maintainer approval for that additional scope before proceeding.
+
+See [AGENTS.md](AGENTS.md#known-working-behavior) for the authoritative requirements.
+
+### Protected CurseForge integration
+
+The existing handling of CurseForge `allowModDistribution` is a protected JustVoxel product invariant.
+
+Contributors must not modify, override, reinterpret, or introduce new restrictions on this behavior without explicit maintainer approval.
+
+The existing artifact verification, compatibility checks, and installation safety mechanisms must remain intact.
+
+See [AGENTS.md](AGENTS.md#curseforge-distribution-permission-is-protected) for the authoritative development requirements.
+
 ## AI-assisted development
 
 AI-assisted development and contributions are welcome. Contributors are free to choose their preferred development tools, environment, and workflow.
