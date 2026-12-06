@@ -138,10 +138,31 @@ jv_remote_platform_digest() { [[ ${IMAGE_STATE:-current} != unavailable ]] && pr
 jv_normalize_arch() { printf amd64; }
 podman() {
     printf 'podman %s\n' "$*" >> "${RUNTIME_CALLS}"
+    local started='2026-09-16T17:20:00.000000000Z'
+    if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes ]]; then
+        started='2026-12-05T23:53:33.182032963-05:00'
+        if [[ $# == 4 && $1 == inspect && $2 == --type && $3 == container ]]; then
+            [[ ${SERVICE_STATUS:-1} == 0 || ${RETAINED_CONTAINER:-no} == yes ]] || return 1
+            local number=7 running=false
+            [[ $4 == minecraft-jv-aaaaaa || $4 == "$(printf '%064d' 7)" ]] || return 1
+            [[ ${SERVICE_STATUS:-1} != 0 ]] || running=true
+            if [[ $4 == minecraft-jv-aaaaaa && -f ${STATUS_FIXTURE_DIR}/container-changed ]]; then
+                case "${CONTAINER_CHANGE:-}" in
+                    replaced) number=9 ;;
+                    restarted) started='2026-12-05T23:53:34.182032963-05:00' ;;
+                    stopped) running=false ;;
+                esac
+            fi
+            jq -cn --arg id "$(printf '%064d' "${number}")" --arg started "${started}" --argjson running "${running}" \
+                '[{Id:$id,State:{StartedAt:$started,Running:$running}}]'
+            return
+        fi
+    fi
     if [[ $* == "inspect --type container --format {{.Id}} {{.State.StartedAt}} {{.State.Running}} minecraft-jv-aaaaaa" ]]; then
         local running=false
         [[ ${SERVICE_STATUS:-1} != 0 ]] || running=true
-        printf '%064d 2026-09-16T17:20:00.000000000Z %s\n' 7 "${running}"
+        if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes ]]; then started='2026-12-05 23:53:33.182032963 -0500 EST'; fi
+        printf '%064d %s %s\n' 7 "${started}" "${running}"
         return
     fi
     if [[ $* == "inspect --type container --format {{.Id}} minecraft-jv-aaaaaa" ]]; then
@@ -150,11 +171,12 @@ podman() {
         return
     fi
     if [[ $* == "inspect --type container --format {{.State.StartedAt}} $(printf '%064d' 7)" ]]; then
-        printf '%s\n' '2026-09-16T17:20:00.000000000Z'
+        if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes ]]; then started='2026-12-05 23:53:33.182032963 -0500 EST'; fi
+        printf '%s\n' "${started}"
         return
     fi
     if [[ $1 == logs ]]; then
-        [[ $* == "logs --since 2026-09-16T17:20:00.000000000Z --tail 4096 $(printf '%064d' 7)" ]] || return 1
+        [[ $* == "logs --since ${started} --tail 4096 $(printf '%064d' 7)" ]] || return 1
         printf '%s\n' "${CONTAINER_BANNER:-}"
         return
     fi
@@ -190,6 +212,13 @@ journalctl() {
     local number=8
     if [[ ${SERVICE_STATUS:-1} == 0 || ${RETAINED_CONTAINER:-no} == yes ]]; then number=7; fi
     [[ ${*: -1} == "CONTAINER_ID_FULL=$(printf '%064d' "${number}")" ]] || return 1
+    if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes && ${number} == 7 ]]; then
+        if [[ " $* " != *' --since 2026-12-06 04:53:33.182032 UTC '* ]]; then
+            printf '%s\n' "${STALE_JOURNAL_BANNER:-}"
+            return
+        fi
+        [[ -z ${CONTAINER_CHANGE:-} ]] || touch "${STATUS_FIXTURE_DIR}/container-changed"
+    fi
     printf '%s\n' "${JOURNAL_BANNER:-}"
 }
 fixture_versions() {
@@ -837,6 +866,7 @@ fi
 
 # Native Bedrock startup evidence is scoped to the selected container or its
 # retained journal. No Java startup log, publisher or managed component is used.
+export BEDROCK_TIMESTAMP_FIXTURE=yes
 set_fixture_runtime bedrock 1.26.48.1
 jq -c '.runtime.bedrock_enabled=false' "${config}" > "${fixture_dir}/bedrock-config"
 cat "${fixture_dir}/bedrock-config" > "${config}"
@@ -860,6 +890,7 @@ check_bedrock_status() {
     ! grep -q '^systemctl start' "${RUNTIME_CALLS}"
     if [[ ${service} == 0 || ${RETAINED_CONTAINER:-no} == yes ]]; then
         grep -Fq "CONTAINER_ID_FULL=$(printf '%064d' 7)" "${RUNTIME_CALLS}"
+        grep -Fq -- '--since 2026-12-06 04:53:33.182032 UTC' "${RUNTIME_CALLS}"
     else
         grep -Fq "CONTAINER_ID_FULL=$(printf '%064d' 8)" "${RUNTIME_CALLS}"
     fi
@@ -872,14 +903,33 @@ check_bedrock_status 0 '' '' 1.26.51.1
 check_bedrock_status 1 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50' 1.26.50 ''
 check_bedrock_status 0 '' 1.26.50 1.26.50 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50'
 RETAINED_CONTAINER=yes check_bedrock_status 1 '' 1.26.50 1.26.50 '[2026-09-16 17:20:43:532 INFO] Version: 1.26.50'
-running_version="$(SERVICE_STATUS=0 JOURNAL_BANNER='[2026-09-16 17:20:43:532 INFO] Version: 1.26.51.01' \
+live_bedrock_banner='[2026-12-05 23:53:33:634 INFO] Version: 1.26.66.1'
+live_bedrock_logs="${live_bedrock_banner}"$'\n[2026-12-05 23:53:35:432 INFO] Server started.'
+check_bedrock_status 0 '' 1.26.66.1 1.26.66.1 "${live_bedrock_logs}"
+running_version="$(SERVICE_STATUS=0 CONTAINER_BANNER="${live_bedrock_logs}" \
     bash "${fixture_dir}/status" --instance jv-aaaaaa --bedrock-running-version)"
-[[ ${running_version} == 1.26.51.01 ]]
+[[ ${running_version} == 1.26.66.1 ]]
+stale_bedrock_banner='[2026-12-05 23:53:33:100 INFO] Version: 1.26.65.1'
+STALE_JOURNAL_BANNER="${stale_bedrock_banner}" check_bedrock_status 0 '' '' 1.26.66.1
+if SERVICE_STATUS=0 STALE_JOURNAL_BANNER="${stale_bedrock_banner}" \
+    bash "${fixture_dir}/status" --instance jv-aaaaaa --bedrock-running-version; then
+    echo 'Bedrock running-version verification accepted a stale startup banner' >&2
+    exit 1
+fi
+for change in replaced restarted stopped; do
+    if SERVICE_STATUS=0 CONTAINER_CHANGE="${change}" JOURNAL_BANNER="${live_bedrock_banner}" \
+        bash "${fixture_dir}/status" --instance jv-aaaaaa --bedrock-running-version; then
+        echo "Bedrock running-version verification accepted a container that ${change}" >&2
+        exit 1
+    fi
+    rm -f "${fixture_dir}/container-changed"
+done
 if SERVICE_STATUS=1 RETAINED_CONTAINER=yes JOURNAL_BANNER='[2026-09-16 17:20:43:532 INFO] Version: 1.26.51.01' \
     bash "${fixture_dir}/status" --instance jv-aaaaaa --bedrock-running-version; then
     echo 'Bedrock running-version verification accepted a stopped container' >&2
     exit 1
 fi
+unset BEDROCK_TIMESTAMP_FIXTURE
 
 set_fixture_runtime paper "${OLDER}"
 jq -c '.runtime.bedrock_enabled=false | .preferred_version_policy="recommended"' "${config}" > "${fixture_dir}/preference-config"

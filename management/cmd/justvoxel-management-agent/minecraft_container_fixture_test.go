@@ -46,6 +46,9 @@ func newContainerImageFixture(t *testing.T, repository, channel, software, versi
 		policy, crossplay = "pinned", "false"
 	}
 	record := `{"schema_version":1,"runtime":{"id":"jv-a1b2c3","software":"` + software + `","image_tag":"` + channel + `","image_digest":"` + imageDigest + `","version":"` + version + `","version_policy":"` + policy + `","uid":1000,"gid":1000,"bedrock_enabled":` + crossplay + `},"storage":{"root":"/fixture","data_path":"/fixture/minecraft-instances/jv-a1b2c3/data"}}`
+	if software == "bedrock" {
+		record = strings.Replace(record, `"uid":1000,"gid":1000`, `"uid":1234,"gid":2345`, 1)
+	}
 	f.write("instances/jv-a1b2c3/config.json", record)
 	f.write("instances/jv-sibling/config.json", "sibling must remain identical")
 	common := `sleep(){
@@ -159,11 +162,12 @@ podman(){
    '{{.Id}}') printf fixture-container-id;;
    *) return 94;;esac;;
  exec)
-  [[ $2 == minecraft-jv-a1b2c3 && -n $(cat "$FIXTURE_ROOT/running") ]] || return 1
+  [[ -n $(cat "$FIXTURE_ROOT/running") ]] || return 1
   if [[ $FIXTURE_REPOSITORY == */minecraft-bedrock-server ]]; then
-   [[ $3 == send-command && ( $4 == stop || $4 == 'say Server shutting down in 60 seconds' ) ]]
+   [[ $# == 6 && $2 == --user && $3 == 1234:2345 && $4 == minecraft-jv-a1b2c3 && $5 == send-command &&
+      ( $6 == stop || $6 == 'say Server shutting down in 60 seconds' ) ]]
   else
-   [[ $3 == rcon-cli ]] || return 1
+   [[ $2 == minecraft-jv-a1b2c3 && $3 == rcon-cli ]] || return 1
    cat "$FIXTURE_ROOT/players"
   fi;;
  kill) return 0;;
@@ -752,7 +756,8 @@ func TestBedrockContainerUpdateUsesStartupRepairHandoff(t *testing.T) {
 		t.Fatal("Bedrock update used Java readiness or tried to repair before shutdown", calls)
 	}
 	for _, want := range []string{
-		"send-command stop", "systemctl --no-block stop", "flock -u 9",
+		"podman exec --user 1234:2345 minecraft-jv-a1b2c3 send-command say Server shutting down in 60 seconds",
+		"podman exec --user 1234:2345 minecraft-jv-a1b2c3 send-command stop", "systemctl --no-block stop", "flock -u 9",
 		"systemctl start", "Bedrock ExecStartPre repair", "flock 9", "agent instance-bedrock-verify-running jv-a1b2c3",
 	} {
 		_, remaining, found := strings.Cut(calls, want)

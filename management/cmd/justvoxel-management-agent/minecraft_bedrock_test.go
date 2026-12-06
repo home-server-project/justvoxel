@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -28,6 +29,10 @@ func nativeBedrockFixture(c minecraftInstanceRuntimeConfig) minecraftInstanceRun
 	c.Whitelist = false
 	c.EnforceWhitelist = false
 	return c
+}
+
+func bedrockConsoleFixturePrefix(c minecraftInstanceRuntimeConfig) []string {
+	return []string{"exec", "--user", fmt.Sprintf("%d:%d", c.UID, c.GID), "minecraft-" + c.ID, "send-command"}
 }
 func TestNativeBedrockRuntimeAndApplianceTimezone(t *testing.T) {
 	store, ctx, configs := instanceRuntimeFixture(t)
@@ -169,6 +174,7 @@ func TestNativeBedrockFirewallOwnershipAndRollback(t *testing.T) {
 func TestNativeBedrockLifecycleUsesSelectedInstanceAndGracefulStop(t *testing.T) {
 	f := newInstanceActivationFixture(t)
 	c := nativeBedrockFixture(f.configs[0])
+	c.UID, c.GID = 1234, 2345
 	c.BedrockTCPPort = instanceTestPort(t)
 	tcp, start, end, err := allocateNativeBedrock(nil, c.MaxPlayers, c.BedrockTCPPort, 0, 0)
 	if err != nil {
@@ -193,12 +199,17 @@ func TestNativeBedrockLifecycleUsesSelectedInstanceAndGracefulStop(t *testing.T)
 	}
 	base := f.backend.command
 	f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
-		if command == "podman" && len(args) >= 4 && args[0] == "exec" && args[2] == "send-command" {
-			if args[3] == "list" {
+		if command == "podman" && len(args) > 0 && args[0] == "exec" {
+			if len(args) != 6 || !reflect.DeepEqual(args[:5], []string{"exec", "--user", "1234:2345", "minecraft-" + c.ID, "send-command"}) {
+				t.Fatal("unexpected Bedrock console identity", args)
+			}
+			if args[5] == "list" {
 				queries++
-			} else if strings.HasPrefix(args[3], "say ") {
+			} else if args[5] == "help" {
+				return []byte("native console response"), nil
+			} else if strings.HasPrefix(args[5], "say ") {
 				warnings++
-			} else if args[3] == "stop" {
+			} else if args[5] == "stop" {
 				if online == "1" && (elapsed != time.Minute || warnings != 9) {
 					t.Fatal("native stop before countdown")
 				}
@@ -209,10 +220,10 @@ func TestNativeBedrockLifecycleUsesSelectedInstanceAndGracefulStop(t *testing.T)
 			return nil, nil
 		}
 		if command == "podman" && len(args) > 0 && args[0] == "logs" {
-			return []byte("[INFO] There are " + online + "/20 players online:"), nil
-		}
-		if command == "podman" && len(args) == 4 && args[2] == "rcon-cli" {
-			t.Fatal("Bedrock used Java RCON")
+			if len(args) != 6 || args[1] != "--since" || args[3] != "--tail" || args[5] != "minecraft-"+c.ID {
+				t.Fatal("expected bounded Bedrock player log query", args)
+			}
+			return []byte("[2026-12-06 00:04:27:055 INFO] There are " + online + "/10 players online:"), nil
 		}
 		if command == "podman" && len(args) > 0 && args[0] == "kill" {
 			t.Fatal("Bedrock received Java signal", args)
@@ -226,6 +237,9 @@ func TestNativeBedrockLifecycleUsesSelectedInstanceAndGracefulStop(t *testing.T)
 		return base(ctx, command, args...)
 	}
 	f.activateBoth()
+	if out, err := f.backend.rcon(context.Background(), c.ID, "help"); err != nil || string(out) != "native console response" {
+		t.Fatal("Bedrock console command failed", string(out), err)
+	}
 	oldBackend := instanceRuntimes
 	instanceRuntimes = f.backend
 	t.Cleanup(func() { instanceRuntimes = oldBackend })
@@ -344,7 +358,7 @@ func TestNativeBedrockStopFailureDoesNotStopService(t *testing.T) {
 	}
 	called := false
 	f.backend.command = func(_ context.Context, command string, args ...string) ([]byte, error) {
-		if command != "podman" || !reflect.DeepEqual(args, []string{"exec", "minecraft-" + id, "send-command", "stop"}) {
+		if command != "podman" || !reflect.DeepEqual(args, append(bedrockConsoleFixturePrefix(record.Runtime), "stop")) {
 			t.Fatal("native failure entered service stop or Java signal", command, args)
 		}
 		called = true

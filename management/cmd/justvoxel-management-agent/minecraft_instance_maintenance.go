@@ -58,15 +58,17 @@ func (b *instanceRuntimeBackend) rcon(ctx context.Context, id, command string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tool := "rcon-cli"
 	record, readErr := b.readRuntimeConfig(id)
 	if readErr != nil {
 		return nil, readErr
 	}
+	var out []byte
+	var err error
 	if record.Runtime.Software == "bedrock" {
-		tool = "send-command"
+		out, err = b.bedrockConsole(ctx, record.Runtime, command)
+	} else {
+		out, err = b.command(ctx, "podman", "exec", "minecraft-"+id, "rcon-cli", command)
 	}
-	out, err := b.command(ctx, "podman", "exec", "minecraft-"+id, tool, command)
 	if err != nil {
 		return nil, instanceRuntimeFailure("Instance console is unavailable.")
 	}
@@ -81,7 +83,7 @@ func (b *instanceRuntimeBackend) players(ctx context.Context, id string) (instan
 		return instancePlayers{ID: id, State: "unknown"}, err
 	}
 	if record.Runtime.Software == "bedrock" {
-		return b.bedrockPlayers(ctx, id)
+		return b.bedrockPlayers(ctx, record.Runtime)
 	}
 	out, err := b.rcon(ctx, id, "list")
 	if err != nil {

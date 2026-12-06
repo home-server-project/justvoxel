@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,22 @@ func newDeleteFixtureWithPlacement(t *testing.T, separate bool, native ...bool) 
 				d.backupState = "active"
 			}
 		}
+		if command == "podman" && len(args) > 0 && args[0] == "exec" && f.configs[0].Software == "bedrock" {
+			if len(args) != 6 || !slices.Equal(args[:5], bedrockConsoleFixturePrefix(f.configs[0])) {
+				t.Fatal("unexpected Bedrock console identity", args)
+			}
+			switch {
+			case args[5] == "list":
+				d.playerQueries++
+				return nil, nil
+			case args[5] == "stop":
+				d.nativeStops++
+				return nil, nil
+			case strings.HasPrefix(args[5], "say Server shutting down"):
+				d.warnings = append(d.warnings, args[5])
+				return nil, nil
+			}
+		}
 		if command == "podman" && len(args) == 4 && args[0] == "exec" {
 			if args[1] != "minecraft-"+id {
 				t.Fatal("wrong console target", args)
@@ -152,12 +169,6 @@ func newDeleteFixtureWithPlacement(t *testing.T, separate bool, native ...bool) 
 				if d.joinOnSecondQuery && d.playerQueries == 2 {
 					f.players = "There are 1 of a max of 20 players online: Alex"
 				}
-				if args[2] == "send-command" {
-					return nil, nil
-				}
-			case args[3] == "stop" && args[2] == "send-command":
-				d.nativeStops++
-				return nil, nil
 			case strings.HasPrefix(args[3], "say Server shutting down"):
 				d.warnings = append(d.warnings, args[3])
 				return nil, nil

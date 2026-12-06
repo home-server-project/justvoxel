@@ -786,12 +786,17 @@ func resetNetworkFixture(t *testing.T, b *instanceRuntimeBackend) (map[string][]
 
 func mockResetBedrockPlayers(t *testing.T, b *instanceRuntimeBackend, id string, response *string) {
 	t.Helper()
+	record, err := b.readRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPrefix := bedrockConsoleFixturePrefix(record.Runtime)
 	base := b.command
 	b.pause = func(context.Context, time.Duration) error { return nil }
 	b.command = func(ctx context.Context, c string, a ...string) ([]byte, error) {
-		if c == "podman" && a[0] == "exec" && a[1] == "minecraft-"+id {
-			if a[2] != "send-command" {
-				t.Fatal("native Bedrock queried through a Java console", a)
+		if c == "podman" && len(a) > 1 && a[0] == "exec" && (a[1] == "minecraft-"+id || (len(a) > 3 && a[3] == "minecraft-"+id)) {
+			if len(a) != len(wantPrefix)+1 || !reflect.DeepEqual(a[:len(wantPrefix)], wantPrefix) {
+				t.Fatal("unexpected Bedrock console invocation", a)
 			}
 			return nil, nil // The Bedrock command's reply arrives in the container log.
 		}

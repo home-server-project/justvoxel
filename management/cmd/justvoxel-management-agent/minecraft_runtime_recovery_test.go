@@ -66,12 +66,14 @@ func TestReviewedStopRecoversStartupAndUnreadyRuntimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newInstanceActivationFixture(t)
 			id := f.configs[0].ID
+			var bedrockPrefix []string
 			if tc.bedrock {
 				record, err := f.backend.readRecord(id)
 				if err != nil {
 					t.Fatal(err)
 				}
 				record.Runtime = nativeBedrockFixture(record.Runtime)
+				bedrockPrefix = bedrockConsoleFixturePrefix(record.Runtime)
 				tcp, start, end, err := allocateNativeBedrock(nil, record.Runtime.MaxPlayers, instanceTestPort(t), 0, 0)
 				if err != nil {
 					t.Fatal(err)
@@ -108,18 +110,23 @@ func TestReviewedStopRecoversStartupAndUnreadyRuntimes(t *testing.T) {
 						return []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=27\n"), nil
 					}
 				}
+				if tc.bedrock && command == "podman" && len(args) > 0 && args[0] == "exec" {
+					if len(args) != 6 || !slices.Equal(args[:5], bedrockPrefix) {
+						t.Fatal("unexpected Bedrock console identity", args)
+					}
+					switch {
+					case strings.HasPrefix(args[5], "say "):
+						warnings = append(warnings, args[5])
+					case args[5] == "list" && f.failPlayers:
+						return nil, errors.New("Bedrock console has not started")
+					case args[5] == "stop":
+						bedrockStops++
+					}
+					return nil, nil
+				}
 				if command == "podman" && len(args) == 4 && args[0] == "exec" {
 					if strings.HasPrefix(args[3], "say ") {
 						warnings = append(warnings, args[3])
-						return nil, nil
-					}
-					if tc.bedrock && args[2] == "send-command" {
-						if args[3] == "list" && f.failPlayers {
-							return nil, errors.New("Bedrock console has not started")
-						}
-						if args[3] == "stop" {
-							bedrockStops++
-						}
 						return nil, nil
 					}
 				}

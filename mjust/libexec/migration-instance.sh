@@ -98,10 +98,15 @@ jv_minecraft_still_running() {
     ! jv_migration_instance_terminally_stopped
 }
 jv_minecraft_announce_shutdown() { podman exec "${JV_INSTANCE_CONTAINER}" rcon-cli "say Server shutting down in $1 seconds" >/dev/null; }
+jv_migration_bedrock_console() {
+    [[ ${MINECRAFT_UID:-} =~ ^[1-9][0-9]{0,9}$ && ${MINECRAFT_GID:-} =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    (( MINECRAFT_UID < 4294967295 && MINECRAFT_GID < 4294967295 )) || return 1
+    podman exec --user "${MINECRAFT_UID}:${MINECRAFT_GID}" "${JV_INSTANCE_CONTAINER}" send-command "$1"
+}
 jv_begin_minecraft_stop() {
     JV_MIGRATION_STOP_REQUESTED=yes
     if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
-        podman exec "${JV_INSTANCE_CONTAINER}" send-command stop >/dev/null || return 1
+        jv_migration_bedrock_console stop >/dev/null || return 1
     fi
     if declare -F jv_trace_run >/dev/null; then
         jv_trace_run systemctl --no-block stop "${JV_INSTANCE_UNIT}"
@@ -143,7 +148,7 @@ jv_stop_minecraft_adaptive() {
     if (( online > 0 )); then
         jv_player_check_before_interrupt "$1" || return $?
         if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
-            podman exec "${JV_INSTANCE_CONTAINER}" send-command 'say Server shutting down in 60 seconds' || return 1
+            jv_migration_bedrock_console 'say Server shutting down in 60 seconds' || return 1
             sleep 60
             jv_begin_minecraft_stop || return 1
             jv_wait_minecraft_stopped

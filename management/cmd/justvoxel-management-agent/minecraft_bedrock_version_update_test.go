@@ -96,9 +96,9 @@ func newBedrockUpdateFixture(t *testing.T) *bedrockUpdateFixture {
 				t.Fatal("foreign image inspection", args)
 			}
 			return []byte(imageID), nil
-		case command == "podman" && len(args) == 4 && args[2] == "send-command":
-			if args[1] != "minecraft-"+id {
-				t.Fatal("foreign console command", args)
+		case command == "podman" && len(args) > 0 && args[0] == "exec":
+			if len(args) != 6 || !slices.Equal(args[:5], bedrockConsoleFixturePrefix(record.Runtime)) {
+				t.Fatal("unexpected Bedrock console identity", args)
 			}
 			return nil, nil
 		case command == "podman" && len(args) > 1 && args[0] == "logs":

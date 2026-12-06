@@ -291,10 +291,18 @@ func (b *instanceRuntimeBackend) repairBedrockAtStartPre(ctx context.Context, id
 
 var bedrockPlayersPattern = regexp.MustCompile(`There are ([0-9]+)/([0-9]+) players online`)
 
-func (b *instanceRuntimeBackend) bedrockPlayers(ctx context.Context, id string) (instancePlayers, error) {
+func (b *instanceRuntimeBackend) bedrockConsole(ctx context.Context, c minecraftInstanceRuntimeConfig, command string) ([]byte, error) {
+	if c.Software != "bedrock" || c.UID == 0 || c.GID == 0 || c.UID == ^uint32(0) || c.GID == ^uint32(0) {
+		return nil, instanceRuntimeFailure("Native Bedrock console identity is unavailable.")
+	}
+	return b.command(ctx, "podman", "exec", "--user", fmt.Sprintf("%d:%d", c.UID, c.GID), "minecraft-"+c.ID, "send-command", command)
+}
+
+func (b *instanceRuntimeBackend) bedrockPlayers(ctx context.Context, c minecraftInstanceRuntimeConfig) (instancePlayers, error) {
+	id := c.ID
 	p := instancePlayers{ID: id, State: "unknown"}
 	since := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := b.command(ctx, "podman", "exec", "minecraft-"+id, "send-command", "list"); err != nil {
+	if _, err := b.bedrockConsole(ctx, c, "list"); err != nil {
 		return p, instanceRuntimeFailure("Bedrock player query failed")
 	}
 	for attempt := 0; attempt < 5; attempt++ {
@@ -329,8 +337,12 @@ func (b *instanceRuntimeBackend) validateNewNativeBedrock(ctx context.Context, c
 func (b *instanceRuntimeBackend) waitNativeBedrockReady(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
+	record, err := b.readRuntimeConfig(id)
+	if err != nil {
+		return err
+	}
 	for {
-		if _, err := b.bedrockPlayers(ctx, id); err == nil {
+		if _, err := b.bedrockPlayers(ctx, record.Runtime); err == nil {
 			return nil
 		}
 		state, err := b.observeRaw(ctx, id)

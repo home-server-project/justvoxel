@@ -561,8 +561,11 @@ func TestBedrockStartupRepairsCommittedEnvironment(t *testing.T) {
 					}
 				case command == "podman" && args[0] == "logs":
 					return []byte("There are 1/1 players online"), nil
-				case command == "podman" && args[0] == "exec" && args[2] == "send-command":
-					if args[3] == "stop" {
+				case command == "podman" && args[0] == "exec":
+					if len(args) != 6 || !reflect.DeepEqual(args[:5], bedrockConsoleFixturePrefix(record.Runtime)) {
+						t.Fatal("unexpected Bedrock console identity", args)
+					}
+					if args[5] == "stop" {
 						stops++
 					}
 					if !bytes.Equal(publicationFixtureBytes(t, b, envPath), input) {

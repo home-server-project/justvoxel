@@ -286,10 +286,11 @@ func TestNativeBedrockGracefulStopOrder(t *testing.T) {
 	}
 	f.states[id], f.containers[id] = "active", "running"
 	var calls []string
+	stop := append(bedrockConsoleFixturePrefix(record.Runtime), "stop")
 	base := f.backend.command
 	f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 		calls = append(calls, command+" "+strings.Join(args, " "))
-		if command == "podman" && reflect.DeepEqual(args, []string{"exec", "minecraft-" + id, "send-command", "stop"}) {
+		if command == "podman" && reflect.DeepEqual(args, stop) {
 			return nil, nil
 		}
 		return base(ctx, command, args...)
@@ -297,7 +298,7 @@ func TestNativeBedrockGracefulStopOrder(t *testing.T) {
 	if err = f.backend.stopGracefully(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman exec minecraft-" + id + " send-command stop", "systemctl --no-block stop -- minecraft-" + id + ".service"}
+	want := []string{"podman " + strings.Join(stop, " "), "systemctl --no-block stop -- minecraft-" + id + ".service"}
 	if len(calls) < 2 || !reflect.DeepEqual(calls[:2], want) || f.states[id] != "inactive" {
 		t.Fatal("unexpected Bedrock shutdown", calls)
 	}

@@ -108,15 +108,41 @@ if [[ ${1:-} == --switch-installed ]]; then
     exit
 fi
 
+bedrock_container_snapshot() {
+    local raw
+    # Only an inspect failure can reach retained journal evidence.
+    raw="$(podman inspect --type container "$1" 2>/dev/null)" || return 2
+    jq -ers '
+        select(length == 1) | .[0]
+        | select(type == "array" and length == 1) | .[0]
+        | select((.Id | type == "string" and test("\\A[0-9a-f]{64}\\z"))
+            and (.State.Running | type == "boolean")
+            and (.State.StartedAt | type == "string" and
+                test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")))
+        | [.Id, .State.StartedAt, .State.Running] | @tsv' <<< "${raw}" || return 1
+}
+
 installed_from_container() {
-    local marker="$1" version_group="${2:-1}" container_id entry started journal_start
+    local marker="$1" version_group="${2:-1}" mode="${3:-}" container_id='' entry started journal_start
+    local bedrock_snapshot='' running
     local date_format="+%Y-%m-%d %H:%M:%S UTC"
-    [[ ${3:-} != precise ]] || date_format="+%Y-%m-%d %H:%M:%S.%6N UTC"
     local journal_time=()
     local matches=("CONTAINER_NAME=${JV_INSTANCE_CONTAINER}" "_UID=0")
-    if container_id="$(podman inspect --type container --format '{{.Id}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null)"; then
+    if [[ ${mode} == bedrock || ${mode} == bedrock-running ]]; then
+        if bedrock_snapshot="$(bedrock_container_snapshot "${JV_INSTANCE_CONTAINER}")"; then
+            IFS=$'\t' read -r container_id started running <<< "${bedrock_snapshot}"
+            [[ ${mode} != bedrock-running || ${running} == true ]] || return 1
+            date_format="+%Y-%m-%d %H:%M:%S.%6N UTC"
+        elif [[ $? != 2 || ${mode} == bedrock-running ]]; then
+            return 1
+        fi
+    elif container_id="$(podman inspect --type container --format '{{.Id}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null)"; then
         [[ ${container_id} =~ ^[0-9a-f]{64}$ ]] || return 1
         started="$(podman inspect --type container --format '{{.State.StartedAt}}' "${container_id}" 2>/dev/null)" || return 1
+    else
+        container_id=''
+    fi
+    if [[ -n ${container_id} ]]; then
         [[ ${started} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$ && ${started} != 0001-* ]] || return 1
         journal_start="$(LC_ALL=C date -u --date="${started}" "${date_format}" 2>/dev/null)" || return 1
         journal_time=(--since "${journal_start}")
@@ -129,14 +155,17 @@ installed_from_container() {
         retained_id="$(journalctl --no-pager --output=json --output-fields=CONTAINER_ID_FULL -n 1 "${matches[@]}" 2>/dev/null |
             jq -er '.CONTAINER_ID_FULL | select(type == "string" and test("^[a-f0-9]{64}$"))')" || return 1
         matches+=("CONTAINER_ID_FULL=${retained_id}")
-        container_id=''
     fi
     entry="$(journalctl --no-pager --output=cat "${journal_time[@]}" -n 1 --grep="${marker}" "${matches[@]}" 2>/dev/null)" || entry=''
     if [[ ! ${entry} =~ ${marker} && -n ${container_id} ]]; then
         entry="$(podman logs --since "${started}" --tail 4096 "${container_id}" 2>&1 | grep -E "${marker}" | tail -n1)" || return 1
     fi
     [[ ${entry} =~ ${marker} ]] || return 1
-    printf '%s\n' "${BASH_REMATCH[version_group]}"
+    local version="${BASH_REMATCH[version_group]}"
+    if [[ -n ${bedrock_snapshot} ]]; then
+        [[ $(bedrock_container_snapshot "${JV_INSTANCE_CONTAINER}") == "${bedrock_snapshot}" ]] || return 1
+    fi
+    printf '%s\n' "${version}"
 }
 
 quilt_installed_version() {
@@ -165,17 +194,13 @@ quilt_installed_version() {
 bedrock_banner='^\[[0-9 :.-]+ INFO\] Version: ([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$'
 if [[ ${1:-} == --bedrock-running-version ]]; then
     [[ ${#instance_args[@]} == 2 && $# == 1 ]] || exit 1
-    before="$(podman inspect --type container --format '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "${JV_INSTANCE_CONTAINER}")" || exit 1
-    [[ ${before} == *' true' ]] || exit 1
-    version="$(installed_from_container "${bedrock_banner}" 1 precise)" || exit 1
-    [[ $(podman inspect --type container --format '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "${JV_INSTANCE_CONTAINER}") == "${before}" ]] || exit 1
-    printf '%s\n' "${version}"
+    installed_from_container "${bedrock_banner}" 1 bedrock-running || exit 1
     exit
 fi
 
 native_bedrock_version_status() {
     local installed release candidate='' evidence='null' policy="${1:-pinned}" requested="${2:-}"
-    installed="$(installed_from_container "${bedrock_banner}" || true)"
+    installed="$(installed_from_container "${bedrock_banner}" 1 bedrock || true)"
     release="$(resolve_bedrock_release)" || release=''
     case "${policy}" in
         recommended|latest) [[ -z ${requested} ]] && candidate="${release}" ;;
