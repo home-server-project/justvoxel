@@ -35,7 +35,7 @@
 </p>
 
 <p align="center">
-  A self-hosted Minecraft server appliance for people who want to run the server — not administer the operating system underneath it.
+  A self-hosted Minecraft server appliance for people who want to run the server.
 </p>
 
 <p align="center">
