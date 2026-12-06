@@ -771,42 +771,124 @@ test('System accepts bounded dynamic Logs navigation and preserves exact Plugins
   assert.ok(app.includes('entry.category === requestedMigrationLog.group.toLowerCase() && entry.log_id === requestedMigrationLog.id'));
 });
 
-test('Open Dashboard returns successful Add Server completion to its opener', () => {
+function setupNavigation(state, scenario = 'add-server') {
   const script = read('webui/internal/server/static/setup-operation.js');
-  const handler = script.match(/^  dashboardLink\?\.addEventListener\("click",[\s\S]*?^  \}\);/m)[0];
-  const name = 'justvoxel-add-server';
+  const navigation = script.slice(script.indexOf('  const dashboardOpener ='), script.indexOf('  let failures ='));
+  const terminal = script.match(/^  const terminalState = .*;$/m)[0];
   const origin = 'https://justvoxel.test';
-  for (const scenario of ['success', 'first-run', 'direct', 'closed', 'cross-origin', 'rolled_back', 'needs_attention', 'close throws']) {
-    const calls = [];
-    const opener = {
-      closed: scenario === 'closed',
-      get location() {
-        if (scenario === 'cross-origin') throw new Error('cross-origin access');
-        return { origin, assign: url => calls.push(url) };
-      },
-      focus: () => calls.push('focus'),
-    };
-    const window = {
-      name: scenario === 'first-run' ? '' : name,
-      opener: scenario === 'direct' ? null : opener,
-      location: { origin, assign: url => calls.push(url) },
-      JustVoxelLiveConsole: { close: () => calls.push('console') },
-      close() {
-        calls.push('close');
-        if (scenario === 'close throws') throw new Error('close failed');
-      },
-    };
-    const dashboardLink = new Element('a');
-    dashboardLink.href = '/';
-    const consoleState = ['rolled_back', 'needs_attention'].includes(scenario) ? scenario : 'succeeded';
-    vm.runInNewContext(handler, { window, dashboardLink, consoleState });
-    assert.deepEqual(calls, []);
-    dashboardLink.events.click({ preventDefault: () => calls.push('intercept') });
-    const expected = ['console'];
-    if (scenario === 'success' || scenario === 'close throws') {
-      expected.push('intercept', '/?workspace=minecraft-servers', 'focus', 'close');
-      if (scenario === 'close throws') expected.push('/');
-    }
-    assert.deepEqual(calls, expected, scenario);
+  const calls = [];
+  const requests = [];
+  const opener = {
+    closed: scenario === 'closed',
+    get location() {
+      if (scenario === 'cross-origin') throw new Error('cross-origin access');
+      return { origin, assign: url => calls.push(url) };
+    },
+    focus: () => calls.push('focus'),
+  };
+  const window = {
+    name: scenario === 'first-run' ? '' : 'justvoxel-add-server',
+    opener: scenario === 'direct' ? null : opener,
+    location: { origin, assign: url => calls.push(url) },
+    JustVoxelLiveConsole: { close: () => calls.push('console') },
+    close() {
+      calls.push('close');
+      if (scenario === 'close throws') throw new Error('close failed');
+    },
+  };
+  const panel = { dataset: { operationId: '01234567-89ab-4cde-8f01-23456789abcd' } };
+  const dashboardLink = new Element('a');
+  dashboardLink.href = '/';
+  const startOverForm = new Element('form');
+  const reviewLink = new Element('a');
+  const recoverForm = new Element('form');
+  const button = { disabled: false };
+  const statusText = {};
+  startOverForm.querySelector = () => button;
+  vm.runInNewContext(terminal + '\n' + navigation, {
+    window, dashboardLink, startOverForm, reviewLink, recoverForm, statusText, panel,
+    consoleState: state, jvT: key => key, URLSearchParams,
+    FormData: class { constructor(form) { assert.equal(form, startOverForm); return [['csrf', 'token']]; } },
+    fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })),
+  });
+  const event = { preventDefault: () => calls.push('intercept') };
+  return { calls, requests, panel, button, statusText, reviewLink, recoverForm,
+    dashboard: () => dashboardLink.events.click(event),
+    restart: () => startOverForm.events.submit(event),
+  };
+}
+
+test('Open Dashboard returns terminal Add Server results to the original tab', () => {
+  for (const state of ['succeeded', 'rolled_back', 'needs_attention']) {
+    const flow = setupNavigation(state);
+    flow.dashboard();
+    assert.deepEqual(flow.calls, ['console', 'intercept', '/?workspace=minecraft-servers', 'focus', 'close']);
+    assert.deepEqual(flow.requests, []);
   }
+  const closeFailed = setupNavigation('succeeded', 'close throws');
+  closeFailed.dashboard();
+  assert.deepEqual(closeFailed.calls, ['console', 'intercept', '/?workspace=minecraft-servers', 'focus', 'close', '/']);
+});
+
+test('Start setup over waits for one authenticated cleanup before closing the wizard', async () => {
+  const flow = setupNavigation('rolled_back');
+  const pending = flow.restart();
+  await flow.restart();
+  assert.deepEqual(flow.calls, ['intercept', 'intercept']);
+  assert.equal(flow.button.disabled, true);
+  assert.equal(flow.requests.length, 1);
+  const [{ url, options, resolve }] = flow.requests;
+  assert.equal(url, '/minecraft/servers/add/cancel');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.headers.Accept, 'application/json');
+  assert.equal(options.body.get('csrf'), 'token');
+  assert.equal(options.body.get('operation_id'), flow.panel.dataset.operationId);
+  resolve({ status: 204 });
+  await pending;
+  assert.deepEqual(flow.calls, ['intercept', 'intercept', 'console', '/?workspace=minecraft-servers', 'focus', 'close']);
+});
+
+test('Start setup over leaves failed cleanup available for retry', async () => {
+  for (const failure of [403, 409, 500, 'network']) {
+    const flow = setupNavigation('rolled_back');
+    const pending = flow.restart();
+    if (failure === 'network') flow.requests[0].reject(new Error('request failed'));
+    else flow.requests[0].resolve({ status: failure });
+    await pending;
+    assert.deepEqual(flow.calls, ['intercept']);
+    assert.equal(flow.button.disabled, false);
+    assert.ok(flow.statusText.textContent);
+    const retry = flow.restart();
+    assert.equal(flow.requests.length, 2);
+    flow.requests[1].resolve({ status: 204 });
+    await retry;
+    assert.equal(flow.calls.at(-1), 'close');
+  }
+});
+
+test('Setup navigation falls back to native actions without a usable opener', async () => {
+  for (const scenario of ['first-run', 'direct', 'closed', 'cross-origin']) {
+    const flow = setupNavigation('rolled_back', scenario);
+    flow.dashboard();
+    await flow.restart();
+    assert.deepEqual(flow.calls, ['console'], scenario);
+    assert.deepEqual(flow.requests, [], scenario);
+  }
+  const attention = setupNavigation('needs_attention');
+  await attention.restart();
+  assert.deepEqual(attention.calls, []);
+  assert.deepEqual(attention.requests, []);
+});
+
+test('Return to Review and Retry recovery keep native navigation in the wizard', () => {
+  const template = read('webui/internal/server/templates/setup_progress.html');
+  assert.match(template, /id="setup-review-link" href="[^"]*\/minecraft\/servers\/add\/review[^"]*\/setup\/review[^"]*"/);
+  assert.match(template, /<form method="post" action="\/setup\/recover" id="setup-recover-form"/);
+  assert.doesNotMatch(template.split('id="setup-review-link"')[1].split('>')[0], /target=/);
+  const flow = setupNavigation('rolled_back');
+  assert.deepEqual(flow.reviewLink.events, {});
+  assert.deepEqual(flow.recoverForm.events, {});
+  assert.deepEqual(flow.calls, []);
 });

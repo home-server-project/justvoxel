@@ -285,7 +285,11 @@ func (a *App) storageBrowserAction(w http.ResponseWriter, r *http.Request, apply
 		if errors.As(err, &responseErr) && responseErr.StatusCode >= 400 && responseErr.StatusCode < 500 {
 			status = responseErr.StatusCode
 		}
-		writeStorageBrowserActionJSON(w, status, api.AdminStorageActionResponse{OK: false, Error: apiMessage(err, "storage action failed")})
+		result = api.AdminStorageActionResponse{OK: false, Error: apiMessage(err, "storage action failed")}
+		if result.Error == "The saved permanent-mount configuration is inconsistent. Nothing was changed." {
+			result.Error = ui(w, "ui.74c01fdd91bd")
+		}
+		writeStorageBrowserActionJSON(w, status, result)
 		return
 	}
 	writeStorageBrowserActionJSON(w, http.StatusOK, result)

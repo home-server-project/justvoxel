@@ -22,7 +22,7 @@ readonly JV_PAPER_USER_AGENT='JustVoxel/0.1 (https://github.com/home-server-proj
 # harmless; conflicting rows or a missing identity must never pass validation.
 jv_exact_mount_identity() {
     local field="$1" mountpoint="$2" target value identity='' saw_target=false
-    case "${field}" in UUID|SOURCE) ;; *) return 1 ;; esac
+    case "${field}" in UUID|SOURCE|FSTYPE) ;; *) return 1 ;; esac
     while IFS= read -r target; do
         [[ ${target} == "${mountpoint}" ]] || return 1
         saw_target=true

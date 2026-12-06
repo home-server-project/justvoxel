@@ -227,16 +227,22 @@ recovery must therefore preserve firewall rules, including any residual setup
 rules, rather than risk deleting unrelated rules. New transactions continue using
 their durable `runtime_request` for guarded runtime cleanup.
 
-## Generic permanent-mount ownership lifecycle
+## Permanent-mount ownership lifecycle
 
 Generic permanent mounts use a filesystem UUID row in `/etc/fstab` and a matching
-v1 ownership record under `/etc/justvoxel/storage-mounts`. Format, Delete partition,
-and Reinitialize disk retire only verified generic ownership for the exact device
-before destroying its filesystem identity. Reinitialize disk continues to require
-an unpartitioned, non-system disk. Full Factory Reset validates and retires these
-records before removing JustVoxel configuration; it preserves external/network
-data and partition layouts. Administrator mount entries are not adopted by this
-cleanup. Ambiguous ownership or a mounted identity mismatch prevents retirement.
+v1 ownership record under `/etc/justvoxel/storage-mounts`. Setup records the exact
+rows it creates in its storage transaction. Format, Delete partition, and
+Reinitialize disk retire a verified row for the selected filesystem before
+erasure, even when the filesystem is unmounted. An instance data or backup
+reference, incomplete Setup, or an external or conflicting mount definition for
+the selected filesystem blocks erasure. A completed rollback can retain a row
+while another operation or instance uses it. Once those references are gone, a
+storage action can retire that row while preserving the recovery record.
+
+Reinitialize disk requires an unpartitioned, non-system disk. Full Factory Reset
+validates and retires generic mount records before removing JustVoxel
+configuration. It preserves external and network data and partition layouts.
+Ambiguous ownership or a mounted identity mismatch prevents retirement.
 
 An explicit permanent-mount request can also recover the historical orphan left
 by filesystem recreation: one exact historical JustVoxel native-filesystem row at

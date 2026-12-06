@@ -26,6 +26,7 @@ findmnt() {
         TARGET) printf '%s\n' /var/mnt/justvoxel-data /var/mnt/justvoxel-data ;;
         UUID) printf '%s\n' "${TEST_UUID}" "${TEST_SECOND_UUID}" ;;
         SOURCE) printf '%s\n' "${TEST_SOURCE}" "${TEST_SECOND_SOURCE}" ;;
+        FSTYPE) printf '%s\n' "${TEST_FSTYPE}" "${TEST_SECOND_FSTYPE}" ;;
     esac
 }
 
@@ -33,6 +34,8 @@ TEST_UUID=3cff6565-2602-4ad4-a107-1a39ff886f2e
 TEST_SECOND_UUID="${TEST_UUID}"
 TEST_SOURCE=/dev/vdb1
 TEST_SECOND_SOURCE="${TEST_SOURCE}"
+TEST_FSTYPE=xfs
+TEST_SECOND_FSTYPE="${TEST_FSTYPE}"
 if [[ $(jv_exact_mount_identity UUID /var/mnt/justvoxel-data) != "${TEST_UUID}" ]]; then
     echo 'ERROR: canonical mount UUID was not returned' >&2
     exit 1
@@ -55,6 +58,15 @@ TEST_SECOND_UUID="${TEST_UUID}"
 TEST_SECOND_SOURCE=/dev/vdc1
 if jv_exact_mount_identity SOURCE /var/mnt/justvoxel-data >/dev/null; then
     echo 'ERROR: conflicting mount source was accepted' >&2
+    exit 1
+fi
+if [[ $(jv_exact_mount_identity FSTYPE /var/mnt/justvoxel-data) != xfs ]]; then
+    echo 'ERROR: canonical mount filesystem was not returned' >&2
+    exit 1
+fi
+TEST_SECOND_FSTYPE=ext4
+if jv_exact_mount_identity FSTYPE /var/mnt/justvoxel-data >/dev/null; then
+    echo 'ERROR: conflicting mount filesystem was accepted' >&2
     exit 1
 fi
 

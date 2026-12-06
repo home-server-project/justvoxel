@@ -145,23 +145,61 @@ document.addEventListener("DOMContentLoaded", () => {
   diagnosticLogView?.addEventListener("click", () => window.JustVoxelLiveConsole.open({
     kind: "setup", operationID: panel.dataset.operationId, state: consoleState, stage: consoleStage,
   }));
+  const dashboardOpener = () => {
+    if (window.name !== "justvoxel-add-server") return null;
+    try {
+      const opener = window.opener;
+      return opener && !opener.closed && opener.location.origin === window.location.origin ? opener : null;
+    } catch {
+      return null;
+    }
+  };
+  const returnToDashboardOpener = (opener) => {
+    try {
+      opener.location.assign("/?workspace=minecraft-servers");
+      opener.focus();
+      window.close();
+    } catch {
+      window.location.assign(dashboardLink.href);
+    }
+  };
   dashboardLink?.addEventListener("click", (event) => {
     window.JustVoxelLiveConsole.close();
-    if (window.name === "justvoxel-add-server" && consoleState === "succeeded") {
-      const opener = window.opener;
-      try {
-        if (!opener || opener.closed || opener.location.origin !== window.location.origin) return;
-      } catch {
-        return; // A cross-origin opener leaves the Dashboard link in control.
-      }
+    const opener = dashboardOpener();
+    if (!opener || !terminalState(consoleState)) return;
+    event.preventDefault();
+    returnToDashboardOpener(opener);
+  });
+
+  let restarting = false;
+  startOverForm?.addEventListener("submit", async (event) => {
+    if (restarting) {
       event.preventDefault();
-      try {
-        opener.location.assign("/?workspace=minecraft-servers");
-        opener.focus();
-        window.close();
-      } catch {
-        window.location.assign(dashboardLink.href);
-      }
+      return;
+    }
+    const opener = dashboardOpener();
+    if (!opener || consoleState !== "rolled_back") return;
+    event.preventDefault();
+    restarting = true;
+    const button = startOverForm.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      const body = new URLSearchParams(new FormData(startOverForm));
+      body.set("operation_id", panel.dataset.operationId);
+      const response = await fetch("/minecraft/servers/add/cancel", {
+        method: "POST", credentials: "same-origin", redirect: "error",
+        headers: {Accept: "application/json"},
+        body,
+      });
+      if (response.status !== 204) throw new Error();
+      window.JustVoxelLiveConsole.close();
+      if (dashboardOpener() === opener) returnToDashboardOpener(opener);
+      else window.location.assign(dashboardLink.href);
+    } catch {
+      if (statusText) statusText.textContent = jvT("ui.ee4e2378bd55");
+    } finally {
+      restarting = false;
+      if (button) button.disabled = false;
     }
   });
 

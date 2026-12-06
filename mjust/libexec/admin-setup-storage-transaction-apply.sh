@@ -136,12 +136,16 @@ _a53_append_fstab_resource() {
 }
 
 _a53_write_local_fstab() {
-    local uuid="$1" mountpoint="$2" fstype="$3" line
-    if [[ -n $(_a53_fstab_lines "${A53_FSTAB}" "${mountpoint}") ]]; then
-        awk -v mp="${mountpoint}" -v src="UUID=${uuid}" -v fs="${fstype}" '$0 !~ /^[[:space:]]*#/ && $2==mp {n++; if ($1!=src || $3!=fs) bad=1} END {exit (n!=1 || bad)}' "${A53_FSTAB}"
-        return $?
+    local uuid="$1" mountpoint="$2" fstype="$3" line existing
+    existing="$(_a53_fstab_lines "${A53_FSTAB}" "${mountpoint}")" || return 1
+    if [[ -n ${existing} ]]; then
+        if awk -v src="UUID=${uuid}" -v fs="${fstype}" 'NF >= 4 && $1==src && $3==fs {matched++} END {exit (NR!=1 || matched!=1)}' <<< "${existing}"; then
+            return 0
+        fi
+        _a53_evidence_set fstab_update conflicting_fstab
+        return 1
     fi
-    printf -v line 'UUID=%s %s %s noatime,nofail,x-systemd.device-timeout=10s 0 2' "${uuid}" "${mountpoint}" "${fstype}"
+    line="$(_a53_local_fstab_line "${uuid}" "${mountpoint}" "${fstype}")" || return 1
     _a53_append_fstab_resource "${mountpoint}" "UUID=${uuid}" "${uuid}" "${fstype}" "${line}" || return 1
     _a53_evidence_set fstab_update ok
 }

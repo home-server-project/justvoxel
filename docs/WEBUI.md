@@ -94,6 +94,12 @@ A failed first-run rollback uses the Reset Minecraft cleanup helpers to remove g
 
 If setup needs attention during storage rollback, the Administrator can select **Retry recovery** on that operation's progress page. The Management Agent checks the preserved storage transaction before restoring any remaining changes. **Start setup over** stays disabled until recovery succeeds and the operation reaches **Rolled back**. Other attention stages do not offer this retry.
 
+When **Add Server** opened in a separate tab, **Open Dashboard** returns to
+Minecraft Servers in the original tab after setup succeeds, rolls back, or needs
+attention. After a rollback, **Start setup over** clears the failed draft before
+returning to the original tab and closing the wizard. **Return to Review** and
+**Retry recovery** continue in the wizard tab.
+
 ## Server software and container updates
 
 Minecraft Update contains **Container** and **Version** only. Software switching

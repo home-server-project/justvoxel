@@ -405,4 +405,18 @@ jq -e '(.ok|not) and .rollback_result == "needs_attention"' "${case_root}/result
 cmp "${A53_FSTAB}" "${case_root}/conflict.expected"
 [[ ! -s ${case_root}/calls ]]
 
+# A local Setup conflict reports saved mount configuration and leaves the
+# administrator's row and the existing Setup rollback contract intact.
+fixture local-fstab-conflict
+printf 'UUID=other %s xfs defaults 0 0\n' "${point}" >> "${A53_FSTAB}"
+cp "${A53_FSTAB}" "${case_root}/conflict.expected"
+if _a53_write_local_fstab "${uuid}" "${point}" xfs; then fail 'conflicting local Setup fstab accepted'; fi
+_a53_local_mount_failure 'Minecraft local storage could not be mounted safely.' > "${case_root}/result" 2> "${case_root}/diagnostics"
+jq -e '(.ok|not) and .rollback_result == "rolled_back" and
+    .evidence.fstab_update == "conflicting_fstab" and
+    .error == "The saved permanent-mount configuration is inconsistent."' "${case_root}/result" >/dev/null ||
+    fail 'local Setup did not report the verified fstab conflict'
+cmp "${A53_FSTAB}" "${case_root}/conflict.expected"
+[[ ! -s ${case_root}/calls ]]
+
 printf 'Setup storage resource rollback cases passed.\n'

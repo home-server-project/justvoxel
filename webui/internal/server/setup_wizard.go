@@ -86,6 +86,7 @@ type setupDraft struct {
 	CoreCreated           bool
 	CreatedID             string
 	CreationAttempted     bool
+	CreationFingerprint   string
 	CreationError         string
 	Started               bool
 	Mode                  string
@@ -583,6 +584,27 @@ func (a *App) setupWizardCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.redirectCurrentSetupOperation(w, r, session, client) {
 		return
+	}
+	if isAddServerRequest(r) && r.FormValue("operation_id") != "" {
+		id := r.FormValue("operation_id")
+		executor, available := client.(setupExecutionAPI)
+		if !available || !setupOperationIDPattern.MatchString(id) {
+			http.Error(w, ui(w, "ui.46188cd99cd8"), http.StatusConflict)
+			return
+		}
+		result, err := executor.AdminOperation(r.Context(), session, id)
+		if err != nil {
+			a.handleSetupProgressError(w, r, err)
+			return
+		}
+		operation := result.Operation
+		draft, exists := setupDrafts.get(a, session)
+		if operation == nil || operation.OperationID != id || operation.OperationType != "setup" ||
+			!operation.InstanceSetup || operation.State != "rolled_back" ||
+			(exists && (!draft.CreationAttempted || draft.CreationFingerprint == "" || draft.CreationFingerprint != operation.PlanFingerprint)) {
+			http.Error(w, ui(w, "ui.46188cd99cd8"), http.StatusConflict)
+			return
+		}
 	}
 	if draft, exists := setupDrafts.get(a, session); exists {
 		a.recordSetupDraftDiagnosticBestEffort(r.Context(), client, session, "WebUI setup wizard cancelled", draft)

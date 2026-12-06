@@ -22,6 +22,9 @@ PY
 # Only shared policy functions are loaded from this file.
 source "${repo_root}/mjust/libexec/operation-trace.sh"
 source <(sed '/^source /d' "${repo_root}/mjust/libexec/admin-storage-actions-common.sh")
+source "${repo_root}/mjust/libexec/storage-lifecycle.sh"
+source "${repo_root}/mjust/libexec/admin-setup-storage-transaction-common.sh"
+source "${repo_root}/mjust/libexec/admin-setup-storage-transaction-apply.sh"
 source "${repo_root}/mjust/libexec/storage-mount-ownership.sh"
 source "${work}/admin-storage-mounts-json"
 
@@ -33,6 +36,10 @@ STORAGE_MOUNT_FSTAB="${work}/fstab"
 STORAGE_MOUNT_STATE_DIR="${work}/storage-mounts"
 JV_CONFIG="${work}/missing-config"
 JV_SETUP_IN_PROGRESS="${work}/setup-in-progress"
+A53_FSTAB="${STORAGE_MOUNT_FSTAB}"
+A53_TRANSACTION_ROOT="${work}/transactions"
+A53_INSTANCES_ROOT="${work}/instances"
+A53_SETUP_INSTANCE_ROOT="${work}/staging"
 STORAGE_ACTION_CONFIGURED=false
 admin_row='UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee /var/mnt/admin xfs defaults 0 0'
 
@@ -48,6 +55,7 @@ storage_action_real_device() { printf '%s\n' "$1"; }
 storage_action_validate_target() { [[ "$1" == /dev/vdc1 || "$1" == /dev/vdc ]]; }
 storage_validate_partition() { [[ "$1" == /dev/vdc1 ]]; }
 storage_validate_mountpoint_path() { [[ "$1" == "${work}/"* ]]; }
+validate_storage_path() { [[ "$1" == /* ]]; }
 storage_action_filesystem() { printf '%s\n' "${selected_fs}"; }
 storage_action_uuid() { cat "${work}/uuid"; }
 storage_action_size_bytes() { printf '1000000000\n'; }
@@ -62,7 +70,7 @@ storage_mount_point_state() {
 storage_action_host_mountpoint_occupied() { [[ -f ${work}/mounted && $(cat "${work}/mounted") == "$1" ]]; }
 storage_action_host_mount_identity() {
     [[ -f ${work}/mounted && $(cat "${work}/mounted") == "$2" ]] || return 1
-    case "$1" in UUID) printf '%s\n' "${live_uuid:-$(cat "${work}/uuid")}" ;; SOURCE) printf '%s\n' "${live_device:-/dev/vdc1}" ;; esac
+    case "$1" in UUID) printf '%s\n' "${live_uuid:-$(cat "${work}/uuid")}" ;; SOURCE) printf '%s\n' "${live_device:-/dev/vdc1}" ;; FSTYPE) printf '%s\n' "${selected_fs}" ;; esac
 }
 storage_action_host_mount() {
     [[ ${mount_fail} == false ]] || return 1
@@ -90,6 +98,7 @@ blkid() {
 }
 fixture() {
     rm -rf -- "${STORAGE_MOUNT_STATE_DIR}"
+    rm -rf -- "${A53_TRANSACTION_ROOT}" "${A53_INSTANCES_ROOT}" "${A53_SETUP_INSTANCE_ROOT}" "${work}/logs"
     rm -f -- "${work}/mounted" "${work}/events" "${work}/destroyed"
     rm -f -- "${JV_SETUP_IN_PROGRESS}"
     mkdir -p -- "${point}"
@@ -98,6 +107,7 @@ fixture() {
     mount_fail=false; unmount_fail=false; reload_fail=false
     live_uuid=''; live_device=''
     DATA_EXPECTED_UUID=''; BACKUP_EXPECTED_UUID=''; DATA_MOUNT_POINT=''; BACKUP_MOUNT_POINT=''
+    A53_TX_DIR=''; A53_OPERATION_ID=''; A53_EVIDENCE='{}'
     printf '%s\n' "${new}" > "${work}/uuid"
     stale="$(storage_mount_fstab_line "${old}" "${point}" xfs)"
     printf '# Administrator configuration\n%s\n%s\n' "${admin_row}" "${stale}" > "${STORAGE_MOUNT_FSTAB}"
@@ -219,7 +229,11 @@ assert_retired() {
 # Invoke the real destructive Apply function with a reviewed plan and mocked
 # destructive commands. Each command asserts retirement happened before erasure.
 source "${repo_root}/mjust/libexec/admin-storage-actions-apply.sh"
-storage_mkfs_xfs() { assert_retired; printf 'format\n' > "${work}/destroyed"; }
+storage_mkfs_xfs() {
+    assert_retired
+    printf 'format\n' > "${work}/destroyed"
+    printf '%s\n' "${other}" > "${work}/uuid"
+}
 wipefs() { assert_retired; printf 'initialize_disk\n' > "${work}/destroyed"; }
 parted() { if [[ "$*" == *' rm '* ]]; then assert_retired; printf 'delete_partition\n' > "${work}/destroyed"; fi; }
 partprobe() { :; }
@@ -270,6 +284,103 @@ for mismatch in row uuid source duplicate_record unmount reload; do
     jq -e '.ok == false' <<< "${result}" >/dev/null || fail "unsafe erasure accepted: ${mismatch}"
     [[ ! -e ${work}/destroyed && -f ${work}/mounted && -f ${STORAGE_MOUNT_STATE_DIR}/${new}.conf ]] || fail 'failed retirement lost state'
     cmp -s "${work}/before" "${STORAGE_MOUNT_FSTAB}" || fail 'failed retirement changed fstab'
+done
+
+# Use the same row and ownership evidence written by Setup. Its transaction
+# must be visible to retirement as a foreign operation.
+setup_fixture() {
+    fixture
+    printf '# Administrator configuration\n%s\n' "${admin_row}" > "${STORAGE_MOUNT_FSTAB}"
+    (
+        A53_OPERATION_ID=12345678-1234-4123-8123-123456789abc
+        A53_PLAN_FINGERPRINT="sha256:$(printf 'a%.0s' {1..64})"
+        A53_REQUEST="$(jq -cn --arg point "${point}" --arg uuid "${new}" \
+            '{storage:{type:"partition",device:"/dev/vdc1",mount_point:$point,expected_uuid:$uuid,filesystem:"xfs",path:($point+"/minecraft")},
+              backups:{type:"system",mount_point:"",path:"/var/lib/justvoxel/backups"}}')"
+        _a53_prepare_transaction
+        _a53_write_local_fstab "${new}" "${point}" xfs
+        case "$1" in
+            retained)
+                _a53_preserve_mount "${point}" foreign_storage_or_backup_reference
+                _a53_manifest_set_phase storage_rolled_back
+                _a53_manifest_set_rollback succeeded rolled_back
+                ;;
+            succeeded)
+                _a53_manifest_set_phase storage_verified
+                mkdir -p "${work}/logs/operations" "${A53_SETUP_INSTANCE_ROOT}"
+                jq -n --arg id "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+                    '{operation_id:$id,operation_type:"setup",plan_fingerprint:$fp,state:"succeeded"}' \
+                    > "${work}/logs/operations/${A53_OPERATION_ID}.json"
+                jq --arg id "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+                    '{schema:2,rolled_back:false,publication:{stage:"finalized"},request:(. + {operation_id:$id,plan_fingerprint:$fp})}' \
+                    <<< "${A53_REQUEST}" > "${A53_SETUP_INSTANCE_ROOT}/setup-${A53_OPERATION_ID}.json"
+                ;;
+        esac
+    )
+    setup_manifest="${A53_TRANSACTION_ROOT}/12345678-1234-4123-8123-123456789abc/manifest.json"
+    cp -- "${setup_manifest}" "${work}/manifest.before"
+    # Include whitespace, a second administrator entry and an unterminated tail.
+    printf '\n  UUID=neighbor   /srv/neighbor ext4 defaults 0 2\n# no final newline' >> "${STORAGE_MOUNT_FSTAB}"
+    printf '# Administrator configuration\n%s\n\n  UUID=neighbor   /srv/neighbor ext4 defaults 0 2\n# no final newline' \
+        "${admin_row}" > "${work}/unrelated"
+}
+
+for scenario in unmounted mounted formatted; do
+    setup_fixture retained
+    destructive_op=delete_partition
+    [[ ${scenario} != mounted ]] || printf '%s\n' "${point}" > "${work}/mounted"
+    [[ ${scenario} != formatted ]] || destructive_op=format
+    result="$(storage_action_apply_json <<< '{"fingerprint":"reviewed","confirmation":"ERASE"}')"
+    jq -e '.ok and .applied' <<< "${result}" >/dev/null || fail "Setup retirement failed: ${scenario}"
+    [[ $(cat "${work}/destroyed") == "${destructive_op}" && ! -e ${work}/mounted ]] || fail 'Setup retirement did not precede destruction'
+    cmp -s "${work}/unrelated" "${STORAGE_MOUNT_FSTAB}" || fail 'Setup retirement changed unrelated fstab bytes'
+    cmp -s "${work}/manifest.before" "${setup_manifest}" || fail 'Setup retirement changed recovery evidence'
+    grep -Fxq daemon-reload "${work}/events" || fail 'Setup retirement did not reload systemd'
+    if [[ ${scenario} == formatted ]]; then
+        [[ $(cat "${work}/uuid") == "${other}" ]] || fail 'mock format did not replace UUID'
+    fi
+done
+
+setup_fixture succeeded
+destructive_op=format
+result="$(storage_action_apply_json <<< '{"fingerprint":"reviewed","confirmation":"ERASE"}')"
+jq -e '.ok and .applied' <<< "${result}" >/dev/null || fail 'completed Setup could not retire unused storage'
+
+for scenario in external historical changed duplicate data backup pending unmount reload; do
+    setup_fixture retained
+    case "${scenario}" in
+        external) rm -rf -- "${A53_TRANSACTION_ROOT}" ;;
+        historical) jq '.preserved_resources = []' "${work}/manifest.before" > "${setup_manifest}" ;;
+        changed) sed -i '/x-systemd/s/noatime/defaults/' "${STORAGE_MOUNT_FSTAB}" ;;
+        duplicate) printf '\nUUID=%s %s xfs defaults 0 0\n' "${other}" "${point}" >> "${STORAGE_MOUNT_FSTAB}" ;;
+        data|backup)
+            mkdir -p "${A53_INSTANCES_ROOT}/jv-existing"
+            jq -n --arg point "${point}" --arg uuid "${new}" --arg role "${scenario}" '
+                {schema_version:1,runtime:{id:"jv-existing"},
+                 storage:{type:"system",mount_point:"",root:"/srv/instance",data_path:"/srv/instance/data"},
+                 backups:{type:"system",mount_point:"",path:"/srv/instance-backups"}}
+                | if $role == "data" then .storage += {type:"partition",mount_point:"/srv/instance",uuid:$uuid}
+                  else .backups += {type:"partition",mount_point:$point,source:"UUID=backup",path:($point+"/backups")} end' \
+                > "${A53_INSTANCES_ROOT}/jv-existing/config.json"
+            ;;
+        pending)
+            jq '.phase = "storage_verified" | .rollback = {state:"not_started",result:""}' \
+                "${work}/manifest.before" > "${setup_manifest}"
+            ;;
+        unmount|reload)
+            printf '%s\n' "${point}" > "${work}/mounted"
+            if [[ ${scenario} == unmount ]]; then unmount_fail=true; else reload_fail=true; fi
+            ;;
+    esac
+    cp -- "${STORAGE_MOUNT_FSTAB}" "${work}/before"
+    destructive_op=format
+    result="$(storage_action_apply_json <<< '{"fingerprint":"reviewed","confirmation":"ERASE"}')"
+    jq -e '.ok == false and (.error | length > 0)' <<< "${result}" >/dev/null || fail "unsafe Setup retirement accepted: ${scenario}"
+    [[ ! -e ${work}/destroyed ]] || fail "failed retirement erased storage: ${scenario}"
+    cmp -s "${work}/before" "${STORAGE_MOUNT_FSTAB}" || fail "failed retirement changed fstab: ${scenario}"
+    if [[ ${scenario} == unmount || ${scenario} == reload ]]; then
+        [[ $(cat "${work}/mounted") == "${point}" ]] || fail "failed retirement lost live mount: ${scenario}"
+    fi
 done
 
 # Factory Reset's generic stage uses these real helpers before config deletion.

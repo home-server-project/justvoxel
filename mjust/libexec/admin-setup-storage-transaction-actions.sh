@@ -74,12 +74,18 @@ a53_apply_action() {
     backups="$(jq -c '.backups' <<< "${A53_REQUEST}")"
     _a53_manifest_set_phase storage_mount || { _a53_apply_failure 'Could not persist storage transaction state.'; return 0; }
     # Instance creation never retires existing global mounts.
-    _a53_mount_target "${storage}" data || { _a53_apply_failure 'Minecraft local storage could not be mounted safely.'; return 0; }
+    _a53_mount_target "${storage}" data || {
+        _a53_local_mount_failure 'Minecraft local storage could not be mounted safely.'
+        return 0
+    }
 
     case "$(jq -r '.type' <<< "${backups}")" in
         partition)
             if [[ $(jq -r '.mount_point' <<< "${backups}") != "$(jq -r '.mount_point' <<< "${storage}")" || $(jq -r '.expected_uuid' <<< "${backups}") != "$(jq -r '.expected_uuid' <<< "${storage}")" ]]; then
-                _a53_mount_target "${backups}" backup || { _a53_apply_failure 'Backup local storage could not be mounted safely.'; return 0; }
+                _a53_mount_target "${backups}" backup || {
+                    _a53_local_mount_failure 'Backup local storage could not be mounted safely.'
+                    return 0
+                }
             else
                 _a53_evidence_set backup_mount_result shared_with_data
             fi
@@ -98,6 +104,14 @@ a53_apply_action() {
     _a53_manifest_set_phase storage_verified || { _a53_apply_failure 'Could not persist the verified storage transaction state.'; return 0; }
     _a53_evidence_from_manifest
     _a53_json true true storage_verified not_started '' ''
+}
+
+_a53_local_mount_failure() {
+    local message="$1"
+    if [[ $(jq -r '.fstab_update // ""' <<< "${A53_EVIDENCE}") == conflicting_fstab ]]; then
+        message='The saved permanent-mount configuration is inconsistent.'
+    fi
+    _a53_apply_failure "${message}"
 }
 
 a53_rollback_action() {

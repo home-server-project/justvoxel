@@ -27,6 +27,7 @@ type setupProgressPageData struct {
 	CSRF          string
 	Identity      api.SessionInfo
 	Operation     api.PersistentOperation
+	AddServer     bool
 	StateLabel    string
 	StageLabel    string
 }
@@ -163,6 +164,7 @@ func (a *App) setupWizardReviewApply(w http.ResponseWriter, r *http.Request) {
 	}
 	if draft.AddServer {
 		draft.CreationAttempted = true
+		draft.CreationFingerprint = state.Plan.PlanFingerprint
 		setupDrafts.save(a, session, draft)
 		// The persistent operation is authoritative after submission, even if the
 		// browser disconnects. Do not allocate another instance from this draft.
@@ -201,6 +203,7 @@ func (a *App) setupWizardReviewApply(w http.ResponseWriter, r *http.Request) {
 		var refusal *api.ResponseError
 		if draft.AddServer && currentErr == nil && current.Operation == nil && errors.As(err, &refusal) && (refusal.StatusCode == http.StatusBadRequest || refusal.StatusCode == http.StatusConflict) {
 			draft.CreationAttempted = false
+			draft.CreationFingerprint = ""
 			setupDrafts.save(a, session, draft)
 			draft, _ = setupDrafts.get(a, session)
 			state.DraftUpdatedAt = draft.UpdatedAt
@@ -253,9 +256,11 @@ func (a *App) setupWizardProgressPage(w http.ResponseWriter, r *http.Request) {
 	case "rolled_back":
 		setupReviews.delete(a, session)
 	}
+	draft, _ := setupDrafts.get(a, session)
 	a.renderAdminDiscovery(w, "setup_progress.html", setupProgressPageData{
 		Title: ui(w, "ui.34fa7ac3627f"), Version: a.config.Version, ManagementAPI: a.config.ManagementAPI,
 		CSRF: csrfFromRequest(r), Identity: identity, Operation: *response.Operation,
+		AddServer:  draft.AddServer,
 		StateLabel: setupOperationStateLabel(response.Operation.State),
 		StageLabel: setupOperationStageLabel(response.Operation.Stage),
 	})

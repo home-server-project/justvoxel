@@ -472,6 +472,55 @@ func TestRolledBackSetupCanStartFreshDraft(t *testing.T) {
 	}
 }
 
+func TestRolledBackAddServerStartOverRequiresVerifiedCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, fingerprint, csrf string
+		current                        bool
+		want                           int
+	}{
+		{"rolled back", "rolled_back", setupReviewFingerprint, "csrf-token", false, http.StatusNoContent},
+		{"active recovery", "rolled_back", setupReviewFingerprint, "csrf-token", true, http.StatusSeeOther},
+		{"needs attention", "needs_attention", setupReviewFingerprint, "csrf-token", false, http.StatusConflict},
+		{"stale tab", "rolled_back", "different-plan", "csrf-token", false, http.StatusConflict},
+		{"invalid CSRF", "rolled_back", setupReviewFingerprint, "invalid", false, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := setupExecutionClient()
+			client.configuration.Configured = true
+			client.operation = &api.PersistentOperation{
+				OperationID: setupExecutionOperationID, OperationType: "setup", InstanceSetup: true,
+				PlanFingerprint: setupReviewFingerprint, State: tc.state,
+			}
+			if tc.current {
+				client.current = &api.PersistentOperation{OperationID: setupExecutionOperationID, State: "rolling_back"}
+			}
+			app, err := New(client, Config{Version: "test", ManagementAPI: "v1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer setupDrafts.delete(app, "session-token")
+			defer setupReviews.delete(app, "session-token")
+			setupDrafts.save(app, "session-token", setupDraft{
+				AddServer: true, Started: true, CreationAttempted: true, CreationFingerprint: tc.fingerprint,
+			})
+			setupReviews.save(app, "session-token", setupReviewState{EULAAccepted: true, DraftUpdatedAt: time.Now()})
+			form := url.Values{"csrf": {tc.csrf}, "operation_id": {setupExecutionOperationID}}
+			request := authenticatedAdminRequest(http.MethodPost, "http://example/minecraft/servers/add/cancel", form.Encode())
+			request.Header.Set("Accept", "application/json")
+			response := httptestResponse(app, request)
+			if response.Code != tc.want {
+				t.Fatalf("start over returned %d, want %d: %s", response.Code, tc.want, response.Body.String())
+			}
+			_, hasDraft := setupDrafts.get(app, "session-token")
+			_, hasReview := setupReviews.get(app, "session-token")
+			retain := tc.want != http.StatusNoContent
+			if hasDraft != retain || hasReview != retain || client.applyCalls != 0 {
+				t.Fatalf("draft=%v, review=%v, setup submissions=%d", hasDraft, hasReview, client.applyCalls)
+			}
+		})
+	}
+}
+
 func TestNeedsAttentionSetupCannotStartFreshDraft(t *testing.T) {
 	for _, entry := range []struct {
 		method string
