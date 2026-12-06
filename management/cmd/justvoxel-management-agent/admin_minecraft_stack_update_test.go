@@ -22,10 +22,15 @@ func TestJavaVersionLogsOriginalAndRecoveryFailuresWithoutRawOutput(t *testing.T
 		"RCON_PASSWORD=example-secret",
 		"PRIVATE_ENV_VALUE=original-raw-env",
 		"ERROR: Minecraft candidate startup failed (exit 23).",
+		"ERROR: Minecraft is not running the selected game version.",
+		"Minecraft version: private-rcon-response",
 		minecraftVersionRecoveryMarker,
 		"Authorization: Bearer example-token",
 		"ERROR: http://user:private-url-password@example.test",
 		"ERROR: Minecraft rollback startup failed (exit 24).",
+		"ERROR: Minecraft is not running the selected server software.",
+		"ERROR: Minecraft version response could not be verified.",
+		"ERROR: Minecraft version response could not be verified. private-subprocess-detail",
 		"ERROR: previous runtime recovery is incomplete; operation requires attention. Recovery files: /tmp/private-recovery-location",
 	}, "\n")
 	logMinecraftVersionFailure("jv-a1b2c3", output, 23)
@@ -33,11 +38,17 @@ func TestJavaVersionLogsOriginalAndRecoveryFailuresWithoutRawOutput(t *testing.T
 	if len(lines) != 2 ||
 		!strings.Contains(lines[0], "update failed for jv-a1b2c3 (exit 23)") ||
 		!strings.Contains(lines[0], "candidate startup failed (exit 23)") ||
+		!strings.Contains(lines[0], "ERROR: Minecraft is not running the selected game version.") ||
+		strings.Contains(lines[0], "selected server software") ||
+		strings.Contains(lines[0], "version response could not be verified") ||
 		!strings.Contains(lines[1], "recovery failed for jv-a1b2c3") ||
-		!strings.Contains(lines[1], "rollback startup failed (exit 24)") {
+		!strings.Contains(lines[1], "rollback startup failed (exit 24)") ||
+		!strings.Contains(lines[1], "ERROR: Minecraft is not running the selected server software.") ||
+		strings.Count(lines[1], "ERROR: Minecraft version response could not be verified.") != 1 ||
+		strings.Contains(lines[1], "selected game version") {
 		t.Fatalf("expected separate update and recovery diagnostics: %q", logs.String())
 	}
-	for _, private := range []string{"example-secret", "original-raw-env", "example-token", "private-url-password", "private-recovery-location"} {
+	for _, private := range []string{"example-secret", "original-raw-env", "example-token", "private-url-password", "private-recovery-location", "private-rcon-response", "private-subprocess-detail"} {
 		if strings.Contains(logs.String(), private) {
 			t.Fatalf("private diagnostic value leaked: %q", private)
 		}

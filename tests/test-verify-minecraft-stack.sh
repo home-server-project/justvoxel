@@ -73,7 +73,7 @@ podman() {
             printf '%s' "$((count + 1))" > "${DATA_PATH}/probes"
             if (( count < ${TRANSIENT_COUNT:-1} )); then printf '%s' "${TRANSIENT_RESPONSE:-Checking version, please wait...}"; return 0; fi
         fi; printf '%s' "${VERSION_RESPONSE:-This server is running Paper version 26.2-19-main (Implementing API version 26.2-R0.1-SNAPSHOT)}" ;;
-        plugins) case "${MINECRAFT_SERVER_TYPE:-paper}" in paper|purpur) ;; *) echo 'Unexpected plugins command' >&2; return 1 ;; esac; printf '%s' "${PLUGIN_RESPONSE:-Plugins (3): Geyser-Spigot, floodgate, ViaVersion}" ;;
+        plugins) case "${MINECRAFT_SERVER_TYPE:-paper}" in paper|purpur|pufferfish|leaf) ;; *) echo 'Unexpected plugins command' >&2; return 1 ;; esac; printf '%s' "${PLUGIN_RESPONSE:-Plugins (3): Geyser-Spigot, floodgate, ViaVersion}" ;;
         'geyser version')
             printf 'geyser\n' >> "${DATA_PATH}/geyser-probes"
             printf '%s' "${GEYSER_RESPONSE-This server is running Geyser version fixture}"
@@ -96,6 +96,41 @@ printf 'auth-type: online\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
 if bash "${fixture_dir}/verify" 26.2; then echo 'Unverified authentication accepted' >&2; exit 1; fi
 
 MINECRAFT_SERVER_TYPE=purpur BEDROCK_ENABLED=no VERSION_RESPONSE='This server is running Purpur version 26.2-19-main' bash "${fixture_dir}/verify" 26.2
+(
+    export BEDROCK_ENABLED=no
+    verify_banner() {
+        MINECRAFT_SERVER_TYPE="$1" MINECRAFT_VERSION="$2" VERSION_RESPONSE="$3" bash "${fixture_dir}/verify"
+    }
+    verify_banner leaf 26.3 'This server is running Leaf version 26.3-39-ver/26.3@dde98e9 (2026-11-27T21:38:20Z) (Implementing API version 26.3.build.39-alpha)'
+    verify_banner pufferfish 1.21.8 'This server is running Pufferfish version 1.21.8-42-main (Implementing API version 1.21.8-R0.1-SNAPSHOT)'
+    verify_banner paper 30.7.2 'This server is running Paper version 30.7.2-81-main'
+    verify_banner purpur 28.4 'This server is running Purpur version 28.4-2660-ver/28.4'
+    verify_banner purpur 1.20.4 $'This server is running Purpur version git-Purpur-2176 (MC: 1.20.4) (Implementing API version 1.20.4-R0.1-SNAPSHOT)\nA newer build is available.'
+    verify_banner pufferfish 27.5 'This server is running Pufferfish (MC: 27.5)'
+    verify_banner paper 27.6 'This server is running Paper Minecraft version 27.6 (Implementing API version 27.6-R0.1-SNAPSHOT)'
+    verify_banner leaf LATEST 'This server is running Leaf version 28.1-44-ver/28.1'
+
+    expect_banner_failure() {
+        local diagnostic="$1" response="$2" status=0
+        verify_banner leaf 26.3 "${response}" 2>"${fixture_dir}/version-error" || status=$?
+        if [[ ${status} != 1 ]] || ! grep -Fxq "ERROR: Minecraft ${diagnostic}." "${fixture_dir}/version-error"; then
+            printf 'Unexpected verification result (%s) for %s\n' "${status}" "${response}" >&2
+            cat "${fixture_dir}/version-error" >&2
+            exit 1
+        fi
+    }
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.30-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.3-rc1-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf (MC: 26.30)'
+    expect_banner_failure 'is not running the selected server software' $'This server is running Paper version 26.3-39-main\nUpdate available: Leaf version 26.3-42-main'
+    expect_banner_failure 'is not running the selected game version' $'This server is running Leaf (MC: 26.2)\nUpdate available: Leaf version 26.3-42-main (MC: 26.3)'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main. Update available: Minecraft version 26.3 (MC: 26.3)'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main (Implementing API version 26.3.build.39-alpha)'
+    expect_banner_failure 'version response could not be verified' 'This server is running Leaf (MC: 26.3'
+    expect_banner_failure 'version response could not be verified' 'This server is running Leaf version 26.3-39-main (MC: unknown)'
+    expect_banner_failure 'version response could not be verified' $'Checking for updates...\nThis server is running Leaf version 26.3-39-main'
+)
 cat > "${fixture_dir}/instance-context.sh" <<'STUB'
 jv_load_instance() {
     [[ $1 == jv-aaaaaa ]] || return 1

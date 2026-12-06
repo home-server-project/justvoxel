@@ -45,6 +45,25 @@ install() {
 minecraft_image_ref() { printf 'docker.io/itzg/minecraft-server:%s' "${MINECRAFT_IMAGE_TAG}"; }
 jv_remote_platform_digest() { printf 'sha256:%064d' 1; }
 podman() {
+    if [[ ${VERIFY_LEAF:-no} == yes && $* == 'exec minecraft-jv-fixture1 rcon-cli '* ]]; then
+        [[ $(cat "${FIXTURE}/service") == active ]] || return 1
+        case "$4" in
+            version)
+                if [[ -e ${FIXTURE}/rollback-started ]]; then
+                    printf 'rollback\n' >> "${FIXTURE}/leaf-probes"
+                else
+                    printf 'candidate\n' >> "${FIXTURE}/leaf-probes"
+                    if [[ ${WRONG_LEAF_CANDIDATE:-no} == yes ]]; then
+                        printf '%s\n' 'This server is running Leaf version 26.30-39-ver/26.30@dde98e9 (Implementing API version 26.3.build.39-alpha)'
+                        return
+                    fi
+                fi
+                cat "${FIXTURE}/leaf-banner"
+                return ;;
+            plugins) printf '%s\n' 'Plugins (3): Geyser-Spigot, floodgate, ViaVersion'; return ;;
+            'geyser version') printf '%s\n' 'This server is running Geyser version 2.12.1-b1318'; return ;;
+        esac
+    fi
     if [[ ${IMAGE_CHANGE:-no} == yes ]]; then
         case "$1 $2" in
             'pull docker.io/itzg/minecraft-server@sha256:'*) : > "${FIXTURE}/pulled"; printf '%s\n' "$*" >> "${FIXTURE}/podman-actions"; return ;;
@@ -160,6 +179,7 @@ STUB
 cat > "${fixture_dir}/verify" <<'STUB'
 #!/usr/bin/bash
 [[ $# == 3 && $1 == --instance && $2 == jv-fixture1 ]] || exit 1
+if [[ ${VERIFY_LEAF:-no} == yes ]]; then exec bash "${FIXTURE}/verify-real" "$@"; fi
 shift 2
 [[ $1 == 26.2 && $(cat "${FIXTURE}/service") == active ]] || exit 1
 if [[ ${CHECK_HANDOFF:-no} == yes ]]; then
@@ -193,6 +213,10 @@ jv_load_instance() {
     BEDROCK_ENABLED="${BEDROCK_ENABLED-yes}"
     BEDROCK_MANAGED_PLUGINS="${BEDROCK_MANAGED_PLUGINS-yes}"
     DATA_PATH="${DATA_PATH-${FIXTURE}/data}"
+    if [[ ${VERIFY_LEAF:-no} == yes && -f ${FIXTURE}/version ]]; then
+        MINECRAFT_SERVER_TYPE="$(cat "${FIXTURE}/software")"
+        MINECRAFT_VERSION="$(cat "${FIXTURE}/version")"
+    fi
     JV_INSTANCE_IMAGE_DIGEST="$(printf 'sha256:%064d' 1)"
     # IMAGE_CHANGE proposes digest 1 against the still-committed digest 2.
     # Target software/channel arguments must never change this loaded identity.
@@ -224,6 +248,9 @@ esac
 STUB
 chmod +x "${fixture_dir}/agent"
 sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
+sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|^    source /usr/libexec/justvoxel/mjust/instance-context.sh$|    source ${fixture_dir}/context.sh|" \
+    "${repo_root}/mjust/libexec/verify-minecraft-stack" > "${fixture_dir}/verify-real"
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     -e "s|^source /usr/libexec/justvoxel/mjust/instance-context.sh$|source ${fixture_dir}/context.sh|" \
@@ -625,3 +652,43 @@ if PLAYERS='There are 2 of a max of 10 players online' bash "${fixture_dir}/back
 [[ ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/actions ]]
 bash "${fixture_dir}/backend" --instance jv-fixture1 --image-tag latest --reviewed-stack "${fingerprint}" --confirm-players
 [[ $(cat "${fixture_dir}/image-tag") == latest ]]
+
+# Exercise the real verifier for a Leaf Geyser update on the same Minecraft version.
+(
+    export VERIFY_LEAF=yes MINECRAFT_SERVER_TYPE=leaf MINECRAFT_VERSION=26.3
+    leaf_banner='This server is running Leaf version 26.3-39-ver/26.3@dde98e9 (2026-11-27T21:38:20Z) (Implementing API version 26.3.build.39-alpha)'
+    printf '%s\n' "${leaf_banner}" > "${fixture_dir}/leaf-banner"
+    printf 'auth-type: floodgate\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
+    jq '.installed="26.3" | .selected_candidate="26.3" | .image_tag="stable" | .floodgate_state="up_to_date"' \
+        "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+
+    for initial in active stopped; do
+        reset_runtime "${initial}"
+        cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+        rm -f "${fixture_dir}/leaf-probes"
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1
+        [[ $(cat "${fixture_dir}/leaf-probes") == candidate && $(cat "${fixture_dir}/service") == "${initial}" ]]
+        grep -Fxq "Minecraft version: ${leaf_banner}" "${fixture_dir}/output"
+        grep -q 'maintenance completed and runtime verified' "${fixture_dir}/output"
+        [[ $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == geyser ]]
+
+        reset_runtime "${initial}"
+        cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+        rm -f "${fixture_dir}/leaf-probes"
+        rc=0
+        WRONG_LEAF_CANDIDATE=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+        [[ ${rc} == 1 && $(cat "${fixture_dir}/service") == "${initial}" ]]
+        grep -Fxq 'ERROR: Minecraft is not running the selected game version.' "${fixture_dir}/output"
+        grep -Fxq 'ERROR: Candidate Minecraft runtime verification failed.' "${fixture_dir}/output"
+        grep -Fxq 'Starting previous Minecraft runtime recovery.' "${fixture_dir}/output"
+        ! grep -Eq 'operation requires attention|maintenance completed' "${fixture_dir}/output"
+        if [[ ${initial} == active ]]; then
+            [[ $(cat "${fixture_dir}/leaf-probes") == $'candidate\nrollback' ]]
+            grep -Fxq "Minecraft version: ${leaf_banner}" "${fixture_dir}/output"
+        else
+            [[ $(cat "${fixture_dir}/leaf-probes") == candidate ]]
+        fi
+        [[ $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == old-geyser ]]
+        cmp -s "${DATA_PATH}/plugins/floodgate-spigot.jar" "${fixture_dir}/floodgate.jar"
+    done
+)
