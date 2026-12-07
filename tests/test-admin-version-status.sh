@@ -110,7 +110,7 @@ PY
 cat >> "${fixture_dir}/managed-crossplay.sh" <<'STUB'
 # Installed component state is a separate runtime boundary.
 jv_crossplay_artifact_state() {
-    if [[ $(jv_crossplay_directory) == mods ]]; then
+    if [[ ${3:-} == network || $(jv_crossplay_directory) == mods ]]; then
         fixture_actual_artifact_state "$@"
     elif [[ $1 == geyser && -n ${GEYSER_COMPONENT_STATE:-} ]]; then
         printf '%s' "${GEYSER_COMPONENT_STATE}"
@@ -132,6 +132,14 @@ source "${STATUS_FIXTURE_DIR}/bedrock-release.sh"
 require_root() { :; }
 require_config() { echo "Legacy config loaded" >&2; exit 91; }
 systemctl() { printf 'systemctl %s\n' "$*" >> "${RUNTIME_CALLS}"; return "${SERVICE_STATUS:-1}"; }
+timeout() {
+    if [[ $1 == --kill-after=2s && $2 == 15s && $3 == podman ]]; then
+        shift 2
+        "$@"
+    else
+        command timeout "$@"
+    fi
+}
 minecraft_image_ref() { printf 'docker.io/itzg/minecraft-server:%s' "${MINECRAFT_IMAGE_TAG}"; }
 validate_minecraft_image_tag() { [[ $1 != missing && $1 != deprecated ]]; }
 jv_remote_platform_digest() { [[ ${IMAGE_STATE:-current} != unavailable ]] && printf 'sha256:%064d' "${REMOTE_DIGEST_NUMBER:-1}"; }
@@ -139,29 +147,33 @@ jv_normalize_arch() { printf amd64; }
 podman() {
     printf 'podman %s\n' "$*" >> "${RUNTIME_CALLS}"
     local started='2026-09-16T17:20:00.000000000Z'
-    if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes ]]; then
+    if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes || ${LOADER_SESSION_FIXTURE:-no} == yes ]]; then
         started='2026-12-05T23:53:33.182032963-05:00'
-        if [[ $# == 4 && $1 == inspect && $2 == --type && $3 == container ]]; then
-            [[ ${SERVICE_STATUS:-1} == 0 || ${RETAINED_CONTAINER:-no} == yes ]] || return 1
-            local number=7 running=false
-            [[ $4 == minecraft-jv-aaaaaa || $4 == "$(printf '%064d' 7)" ]] || return 1
-            [[ ${SERVICE_STATUS:-1} != 0 ]] || running=true
-            if [[ $4 == minecraft-jv-aaaaaa && -f ${STATUS_FIXTURE_DIR}/container-changed ]]; then
-                case "${CONTAINER_CHANGE:-}" in
-                    replaced) number=9 ;;
-                    restarted) started='2026-12-05T23:53:34.182032963-05:00' ;;
-                    stopped) running=false ;;
-                esac
-            fi
-            jq -cn --arg id "$(printf '%064d' "${number}")" --arg started "${started}" --argjson running "${running}" \
-                '[{Id:$id,State:{StartedAt:$started,Running:$running}}]'
+    fi
+    if [[ $# == 4 && $1 == inspect && $2 == --type && $3 == container ]]; then
+        [[ ${SERVICE_STATUS:-1} == 0 || ${RETAINED_CONTAINER:-no} == yes ]] || return 1
+        local number=7 running=false
+        [[ $4 == minecraft-jv-aaaaaa || $4 == "$(printf '%064d' 7)" ]] || return 1
+        if [[ ${MALFORMED_CONTAINER_INSPECT:-no} == yes ]]; then
+            printf 'image-id\n'
             return
         fi
+        [[ ${SERVICE_STATUS:-1} != 0 ]] || running=true
+        if [[ $4 == minecraft-jv-aaaaaa && -f ${STATUS_FIXTURE_DIR}/container-changed ]]; then
+            case "${CONTAINER_CHANGE:-}" in
+                replaced) number=9 ;;
+                restarted) started='2026-12-05T23:53:34.182032963-05:00' ;;
+                stopped) running=false ;;
+            esac
+        fi
+        jq -cn --arg id "$(printf '%064d' "${number}")" --arg started "${started}" --argjson running "${running}" \
+            '[{Id:$id,State:{StartedAt:$started,Running:$running}}]'
+        return
     fi
     if [[ $* == "inspect --type container --format {{.Id}} {{.State.StartedAt}} {{.State.Running}} minecraft-jv-aaaaaa" ]]; then
         local running=false
         [[ ${SERVICE_STATUS:-1} != 0 ]] || running=true
-        if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes ]]; then started='2026-12-05 23:53:33.182032963 -0500 EST'; fi
+        if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes || ${LOADER_SESSION_FIXTURE:-no} == yes ]]; then started='2026-12-05 23:53:33.182032963 -0500 EST'; fi
         printf '%064d %s %s\n' 7 "${started}" "${running}"
         return
     fi
@@ -176,7 +188,11 @@ podman() {
         return
     fi
     if [[ $1 == logs ]]; then
-        [[ $* == "logs --since ${started} --tail 4096 $(printf '%064d' 7)" ]] || return 1
+        if [[ ${LOADER_SESSION_FIXTURE:-no} == yes ]]; then
+            [[ $* == "logs --since ${started} $(printf '%064d' 7)" ]] || return 1
+        else
+            [[ $* == "logs --since ${started} --tail 4096 $(printf '%064d' 7)" ]] || return 1
+        fi
         printf '%s\n' "${CONTAINER_BANNER:-}"
         return
     fi
@@ -212,8 +228,10 @@ journalctl() {
     local number=8
     if [[ ${SERVICE_STATUS:-1} == 0 || ${RETAINED_CONTAINER:-no} == yes ]]; then number=7; fi
     [[ ${*: -1} == "CONTAINER_ID_FULL=$(printf '%064d' "${number}")" ]] || return 1
-    if [[ ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes && ${number} == 7 ]]; then
-        if [[ " $* " != *' --since 2026-12-06 04:53:33.182032 UTC '* ]]; then
+    if [[ ( ${BEDROCK_TIMESTAMP_FIXTURE:-no} == yes || ${LOADER_SESSION_FIXTURE:-no} == yes ) && ${number} == 7 ]]; then
+        local cutoff='2026-12-06 04:53:33.182032 UTC'
+        [[ ${LOADER_SESSION_FIXTURE:-no} != yes ]] || cutoff='2026-12-06 04:53:33.182033 UTC'
+        if [[ " $* " != *" --since ${cutoff} "* ]]; then
             printf '%s\n' "${STALE_JOURNAL_BANNER:-}"
             return
         fi
@@ -607,6 +625,39 @@ for software in paper purpur pufferfish leaf spigot; do
     jq -e '.stack_state == "up_to_date" and .minecraft_state == "up_to_date"' <<< "${status}" >/dev/null
 done
 
+mkdir -p "${DATA_PATH}/plugins"
+printf 'floodgate fixture 1' > "${DATA_PATH}/plugins/floodgate-spigot.jar"
+for software in paper purpur pufferfish leaf; do
+    set_fixture_runtime "${software}" "${OLDER}"
+    jq -c '.network_member=true' "${config}" > "${fixture_dir}/member"
+    cat "${fixture_dir}/member" > "${config}"
+    before="$(sha256sum "${config}")"
+    status="$(GEYSER_SUPPORT=unavailable bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.stack_state == "up_to_date" and .geyser_state == "managed_by_network" and
+        .floodgate_state == "managed_by_network" and .network_floodgate_state == "up_to_date" and
+        (.crossplay_enabled or .managed_crossplay_available or .update_available | not)' <<< "${status}" >/dev/null
+    status="$(ARTIFACT_REVISION=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.stack_state == "network_update_available" and .network_floodgate_state == "updates_available" and
+        (.update_available | not)' <<< "${status}" >/dev/null
+    status="$(COMPONENT_STATE=unavailable bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.network_floodgate_state == "unavailable" and .geyser_state == "managed_by_network"' <<< "${status}" >/dev/null
+    status="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e --arg game "${OLDER}" '
+        .configured_version == $game and .selected_candidate == $game and .minecraft_state == "up_to_date" and
+        .image_state == "updates_available" and .network_floodgate_state == "up_to_date" and
+        .stack_state == "container_update_available" and .reason == "Container image update available. Use the Container tab." and
+        (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+    status="$(ARTIFACT_REVISION=2 REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.stack_state == "network_update_available" and .network_floodgate_state == "updates_available" and
+        .image_state == "updates_available" and (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+    printf 'Starting minecraft server version %s\n' "${TARGET}" > "${log}"
+    status="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.minecraft_state == "updates_available" and .image_state == "updates_available" and
+        .stack_state == "update_unsupported" and (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+    [[ $(sha256sum "${config}") == "${before}" ]]
+done
+
+rm "${DATA_PATH}/plugins/floodgate-spigot.jar"
 set_fixture_runtime paper "${OLDER}"
 before="$(sha256sum "${config}")"
 components="$(GEYSER_COMPONENT_STATE=updates_available bash "${fixture_dir}/status" --instance jv-aaaaaa)"
@@ -783,6 +834,24 @@ for software in spigot fabric forge neoforge quilt; do
         jq -e --arg game "${TARGET}" '.available == $game and .selected_candidate == "" and
             .minecraft_state == "unavailable" and (.update_available | not)' <<< "${wrong_loader}" >/dev/null
     fi
+    if [[ ${software} != spigot ]]; then
+        status="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+        jq -e '.minecraft_state == "up_to_date" and .image_state == "updates_available" and
+            .stack_state == "container_update_available" and (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+        if [[ ${release} != "${OLDER}" ]]; then
+            status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+            jq -e --arg game "${release}" '.selected_candidate == $game and .minecraft_state == "updates_available" and
+                .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
+        fi
+        jq -c 'if .runtime.software == "fabric" or .runtime.software == "neoforge" then .runtime.bedrock_enabled=true else . end |
+            .network_member=true' "${config}" > "${fixture_dir}/member"
+        cat "${fixture_dir}/member" > "${config}"
+        status="$(GEYSER_SUPPORT=unavailable REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+        jq -e '.stack_state == "container_update_available" and .geyser_state == "managed_by_network" and
+            .floodgate_state == "managed_by_network" and .network_floodgate_state == "" and
+            (.crossplay_enabled or .managed_crossplay_available or .update_available | not)' <<< "${status}" >/dev/null
+        cat "${fixture_dir}/java-config" > "${config}"
+    fi
     if [[ ${software} == spigot ]]; then
         newer="$(SPIGOT_TARGET=yes bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
         jq -e --arg game "${TARGET}" --arg installed "${OLDER}" '.available == $game and .selected_candidate == $installed and
@@ -825,13 +894,39 @@ printf '[17:20:43] [main/INFO]: (Quilt Loader) Loading Minecraft %s with Quilt L
 status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
 jq -e --arg game "${TARGET}" '.installed == $game' <<< "${status}" >/dev/null
 quilt_banner="[main/INFO] Loading Minecraft ${OLDER} with Quilt Loader 0.29.0"
-status="$(SERVICE_STATUS=0 CONTAINER_BANNER="${quilt_banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+status="$(SERVICE_STATUS=0 LOADER_SESSION_FIXTURE=yes CONTAINER_BANNER="${quilt_banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
 jq -e --arg game "${OLDER}" '.installed == $game' <<< "${status}" >/dev/null
 rm "${log}"
 status="$(JOURNAL_BANNER="${quilt_banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
 jq -e --arg game "${OLDER}" '.installed == $game' <<< "${status}" >/dev/null
+: > "${RUNTIME_CALLS}"
+status="$(RETAINED_CONTAINER=yes MALFORMED_CONTAINER_INSPECT=yes JOURNAL_BANNER="${quilt_banner}" \
+    bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+jq -e '.installed == "" and .minecraft_state == "unavailable"' <<< "${status}" >/dev/null
+if grep -q '^journalctl ' "${RUNTIME_CALLS}"; then
+    echo 'Malformed container inspection allowed journal fallback' >&2
+    exit 1
+fi
 status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
 jq -e '.installed == "" and .minecraft_state == "unavailable"' <<< "${status}" >/dev/null
+
+for software in fabric quilt forge neoforge; do
+    case "${software}" in
+        fabric) loader="${FABRIC_LOADER}"; banner="Loading Minecraft ${OLDER} with Fabric Loader ${FABRIC_LOADER}" ;;
+        quilt) loader=0.29.0; banner="${quilt_banner}" ;;
+        forge) loader=61.1.0; banner="Forge mod loading, version 61.1.0, for MC ${OLDER} with MCP" ;;
+        neoforge) loader="${OLDER}.12"; banner="NeoForge mod loading, version ${OLDER}.12, for MC ${OLDER}" ;;
+    esac
+    set_fixture_runtime "${software}" "${OLDER}" "${loader}"
+    jq -c '.runtime.bedrock_enabled=false' "${config}" > "${fixture_dir}/java-config"
+    cat "${fixture_dir}/java-config" > "${config}"
+    printf '[17:25:43] [Server thread/INFO]: Autosaved\n' > "${log}"
+    status="$(SERVICE_STATUS=0 LOADER_SESSION_FIXTURE=yes CONTAINER_BANNER="${banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e --arg game "${OLDER}" '.installed == $game' <<< "${status}" >/dev/null
+    printf 'Starting minecraft server version %s\n' "${OLDER}" > "${log}"
+    status="$(SERVICE_STATUS=0 LOADER_SESSION_FIXTURE=yes STALE_JOURNAL_BANNER="${banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    jq -e '.installed == "" and .minecraft_state == "unavailable"' <<< "${status}" >/dev/null
+done
 
 set_fixture_runtime spigot 26.3
 status="$(OLDER=26.3 SERVICE_STATUS=0 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
@@ -883,7 +978,7 @@ for software in fabric neoforge; do
     printf 'outdated fixture' > "${DATA_PATH}/mods/${floodgate_file}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
     jq -e '.geyser_state == "up_to_date" and .floodgate_state == "updates_available" and
-        .stack_state == "unavailable" and (.update_available | not)' <<< "${status}" >/dev/null
+        .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
     : > "${CROSSPLAY_CALLS}"
     set_fixture_runtime "${software}" "${OLDER}" "${older_loader}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"

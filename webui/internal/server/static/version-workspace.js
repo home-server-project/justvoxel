@@ -65,7 +65,14 @@ if (versionLauncher && versionDialog) {
     }
     return panel;
   };
-  const stackLabel = (value) => ({ up_to_date: jvT("ui.ce29b7f85b9e"), updates_available: jvT("ui.8d3e019d3824"), waiting_for_compatibility: jvT("ui.bb624633b852"), unavailable: jvT("ui.ca1844969742"), managed_automatically: jvT("ui.f4a2e2623d12"), disabled: jvT("ui.0ef3eea6c57d"), not_applicable: jvT("ui.5237c96ac1a2") })[value] || jvT("ui.ca1844969742");
+  const stackLabel = (value) => ({
+    up_to_date: jvT("ui.ce29b7f85b9e"), updates_available: jvT("ui.8d3e019d3824"),
+    container_update_available: jvT("ui.ff8b555d818f"), network_update_available: jvT("ui.ff8b555d818f"),
+    update_unsupported: jvT("ui.54324658e2eb"), waiting_for_compatibility: jvT("ui.bb624633b852"),
+    unavailable: jvT("ui.ca1844969742"), managed_automatically: jvT("ui.f4a2e2623d12"),
+    managed_by_network: jvT("version.status.managed_by_network"),
+    disabled: jvT("ui.0ef3eea6c57d"), not_applicable: jvT("ui.5237c96ac1a2")
+  })[value] || jvT("ui.ca1844969742");
   const operationFrame = (operation) => {
     const succeeded = operation.state === "succeeded";
     const failed = ["failed", "needs_attention"].includes(operation.state);
@@ -165,7 +172,10 @@ if (versionLauncher && versionDialog) {
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review);
     const spigotReviewBlocked = versionReview && status?.server_type === "spigot" &&
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review || status.stack_state !== "updates_available");
-    const blocked = bedrockReviewChanged || spigotReviewBlocked || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
+    const nonActionable = ["update_unsupported", "container_update_available", "network_update_available"].includes(status?.stack_state);
+    const loaderUnverified = versionReview && status?.stack_state === "unavailable" &&
+      ["fabric", "quilt", "forge", "neoforge"].includes(status.server_type);
+    const blocked = nonActionable || loaderUnverified || bedrockReviewChanged || spigotReviewBlocked || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
     root.querySelector("[data-version-review]")?.remove();
     const review = card(jvT("ui.6a47708f4e14"));
     review.dataset.versionReview = "";
@@ -221,7 +231,7 @@ if (versionLauncher && versionDialog) {
     if ((versionReview || lifecycle.current) && blocked && !(status.crossplay_enabled && !status.crossplay_compatible)) {
       const warning = document.createElement("p");
       warning.className = "notice warning";
-      warning.textContent = status.reason || jvT("ui.743e15023cc9");
+      warning.textContent = status.reason ? jvS(status.reason) : jvT("ui.743e15023cc9");
       review.appendChild(warning);
     }
     const confirmationRequired = versionReview ? plan.confirmation_required || (needsUpdate && Number(players?.online || 0) > 0) : runtimePossible && Number(players?.online || 0) > 0;
@@ -827,7 +837,10 @@ if (versionLauncher && versionDialog) {
         grid.append(line(jvT("ui.715b1458abbe"), stackLabel(status.stack_state)));
         const gameStatus = nativeBedrock && status.minecraft_state === "updates_available" ? jvT("ui.ff8b555d818f") : stackLabel(status.minecraft_state);
         grid.append(line(jvT("ui.2e189ad510ee"), gameStatus));
-        grid.append(line("Geyser", stackLabel(status.geyser_state)), line("Floodgate", stackLabel(status.floodgate_state)), line("ViaVersion", stackLabel(status.viaversion_state)));
+        const floodgate = stackLabel(status.floodgate_state);
+        const backendFloodgate = status.network_floodgate_state ? `${floodgate} · ${stackLabel(status.network_floodgate_state)}` : floodgate;
+        const floodgateName = status.network_floodgate_state ? jvT("version.status.backend_floodgate") : "Floodgate";
+        grid.append(line("Geyser", stackLabel(status.geyser_state)), line(floodgateName, backendFloodgate), line("ViaVersion", stackLabel(status.viaversion_state)));
         if (status.crossplay_enabled && status.policy === "recommended" && status.available && status.recommended && status.available !== status.recommended) {
           const newVersion = line(jvT("ui.a2918038ff27"), jvT("ui.473fc6e92641", {v0: (status.available)}));
           newVersion.className += " version-new-minecraft";
@@ -836,8 +849,14 @@ if (versionLauncher && versionDialog) {
         panel.appendChild(grid);
         const compatibility = document.createElement("p");
         const unverified = status.stack_state === "unavailable" || (status.crossplay_enabled && !status.crossplay_compatible);
-        const success = status.stack_state === "up_to_date" ? jvT("ui.91a81585ce55") : status.stack_state === "updates_available" ? versionUpdateSummary(status) : "";
-        compatibility.className = unverified ? "notice warning" : success ? "notice success" : "muted compact";
+        const warning = unverified || status.stack_state === "update_unsupported";
+        const success = status.stack_state === "up_to_date"
+          ? status.geyser_state === "managed_by_network"
+            ? jvT("version.status.minecraft_current", { installed: status.installed })
+            : jvT("ui.91a81585ce55")
+          : status.stack_state === "updates_available" ? versionUpdateSummary(status)
+            : ["container_update_available", "network_update_available"].includes(status.stack_state) ? jvS(status.reason) : "";
+        compatibility.className = warning ? "notice warning" : success ? "notice success" : "muted compact";
         compatibility.textContent = (!unverified && success) || (status.reason && jvS(status.reason)) || jvT("ui.24be41e9e99d");
         panel.appendChild(compatibility);
         root.appendChild(panel);
@@ -880,7 +899,7 @@ if (versionLauncher && versionDialog) {
             const candidate = await request(statusURL(policy, policy === "pinned" ? form.elements.version.value.trim() : ""));
             await settleSelectChange();
             if (!current() || !preview.isConnected || previewTicket !== previewSequence) return;
-            preview.replaceChildren(line(jvT("ui.edf73927136a"), candidate.available ? `${candidate.available} · ${releaseLabel(candidate.available_channel)}` : jvT("ui.ca1844969742")), line(policy === "latest" ? jvT("ui.cf1d521078ca") : jvT("ui.a504aecbe3a4"), candidate.selected_candidate), line(jvT("ui.a2f670a61d4d"), candidate.candidate_channel ? releaseLabel(candidate.candidate_channel) : jvT("ui.b764cdc0eab7")), line("Geyser/Floodgate", nativeBedrock ? stackLabel("not_applicable") : candidate.crossplay_enabled ? candidate.crossplay_compatible ? jvT("ui.53dacc76f111", {v0: (candidate.selected_candidate)}) : jvT("ui.8b6f0c63e3fb") : jvT("ui.0ef3eea6c57d")));
+            preview.replaceChildren(line(jvT("ui.edf73927136a"), candidate.available ? `${candidate.available} · ${releaseLabel(candidate.available_channel)}` : jvT("ui.ca1844969742")), line(policy === "latest" ? jvT("ui.cf1d521078ca") : jvT("ui.a504aecbe3a4"), candidate.selected_candidate), line(jvT("ui.a2f670a61d4d"), candidate.candidate_channel ? releaseLabel(candidate.candidate_channel) : jvT("ui.b764cdc0eab7")), line("Geyser/Floodgate", nativeBedrock ? stackLabel("not_applicable") : candidate.geyser_state === "managed_by_network" ? stackLabel(candidate.geyser_state) : candidate.crossplay_enabled ? candidate.crossplay_compatible ? jvT("ui.53dacc76f111", {v0: (candidate.selected_candidate)}) : jvT("ui.8b6f0c63e3fb") : jvT("ui.0ef3eea6c57d")));
             if (candidate.server_type === "leaf") {
               updateLeafOptions(form.elements.version, candidate.leaf_versions);
               form.dataset.runtimeImage = candidate.image_tag || "";

@@ -24,6 +24,7 @@ type AdminVersionStatus struct {
 	MinecraftState            string `json:"minecraft_state"`
 	GeyserState               string `json:"geyser_state,omitempty"`
 	FloodgateState            string `json:"floodgate_state,omitempty"`
+	NetworkFloodgateState     string `json:"network_floodgate_state,omitempty"`
 	ViaVersionState           string `json:"viaversion_state,omitempty"`
 	ImageState                string `json:"image_state"`
 	PlanFingerprint           string `json:"plan_fingerprint"`

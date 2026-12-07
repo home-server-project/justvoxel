@@ -74,16 +74,17 @@ jv_crossplay_jar_name() {
 }
 
 jv_crossplay_artifact_state() {
-    local project="$1" metadata="$2" expected path actual
+    local project="$1" metadata="$2" owner="${3:-standalone}" expected path actual
     [[ ! -L ${DATA_PATH}/$(jv_crossplay_directory) ]] || { printf unavailable; return; }
     expected="$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "${metadata}" 2>/dev/null)" || { printf unavailable; return; }
     path="${DATA_PATH}/$(jv_crossplay_directory)/$(jv_crossplay_jar_name "${project}")" || { printf unavailable; return; }
-    if [[ ! -e ${path} && ! -L ${path} ]]; then printf updates_available; return; fi
+    if [[ ! -e ${path} && ! -L ${path} && ${owner} == standalone ]]; then printf updates_available; return; fi
     [[ -f ${path} && ! -L ${path} ]] || { printf unavailable; return; }
     actual="$(sha256sum -- "${path}")" || { printf unavailable; return; }
     if [[ ${actual%% *} != "${expected}" ]]; then printf updates_available; return; fi
-    # Mod transactions own only their fixed canonical names, never Bukkit JARs.
-    if [[ $(jv_crossplay_directory) == mods ]]; then printf up_to_date; return; fi
+    # Network and mod ownership use fixed names. Standalone Bukkit updates
+    # also check for other names that their transaction would replace.
+    if [[ ${owner} == network || $(jv_crossplay_directory) == mods ]]; then printf up_to_date; return; fi
     local result=0
     /usr/libexec/justvoxel/mjust/managed-plugin-files "${DATA_PATH}/$(jv_crossplay_directory)" "${project}" "${path##*/}" --check || result=$?
     case "${result}" in 0) printf up_to_date ;; 2) printf updates_available ;; *) printf unavailable ;; esac
