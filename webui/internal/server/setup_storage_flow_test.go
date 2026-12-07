@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -196,6 +198,18 @@ func TestStorageWorkspaceRendersDiskAndPartitionBrowserOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSecurityBackupDestinationRedirectEncodesSelection(t *testing.T) {
+	const id = "jv-test&result=other#fragment"
+	location, err := url.Parse(backupDestinationRedirect(id, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := url.Values{"result": {"destination"}, "server": {id}}
+	if location.IsAbs() || location.Host != "" || location.Path != "/workspace/backups" || location.Fragment != "" || !reflect.DeepEqual(location.Query(), want) {
+		t.Fatalf("unexpected destination redirect: %s", location)
 	}
 }
 

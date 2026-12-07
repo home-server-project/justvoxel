@@ -116,12 +116,8 @@ func main() {
 			fatal("File Browser could not start: %v", err)
 		}
 	case "bootstrap":
-		password, created, err := bootstrap()
-		if err != nil {
+		if err := bootstrap(); err != nil {
 			fatal("bootstrap: %v", err)
-		}
-		if created {
-			fmt.Println(password)
 		}
 	case "password-reset":
 		password, err := resetPassword()
@@ -199,14 +195,12 @@ func fatal(format string, args ...any) {
 	os.Exit(1)
 }
 
-func bootstrap() (string, bool, error) {
+func bootstrap() error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return "", false, err
+		return err
 	}
-	if _, err := currentAuthMode(); err != nil {
-		return "", false, err
-	}
-	return "", false, nil
+	_, err := currentAuthMode()
+	return err
 }
 
 func resetPassword() (string, error) {
@@ -235,7 +229,7 @@ func serve(socket string) error {
 	if err := minecraftInstances.reconcileNamesAtStartup(); err != nil {
 		log.Printf("instance name directory reconciliation: %v", err)
 	}
-	if _, _, err := bootstrap(); err != nil {
+	if err := bootstrap(); err != nil {
 		return err
 	}
 	store, err := openWebUIStore(webUIDatabasePath)

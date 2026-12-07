@@ -10,6 +10,8 @@ By default, Web management uses plain HTTP on TCP port `8099`. This is intention
 
 Because default local WebUI traffic is not protected by TLS, administrator credentials and sessions should only be used on a network you trust. Do not forward TCP port `8099` directly to the public Internet.
 
+Direct HTTP sessions use cookies without the `Secure` attribute so browsers can send them over the local HTTP connection. Anyone able to observe that traffic can read the cookies. Requiring `Secure` for local sessions depends on a separate decision about how the appliance provides trusted HTTPS.
+
 If remote access is required, place JustVoxel behind a properly secured solution that provides trusted HTTPS or private-network access, such as an appropriately configured reverse proxy, VPN, Tailscale, or similar protected access. Those advanced access methods are separate from the default JustVoxel local WebUI.
 
 In the Minecraft Servers dashboard workspace, **Add Minecraft Server** opens the maintained first-run Setup flow (`/setup`) until appliance configuration is complete. After configuration it opens Add Server (`/minecraft/servers/add`). A bookmarked Add Server GET also redirects to Setup on an unconfigured appliance; stale Add Server POST requests are refused without starting first-run mutations.

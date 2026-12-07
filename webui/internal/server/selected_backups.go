@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/home-server-project/justvoxel-webui/internal/api"
@@ -38,6 +39,15 @@ type selectedRestorePlan struct {
 	RuntimeState                string                 `json:"runtime_state"`
 	Players                     api.InstancePlayers    `json:"players"`
 	PlayersConfirmationRequired bool                   `json:"players_confirmation_required"`
+}
+
+func backupDestinationRedirect(serverID string, explicitSelection bool) string {
+	query := url.Values{"result": {"destination"}}
+	if explicitSelection {
+		query.Set("server", serverID)
+	}
+	target := url.URL{Path: "/workspace/backups", RawQuery: query.Encode()}
+	return target.String()
 }
 
 func (a *App) selectedBackupsWorkspace(w http.ResponseWriter, r *http.Request) bool {
@@ -123,11 +133,7 @@ func (a *App) selectedBackupsWorkspace(w http.ResponseWriter, r *http.Request) b
 				break
 			}
 			if apply && result.Applied {
-				target := "/workspace/backups?result=destination"
-				if r.URL.Query().Has("server") {
-					target += "&server=" + selected.ID
-				}
-				http.Redirect(w, r, target, http.StatusSeeOther)
+				http.Redirect(w, r, backupDestinationRedirect(selected.ID, r.URL.Query().Has("server")), http.StatusSeeOther)
 				return true
 			}
 			data.DestinationPlan = &result
