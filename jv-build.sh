@@ -26,9 +26,56 @@ build_sudo() {
 }
 
 stage 'Check local build prerequisites'
-for command in git go node python3 rg podman skopeo jq cosign curl sudo flock sha256sum; do
+for command in git go node python3 rg podman skopeo jq cosign curl sudo flock sha256sum timeout; do
     command -v "${command}" >/dev/null || fail "Missing required tool: ${command} (no packages are installed by this script)."
 done
+if [[ ${JUSTVOXEL_TEST_BROWSER+x} ]]; then
+    browser="$(command -v -- "${JUSTVOXEL_TEST_BROWSER}")" && [[ -f "${browser}" && -x "${browser}" ]] ||
+        fail "Configured browser is unavailable or not executable: JUSTVOXEL_TEST_BROWSER=${JUSTVOXEL_TEST_BROWSER}"
+else
+    browser=""
+    for candidate in chromium chromium-browser google-chrome; do
+        if path="$(command -v "${candidate}")" && [[ -f "${path}" && -x "${path}" ]]; then
+            browser="${path}"
+            break
+        fi
+    done
+    [[ -n "${browser}" ]] || fail 'Install Chromium or Google Chrome for local build validation (on Fedora: sudo dnf install chromium).'
+fi
+[[ "${browser}" = /* ]] || browser="${repo_root}/${browser}"
+(
+    browser_check_dir="$(mktemp -d)"
+    trap 'rm -rf -- "${browser_check_dir}"' EXIT
+    printf 'Browser executable: %s\n' "${browser}"
+    version="$(timeout --kill-after=5s 30s "${browser}" --version 2>"${browser_check_dir}/stderr")" || {
+        status=$?
+        printf 'ERROR: Could not read browser version (exit %s).\n' "${status}" >&2
+        cat "${browser_check_dir}/stderr" >&2
+        exit "${status}"
+    }
+    [[ -n "${version}" ]] || {
+        echo 'ERROR: Browser returned an empty version.' >&2
+        cat "${browser_check_dir}/stderr" >&2
+        exit 1
+    }
+    printf 'Browser version: %s\n' "${version}"
+    timeout --kill-after=5s 30s "${browser}" --headless --dump-dom \
+            --user-data-dir="${browser_check_dir}/profile" \
+            'data:text/html,%3Cp%20id%3D%22justvoxel-browser-smoke%22%3EJustVoxel%20browser%20ready%3C%2Fp%3E' \
+            >"${browser_check_dir}/dom" 2>"${browser_check_dir}/stderr" || {
+        status=$?
+        printf 'ERROR: Sandboxed headless browser startup failed (exit %s, timeout limit 30s).\n' "${status}" >&2
+        cat "${browser_check_dir}/stderr" >&2
+        exit "${status}"
+    }
+    [[ $(<"${browser_check_dir}/dom") == *'<p id="justvoxel-browser-smoke">JustVoxel browser ready</p>'* ]] || {
+        echo 'ERROR: Browser startup check did not return the expected DOM marker.' >&2
+        cat "${browser_check_dir}/stderr" >&2
+        exit 1
+    }
+    echo 'Headless browser startup check passed.'
+)
+export JUSTVOXEL_TEST_BROWSER="${browser}" JUSTVOXEL_REQUIRE_BROWSER=1
 source "${repo_root}/build_files/go-toolchain.sh"
 JUSTVOXEL_GO_TOOLCHAIN="$(resolve_stable_go)"
 select_go_toolchain

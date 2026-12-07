@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -95,16 +96,50 @@ func TestTwoFactorLoginKeyboardTemplate(t *testing.T) {
 }
 
 func TestLoginKeyboardInBrowser(t *testing.T) {
+	configured, explicit := os.LookupEnv("JUSTVOXEL_TEST_BROWSER")
 	var browser string
-	for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
-		if path, err := exec.LookPath(name); err == nil {
-			browser = path
-			break
+	if explicit {
+		path, err := exec.LookPath(configured)
+		if err != nil {
+			t.Fatalf("JUSTVOXEL_TEST_BROWSER=%q is unavailable: %v", configured, err)
+		}
+		browser = path
+	} else {
+		for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
+			if path, err := exec.LookPath(name); err == nil {
+				browser = path
+				break
+			}
 		}
 	}
 	if browser == "" {
+		if os.Getenv("JUSTVOXEL_REQUIRE_BROWSER") == "1" {
+			t.Fatal("JUSTVOXEL_REQUIRE_BROWSER=1 requires Chromium or Google Chrome. Install one or set JUSTVOXEL_TEST_BROWSER to its executable.")
+		}
 		t.Skip("Chromium or Chrome is required to exercise native form validation")
 	}
+
+	version := "unavailable"
+	runBrowser := func(t *testing.T, operation string, args ...string) []byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, browser, args...)
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s failed for browser %q (version %q, timed out: %t): %v\nbrowser stderr:\n%s",
+				operation, browser, version, ctx.Err() == context.DeadlineExceeded, err, stderr.String())
+		}
+		return output
+	}
+	version = strings.TrimSpace(string(runBrowser(t, "read browser version", "--version")))
+	if version == "" {
+		t.Fatalf("browser %q returned an empty version", browser)
+	}
+	t.Logf("Browser executable %q, version %q", browser, version)
+
 	app, err := New(newAuthFlowAPI(), Config{Version: "test", ManagementAPI: "v1"})
 	if err != nil {
 		t.Fatal(err)
@@ -133,13 +168,8 @@ func TestLoginKeyboardInBrowser(t *testing.T) {
 			}))
 			defer server.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			output, err := exec.CommandContext(ctx, browser, "--headless", "--dump-dom",
-				"--user-data-dir="+t.TempDir(), server.URL+page.path).Output()
-			if err != nil {
-				t.Fatalf("run browser: %v", err)
-			}
+			output := runBrowser(t, "dump page DOM", "--headless", "--dump-dom",
+				"--user-data-dir="+t.TempDir(), server.URL+page.path)
 			const passed = `data-login-keyboard-result="passed"`
 			if !bytes.Contains(output, []byte(passed)) {
 				for _, line := range strings.Split(string(output), "\n") {
