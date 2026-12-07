@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 控制中心概览"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 控制中心概览"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel 是一套专为自托管 Minecraft 服务器设计的系统。你可以将它安装在兼容的台式机、笔记本电脑、物理服务器或虚拟机上，也可以使用允许自定义操作系统镜像的托管服务。安装后即可通过浏览器管理 Minecraft。

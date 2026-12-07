@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 제어 센터 개요"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 제어 센터 개요"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel은 직접 호스팅할 수 있는 Minecraft 전용 서버 어플라이언스입니다. 호환되는 PC, 노트북, 물리 서버, 가상 머신 또는 원하는 OS 이미지를 실행할 수 있는 호스팅 서비스에 설치한 뒤 브라우저에서 Minecraft를 관리하세요.

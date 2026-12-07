@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel, kendi ortamınızda barındırabileceğiniz, Minecraft'a özel hazır bir sunucu sistemidir. Uyumlu bir PC'ye, dizüstü bilgisayara, fiziksel sunucuya, sanal makineye veya kendi işletim sistemi imajınızı çalıştırmanıza izin veren bir barındırma hizmetine kurun. Ardından Minecraft'ı tarayıcıdan yönetin.

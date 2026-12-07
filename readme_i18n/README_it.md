@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="Panoramica del Centro di controllo di JustVoxel"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Panoramica del Centro di controllo di JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel è un’appliance dedicata al self-hosting di server Minecraft. Installala su un PC, un portatile, un server fisico, una macchina virtuale o un servizio di hosting compatibile che ti permetta di usare una tua immagine del sistema operativo. Poi gestisci Minecraft dal browser.
