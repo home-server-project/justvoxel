@@ -75,8 +75,9 @@ func TestSystemPowerHeaderAndDialogUX(t *testing.T) {
 		".control-action-icon",
 		".control-icon-button[data-tooltip]::after",
 		".control-icon-button[data-tooltip]:focus-visible::after",
-		".system-action-dialog",
-		".system-action-dialog::backdrop",
+		".system-action-dialog-error",
+		"dialog.jv-popup::backdrop",
+		".system-power-menu{background:#fff;border-color:#d9dfe3;color:#1a2025}",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("system power styling missing %q", want)
@@ -92,7 +93,7 @@ func TestSystemPowerHeaderAndDialogUX(t *testing.T) {
 		"fetch(\"/api/system-actions\"",
 		"latestStatus.variant === \"hws\"",
 		"latestStatus.firmware.available === true",
-		"systemDialog.showModal()",
+		"jvOpenPopup(systemDialog)",
 		"body.set(\"confirm_players\", \"yes\")",
 		"fetch(\"/api/system-actions/\" + selectedAction",
 		"Reboot JustVoxel?",

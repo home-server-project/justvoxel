@@ -48,6 +48,7 @@ func TestRouterForwardingTransactions(t *testing.T) {
 	patch := request{"PATCH", "*1", 200, owned, routerOSRow{"to-ports": "25565"}}
 	remove := func(id string) request { return request{"DELETE", id, 204, nil, nil} }
 	put := request{"PUT", "", 201, owned, desired}
+	readFailure := request{"GET", "", 500, nil, nil}
 	for _, tc := range []struct {
 		name, action string
 		steps        []request
@@ -68,12 +69,20 @@ func TestRouterForwardingTransactions(t *testing.T) {
 		{"chain changed", "disable", []request{table(owned), record(wrongChain), table(wrongChain)}, routerChanged, ""},
 		{"ambiguous record", "disable", []request{table(owned), {"GET", "*1", 200, json.RawMessage(`{".id":"*1","chain":"dstnat","comment":"manual","comment":"JustVoxel | jv-family1 | java"}`), nil}, table(owned)}, routerChanged, ""},
 		{"write failure", "repair", []request{table(drift, extra), record(drift), {"PATCH", "*1", 500, nil, patch.fields}, table(drift, extra)}, "forwarding_incomplete", ""},
+		{"write failure with unreadable probe", "enable", []request{table(), {"PUT", "", 500, nil, desired}, readFailure}, "forwarding_unknown", ""},
 		{"partial repair", "repair", []request{table(drift, extra), record(drift), patch, {"GET", "*2", 404, nil, nil}, table(owned)}, routerChanged, ""},
-		{"readback failed", "enable", []request{table(), put, {"GET", "", 500, nil, nil}}, "forwarding_unknown", ""},
+		{"retry failed readback", "enable", []request{table(), put, readFailure, table(owned)}, "", "open"},
+		{"retry unknown readback", "repair", []request{table(drift), record(drift), patch, table(unknown), table(unknown), table(owned)}, "", "open"},
+		{"retry disable readback", "disable", []request{table(owned), record(owned), remove("*1"), readFailure, table()}, "", "closed"},
+		{"persistent inconclusive readback", "enable", []request{table(), put, readFailure, table(unknown), readFailure, table(unknown)}, "forwarding_unknown", ""},
+		{"readback conflict", "enable", []request{table(), put, table(owned, conflict)}, "forwarding_incomplete", ""},
 		{"readback missing ownership", "enable", []request{table(), put, table(foreign)}, "forwarding_incomplete", ""},
 		{"readback missing rule", "enable", []request{table(), put, table()}, "forwarding_incomplete", ""},
+		{"readback canceled", "enable", []request{table(), put, readFailure}, "forwarding_unknown", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			var mu sync.Mutex
 			next := 0
 			router := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,12 +112,15 @@ func TestRouterForwardingTransactions(t *testing.T) {
 				if step.response != nil {
 					json.NewEncoder(w).Encode(step.response)
 				}
+				if tc.name == "readback canceled" && next == len(tc.steps) {
+					cancel()
+				}
 			}))
 			defer router.Close()
 			c := trustTestRouter(t, router)
 			d := routerOSDiscovery{interfaces: map[string]routerOSRow{"ether1": {"name": "ether1"}}, lists: map[string]routerOSRow{"uplinks": {"name": "uplinks"}}, members: map[string]map[string]bool{"uplinks": {"ether1": true}}}
 			out := routerOSStatus{ForwardingScope: scope, Endpoints: []routerMinecraftEndpoint{{ID: scope, Edition: "java", Protocols: []string{"tcp"}, Port: 25565, LastPort: 25565}}}
-			got, code := c.forwardNAT(context.Background(), testRouterConfiguration(router.URL), d, out, tc.action)
+			got, code := c.forwardNAT(ctx, testRouterConfiguration(router.URL), d, out, tc.action)
 			mu.Lock()
 			defer mu.Unlock()
 			if next != len(tc.steps) || code != tc.code || got.ForwardingState != tc.state {

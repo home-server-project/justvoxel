@@ -9,6 +9,7 @@
   const primary = () => document.body.classList.contains('primary-administrator');
   const token = find('[data-discord-token]');
   const feedback = find('[data-discord-feedback]');
+  const gatewayFeedback = find('[data-gateway-feedback]');
   const status = find('[data-discord-status]');
   const enabled = find('[data-discord-enabled]');
   const guild = find('[data-discord-guild]');
@@ -39,9 +40,9 @@
     find('[data-discord-bot-actions]').hidden = !configured || replacing;
     find('[data-discord-token-cancel]').hidden = !configured || !replacing;
   };
-  const report = message => {
-    feedback.textContent = message;
-    if (!active()) find('[data-gateway-feedback]').textContent = message;
+  const report = (message = "", kind = "") => {
+    jvNotify(feedback, kind, message);
+    if (!active()) jvNotify(gatewayFeedback, kind, message);
   };
   const node = (tag, text) => { const element = document.createElement(tag); element.textContent = text; return element; };
   const displayStatus = snapshot => {
@@ -113,7 +114,7 @@
     if (!response.ok || response.redirected) throw new Error(failure);
     return response.json();
   };
-  const request = async payload => {
+  const request = async (payload, visible = false) => {
     const globalChange = payload?.action === 'enabled';
     if (busy || !primary() || !workspaceOpen() || (payload && !globalChange && !active())) {
       if (!payload && busy && workspaceOpen()) refreshQueued = true;
@@ -124,7 +125,11 @@
     const currentSurface = surfaceGeneration;
     const current = () => currentGeneration === generation && workspaceOpen() && (globalChange || currentSurface === surfaceGeneration);
     busy = true; renderHeader();
-    if (payload) report(jvT("ui.23e39291d613"));
+    let gatewayProgress;
+    if (payload) {
+      report(jvT("ui.23e39291d613"), "busy");
+      if (globalChange && !active()) gatewayProgress = gatewayFeedback.firstChild;
+    } else if (visible && active()) jvNotify(feedback, "busy", jvT("ui.ba3bbbe10d8b"));
     try {
       let snapshot = await send(payload);
       if (current()) {
@@ -138,16 +143,17 @@
           if (!current()) return;
         } else if (['verify', 'disconnect'].includes(payload?.action)) verificationFailed = false;
         render(snapshot);
-        if (verificationFailed) report(jvT("ui.688d4c5ad38c"));
-        else if (ready) report(jvT("ui.ab3aec14361f"));
-        else if (payload) report(jvT("ui.fca046ccd586"));
-        else if (feedback.textContent === jvT("ui.ab3aec14361f")) report('');
+        if (verificationFailed) report(jvT("ui.688d4c5ad38c"), "error");
+        else if (ready) jvNotify(feedback, "success", jvT("ui.ab3aec14361f"));
+        else if (payload || feedback.dataset.notification) jvNotify(feedback);
+        // The shared row can be overwritten by another action with the same text.
+        if (gatewayProgress && gatewayFeedback.firstChild === gatewayProgress) jvNotify(gatewayFeedback);
       }
     } catch (_) {
       if (current()) {
         // A failed mutation retains the last authoritative enable state.
         if (!payload) render(null);
-        report(failure);
+        report(failure, "error");
       }
     } finally {
       if (payload && Object.hasOwn(payload, 'token')) payload.token = '';
@@ -171,10 +177,10 @@
     clearInterval(refreshTimer); refreshTimer = undefined;
     if (active() && primary()) refreshTimer = setInterval(() => { if (active()) request(); }, 5000);
   };
-  dialog.addEventListener('gateway-surface-change', () => { leaveSurface(); if (workspaceOpen()) request(); startPolling(); });
+  dialog.addEventListener('gateway-surface-change', () => { leaveSurface(); if (workspaceOpen()) request(undefined, true); startPolling(); });
   dialog.addEventListener('close', stop);
   dialog.addEventListener('cancel', stop);
-  dialog.addEventListener('discord-refresh', () => request());
+  dialog.addEventListener('discord-refresh', () => request(undefined, true));
   window.addEventListener('pagehide', stop);
   find('[data-discord-token-form]').addEventListener('submit', event => {
     event.preventDefault();

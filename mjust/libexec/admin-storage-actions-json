@@ -2,6 +2,8 @@
 set -euo pipefail
 
 source /usr/libexec/justvoxel/mjust/admin-storage-actions-common.sh
+source /usr/libexec/justvoxel/mjust/storage-lifecycle.sh
+source /usr/libexec/justvoxel/mjust/admin-setup-storage-transaction-common.sh
 source /usr/libexec/justvoxel/mjust/storage-mount-ownership.sh
 source /usr/libexec/justvoxel/mjust/admin-storage-actions-apply.sh
 require_root

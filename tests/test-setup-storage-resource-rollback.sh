@@ -109,6 +109,8 @@ recovery_response() {
         # This parse failure belongs to the intentionally corrupt config, never
         # the JSON reply. Assert that rejection instead of hiding diagnostics.
         grep -Fq 'parse error:' "${case_root}/diagnostics" || fail 'malformed foreign config was not rejected'
+    elif [[ ${1:-} == failed_umount ]]; then
+        grep -Fxq 'fixture target is busy' "${case_root}/diagnostics" || fail 'unmount failure diagnostic was lost'
     elif [[ -s ${case_root}/diagnostics ]]; then
         cat "${case_root}/diagnostics" >&2
         fail 'unexpected recovery diagnostic'
@@ -130,7 +132,7 @@ assert_preserved() {
     mountpoint -q -- "${point}" || fail 'shared mount was unmounted'
     grep -Fq " ${point} " "${A53_FSTAB}" || fail 'shared persistence removed'
     if grep -q '^umount ' "${case_root}/calls"; then fail 'unmount attempted before preservation'; fi
-    jq -e --arg mp "${point}" 'any(.preserved_resources[]; .mountpoint == $mp and (.reason|length > 0))' "${A53_MANIFEST}" >/dev/null || fail 'shared resource retention reason missing'
+    jq -e --arg mp "${point}" 'any(.preserved_resources[]; .mountpoint == $mp and .reason == "foreign_storage_or_backup_reference")' "${A53_MANIFEST}" >/dev/null || fail 'shared resource reference was not identified'
     for config in "${A53_INSTANCES_ROOT}"/jv-*/config.json; do
         [[ -f ${config} ]] || continue
         local id="${config%/config.json}"; id="${id##*/}"
@@ -188,21 +190,82 @@ for evidence in storage provisional; do
     assert_preserved
 done
 
-# 6: malformed, unreadable (dangling link), and conflicting identity evidence.
-for evidence in malformed unreadable conflict; do
+# Valid committed and finalized Setup records can reference a separate backup
+# mount without blocking recovery of the newly added instance's data mount.
+fixture finalized-sibling
+local_apply
+foreign=22345678-1234-4123-8123-123456789abc
+id=jv-aaaaaa
+mkdir -p "${A53_TRANSACTION_ROOT}/${foreign}" "${A53_SETUP_INSTANCE_ROOT}" "${A53_INSTANCES_ROOT}/${id}"
+jq -n --arg id "${id}" '{
+    schema_version:1,runtime:{id:$id},
+    storage:{root:"/var/lib/justvoxel",data_path:("/var/lib/justvoxel/minecraft-instances/"+$id+"/data"),mount_point:"/var",uuid:"var-uuid",source:"/dev/vda4"},
+    backups:{type:"partition",root:"/srv/backups/minecraft",path:("/srv/backups/minecraft/"+$id),mount_point:"/srv/backups",uuid:"backup-uuid",source:"/dev/vdc1"}
+}' > "${A53_INSTANCES_ROOT}/${id}/config.json"
+cp "${A53_INSTANCES_ROOT}/${id}/config.json" "${case_root}/sibling.before"
+foreign_request="$(jq -n --arg id "${foreign}" --arg fp "${A53_PLAN_FINGERPRINT}" '{
+    schema_version:"v1",operation_id:$id,plan_fingerprint:$fp,
+    storage:{type:"system",path:"/var/lib/justvoxel/minecraft"},
+    backups:{type:"partition",path:"/srv/backups/minecraft",mount_point:"/srv/backups",expected_uuid:"backup-uuid",expected_source:"/dev/vdc1"}
+}')"
+jq -n --argjson request "${foreign_request}" '{
+    schema_version:"v2",operation_id:$request.operation_id,phase:"storage_verified",
+    rollback:{state:"not_started",result:""},storage_request:$request
+}' > "${A53_TRANSACTION_ROOT}/${foreign}/manifest.json"
+jq -n --argjson request "${foreign_request}" --slurpfile record "${A53_INSTANCES_ROOT}/${id}/config.json" '{
+    schema:2,rolled_back:false,publication:{stage:"finalized"},request:$request,record:$record[0]
+}' > "${A53_SETUP_INSTANCE_ROOT}/setup-${foreign}.json"
+recover
+! mountpoint -q -- "${point}" || fail 'unrelated completed Setup prevented rollback'
+cmp "${A53_FSTAB}" "${case_root}/unrelated"
+cmp "${A53_INSTANCES_ROOT}/${id}/config.json" "${case_root}/sibling.before"
+jq -e '.preserved_resources == []' "${A53_MANIFEST}" >/dev/null || fail 'valid sibling was classified as uncertain'
+
+# A directory below the candidate mount is a reference even in a record
+# without mount fields, and legacy data refs remain provable without backups.
+for mode in descendant legacy; do
+    fixture "foreign-${mode}"
+    local_apply
+    id=jv-aaaaaa
+    committed "${id}" storage
+    config="${A53_INSTANCES_ROOT}/${id}/config.json"
+    if [[ ${mode} == legacy ]]; then
+        jq 'del(.backups)' "${config}" > "${case_root}/changed"
+    else
+        jq --arg mp "${point}" '
+            .storage.mount_point="" | .storage.uuid="" | .storage.source="" |
+            .storage.root=$mp | .storage.data_path=($mp + "/minecraft-instances/" + .runtime.id + "/data")
+        ' "${config}" > "${case_root}/changed"
+    fi
+    mv "${case_root}/changed" "${config}"
+    cp "${config}" "${case_root}/${id}.expected"
+    recover
+    assert_preserved
+done
+
+# 6: malformed, unreadable, missing backup, and conflicting identity evidence.
+for evidence in malformed unreadable missing_backup conflict; do
     fixture "uncertain-${evidence}"
     local_apply
     committed jv-aaaaaa storage
     case "${evidence}" in
         malformed) printf '{broken\n' > "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json" ;;
         unreadable) rm "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json"; ln -s /does-not-exist "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json" ;;
+        missing_backup)
+            jq '.storage.mount_point="" | .storage.uuid="" | .storage.source="" | del(.backups)' "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json" > "${case_root}/changed"
+            mv "${case_root}/changed" "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json"
+            ;;
         conflict) jq '.storage.uuid="conflicting" | .storage.source="/dev/other"' "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json" > "${case_root}/changed"; mv "${case_root}/changed" "${A53_INSTANCES_ROOT}/jv-aaaaaa/config.json" ;;
     esac
     if [[ ${evidence} == malformed ]]; then recover malformed_foreign_config; else recover; fi
     mountpoint -q -- "${point}"
     if grep -q '^umount ' "${case_root}/calls"; then fail 'uncertain mount was unmounted'; fi
     grep -Fq " ${point} " "${A53_FSTAB}"
-    jq -e '(.preserved_resources|length)>0' "${A53_MANIFEST}" >/dev/null || fail 'uncertain resource retention evidence missing'
+    expected_reason=uncertain_foreign_evidence
+    if [[ ${evidence} == conflict ]]; then
+        expected_reason=foreign_storage_or_backup_reference
+    fi
+    jq -e --arg reason "${expected_reason}" --arg mp "${point}" 'any(.preserved_resources[]; .mountpoint == $mp and .reason == $reason)' "${A53_MANIFEST}" >/dev/null || fail "incorrect retention reason: ${evidence}"
 done
 
 # 7: unrelated later edits do not require a whole-file hash match.
@@ -224,6 +287,24 @@ jq -e '(.ok|not) and .rollback_result == "needs_attention"' "${case_root}/result
 cmp "${A53_FSTAB}" "${case_root}/conflict.expected"
 mountpoint -q -- "${point}"
 if grep -q '^umount ' "${case_root}/calls"; then fail 'conflicting mount was unmounted'; fi
+
+# Failure from the real rollback command boundary retains both live
+# infrastructure and private recovery evidence, with its diagnostic on stderr.
+(
+    fixture busy-unmount
+    local_apply
+    umount() {
+        [[ $* == "-- ${point}" ]] || fail 'unexpected unmount target'
+        printf 'fixture target is busy\n' >&2
+        return 32
+    }
+    recovery_response failed_umount
+    jq -e '(.ok|not) and .rollback_state == "failed" and .rollback_result == "needs_attention"' "${case_root}/result" >/dev/null || fail 'failing unmount reported success'
+    mountpoint -q -- "${point}"
+    grep -Fq " ${point} " "${A53_FSTAB}"
+    [[ -f ${A53_TX_DIR}/fstab.before ]] || fail 'rollback snapshot removed'
+    jq -e '.rollback.state == "failed" and .rollback.result == "needs_attention" and (.mounts_by_transaction|length == 1)' "${A53_MANIFEST}" >/dev/null || fail 'rollback evidence removed'
+)
 
 # 9: surviving fstab resources retain exact private SMB credentials.
 fixture smb-referenced
@@ -321,6 +402,20 @@ printf 'UUID=other %s xfs defaults 0 2\n' "${point}" >> "${A53_FSTAB}"
 cp "${A53_FSTAB}" "${case_root}/conflict.expected"
 recovery_response
 jq -e '(.ok|not) and .rollback_result == "needs_attention"' "${case_root}/result" >/dev/null || fail 'historical conflicting definition accepted'
+cmp "${A53_FSTAB}" "${case_root}/conflict.expected"
+[[ ! -s ${case_root}/calls ]]
+
+# A local Setup conflict reports saved mount configuration and leaves the
+# administrator's row and the existing Setup rollback contract intact.
+fixture local-fstab-conflict
+printf 'UUID=other %s xfs defaults 0 0\n' "${point}" >> "${A53_FSTAB}"
+cp "${A53_FSTAB}" "${case_root}/conflict.expected"
+if _a53_write_local_fstab "${uuid}" "${point}" xfs; then fail 'conflicting local Setup fstab accepted'; fi
+_a53_local_mount_failure 'Minecraft local storage could not be mounted safely.' > "${case_root}/result" 2> "${case_root}/diagnostics"
+jq -e '(.ok|not) and .rollback_result == "rolled_back" and
+    .evidence.fstab_update == "conflicting_fstab" and
+    .error == "The saved permanent-mount configuration is inconsistent."' "${case_root}/result" >/dev/null ||
+    fail 'local Setup did not report the verified fstab conflict'
 cmp "${A53_FSTAB}" "${case_root}/conflict.expected"
 [[ ! -s ${case_root}/calls ]]
 

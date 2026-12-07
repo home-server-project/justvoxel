@@ -5,12 +5,6 @@
 .setup-review-warnings h2{margin:0 0 .25rem;font-size:1rem}
 .setup-review-warnings .notice{margin:.25rem 0;padding:.5rem .65rem}
 .setup-actions{margin-top:.55rem}
-.setup-eula-dialog{width:min(520px,calc(100vw - 2rem));max-height:calc(100vh - 2rem);padding:1.2rem;border:1px solid #4f8b69;border-radius:14px;background:#171d22;color:#eef1f4;box-shadow:0 25px 70px #000a}
-.setup-eula-dialog::backdrop{background:#050708b3}
-.setup-eula-dialog h2{margin:0 0 .5rem}
-.setup-eula-dialog p{line-height:1.5}
-.setup-eula-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
-.setup-eula-dialog button:focus-visible{outline:2px solid #78c99d;outline-offset:2px}
 .setup-operation-panel{gap:.55rem}
 .setup-operation-icon{width:26px;height:26px;border-width:3px}
 .setup-operation-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.4rem;list-style:none;margin:0;padding:0}
@@ -20,8 +14,8 @@
 .setup-operation-panel>.setup-lead{margin:.1rem 0;line-height:1.4}
 .setup-operation-details>div{padding:.55rem .65rem}
 .setup-verify-note{margin:0}
-@media(max-width:760px){.setup-operation-stages{grid-template-columns:repeat(5,minmax(0,1fr))}.setup-operation-stages li{padding:.4rem .2rem;font-size:.68rem}.setup-eula-actions{justify-content:stretch}.setup-eula-actions button{flex:1 1 auto}}
-@media(prefers-color-scheme:light){.setup-eula-dialog{background:#fff;color:#1a2025;border-color:#86b99a}.setup-operation-stages li{background:#fff;border-color:#d9dfe3;color:#66727c}.setup-operation-stages li.is-complete{background:#e3f1e8;border-color:#86b99a;color:#184c31}.setup-operation-stages li.is-current{background:#e3f1e8;border-color:#4f8b69;color:#184c31}}
+@media(max-width:760px){.setup-operation-stages{grid-template-columns:repeat(5,minmax(0,1fr))}.setup-operation-stages li{padding:.4rem .2rem;font-size:.68rem}}
+@media(prefers-color-scheme:light){.setup-operation-stages li{background:#fff;border-color:#d9dfe3;color:#66727c}.setup-operation-stages li.is-complete{background:#e3f1e8;border-color:#86b99a;color:#184c31}.setup-operation-stages li.is-current{background:#e3f1e8;border-color:#4f8b69;color:#184c31}}
 .setup-operation-stages li.is-rolled-back{border-color:#b96767;background:#422626;color:#ffe0e0}
 .setup-operation-panel.is-rolled-back .setup-operation-icon{border-color:#b96767;border-top-color:#b96767;animation:none}
 @media(prefers-color-scheme:light){.setup-operation-stages li.is-rolled-back{border-color:#b96767;background:#fff0f0;color:#7d2727}}

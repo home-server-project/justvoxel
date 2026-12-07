@@ -1,14 +1,121 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestJavaVersionLogsOriginalAndRecoveryFailuresWithoutRawOutput(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	output := strings.Join([]string{
+		"RCON_PASSWORD=example-secret",
+		"PRIVATE_ENV_VALUE=original-raw-env",
+		"ERROR: Minecraft candidate startup failed (exit 23).",
+		"ERROR: Minecraft is not running the selected game version.",
+		"Minecraft version: private-rcon-response",
+		minecraftVersionRecoveryMarker,
+		"Authorization: Bearer example-token",
+		"ERROR: http://user:private-url-password@example.test",
+		"ERROR: Minecraft rollback startup failed (exit 24).",
+		"ERROR: Minecraft is not running the selected server software.",
+		"ERROR: Minecraft version response could not be verified.",
+		"ERROR: Minecraft version response could not be verified. private-subprocess-detail",
+		"ERROR: previous runtime recovery is incomplete; operation requires attention. Recovery files: /tmp/private-recovery-location",
+	}, "\n")
+	logMinecraftVersionFailure("jv-a1b2c3", output, 23)
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 2 ||
+		!strings.Contains(lines[0], "update failed for jv-a1b2c3 (exit 23)") ||
+		!strings.Contains(lines[0], "candidate startup failed (exit 23)") ||
+		!strings.Contains(lines[0], "ERROR: Minecraft is not running the selected game version.") ||
+		strings.Contains(lines[0], "selected server software") ||
+		strings.Contains(lines[0], "version response could not be verified") ||
+		!strings.Contains(lines[1], "recovery failed for jv-a1b2c3") ||
+		!strings.Contains(lines[1], "rollback startup failed (exit 24)") ||
+		!strings.Contains(lines[1], "ERROR: Minecraft is not running the selected server software.") ||
+		strings.Count(lines[1], "ERROR: Minecraft version response could not be verified.") != 1 ||
+		strings.Contains(lines[1], "selected game version") {
+		t.Fatalf("expected separate update and recovery diagnostics: %q", logs.String())
+	}
+	for _, private := range []string{"example-secret", "original-raw-env", "example-token", "private-url-password", "private-recovery-location", "private-rcon-response", "private-subprocess-detail"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatalf("private diagnostic value leaked: %q", private)
+		}
+	}
+	logs.Reset()
+	original, _, _ := strings.Cut(output, minecraftVersionRecoveryMarker)
+	logMinecraftVersionFailure("jv-a1b2c3", original+minecraftVersionRecoveryMarker+"\n", 23)
+	if strings.Contains(logs.String(), "recovery failed") {
+		t.Fatal("successful rollback reported as a recovery failure")
+	}
+}
+
+func TestJavaVersionLockLossKeepsMaintenanceReservedWithoutVerification(t *testing.T) {
+	fixture := newFailedUpdateSafetyFixture(t, "healthy")
+	fixture.beforeCommand = func(context.Context) {
+		t.Fatal("attempted runtime verification after losing the maintenance lock")
+	}
+	oldRun := runMinecraftStackUpdate
+	t.Cleanup(func() { runMinecraftStackUpdate = oldRun })
+	s := surfaceTestServer(t, roleAdministrator)
+	s.operations = openTestOperationStore(t)
+	journal, _, err := s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, fixture.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMinecraftStackUpdate = func(ctx context.Context, _ string, _ bool, _, _ string) error {
+		reservation, _ := ctx.Value(minecraftVersionReservationKey{}).([]*os.File)
+		if len(reservation) != 4 || reservation[0] != s.operations.lockFile ||
+			reservation[1] != s.operations.restoreLockFile || reservation[2] != s.operations.dataMigrationLockFile ||
+			reservation[3] != s.operations.migrationLockFile {
+			t.Fatal("worker did not retain the existing reservation")
+		}
+		assertStartupUpdateLocks(t, s.operations, true)
+		return &minecraftStackMaintenanceError{message: "Previous server recovery is incomplete.", lockLost: true}
+	}
+	err = executeMinecraftStackUpdate(context.Background(), s, journal.OperationID, minecraftStackUpdateRequest{
+		InstanceID: fixture.id, PlanFingerprint: testMinecraftResetFingerprint,
+	}, session{})
+	current, readErr := s.operations.currentMinecraftMaintenance()
+	if err == nil || readErr != nil || current == nil || current.State != operationNeedsAttention || current.Stage != "update_failed" {
+		t.Fatalf("lock loss did not preserve the active recovery journal: %+v %v %v", current, err, readErr)
+	}
+	assertStartupUpdateLocks(t, s.operations, true)
+}
+
+func TestJavaVersionInterruptedWorkerKeepsMaintenanceReserved(t *testing.T) {
+	x := newFailedUpdateSafetyFixture(t, "healthy")
+	x.beforeCommand = func(context.Context) { t.Fatal("interrupted update reached automatic verification") }
+	oldRun := runMinecraftStackUpdate
+	t.Cleanup(func() { runMinecraftStackUpdate = oldRun })
+	runMinecraftStackUpdate = func(context.Context, string, bool, string, string) error {
+		return &minecraftStackMaintenanceError{message: "Server update stopped.", interrupted: true}
+	}
+	s := surfaceTestServer(t, roleAdministrator)
+	s.operations = openTestOperationStore(t)
+	j, _, err := s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, x.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = executeMinecraftStackUpdate(context.Background(), s, j.OperationID, minecraftStackUpdateRequest{
+		InstanceID: x.id, PlanFingerprint: testMinecraftResetFingerprint,
+	}, session{})
+	current, readErr := s.operations.currentMinecraftMaintenance()
+	if err == nil || readErr != nil || current == nil || current.State != operationNeedsAttention || current.Stage != "interrupted" {
+		t.Fatal("interrupted update lost its recovery reservation", current, err, readErr)
+	}
+	assertStartupUpdateLocks(t, s.operations, true)
+}
 
 func TestMinecraftStackStatusStatesAndPrivateArtifactMetadata(t *testing.T) {
 	whitelistSurfaceFixture(t)
@@ -94,10 +201,10 @@ func TestMinecraftStackWorkerFailureIsPersistentAndNeverRetries(t *testing.T) {
 	testFailedMinecraftUpdateWorker(t, operationTypeMinecraftUpdate)
 }
 
-func TestMinecraftStackWorkerSuccessAndAcknowledgeRequireRuntimeVerification(t *testing.T) {
+func TestMinecraftStackWorkerSuccess(t *testing.T) {
 	whitelistSurfaceFixture(t)
-	oldRun, oldVerify := runMinecraftStackUpdate, verifyMinecraftStack
-	defer func() { runMinecraftStackUpdate = oldRun; verifyMinecraftStack = oldVerify }()
+	oldRun := runMinecraftStackUpdate
+	defer func() { runMinecraftStackUpdate = oldRun }()
 	s := surfaceTestServer(t, roleAdministrator)
 	s.operations = openTestOperationStore(t)
 	journal, _, err := s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, "jv-a1b2c3")
@@ -117,28 +224,40 @@ func TestMinecraftStackWorkerSuccessAndAcknowledgeRequireRuntimeVerification(t *
 	if err != nil || finished.State != operationSucceeded {
 		t.Fatalf("completion: %#v %v", finished, err)
 	}
-	journal, _, err = s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, "jv-a1b2c3")
+}
+
+func TestMinecraftVersionDiagnosticRetainsFailureAndVerifiedOutcome(t *testing.T) {
+	fixture := newFailedUpdateSafetyFixture(t, "healthy")
+	s := surfaceTestServer(t, roleAdministrator)
+	s.operations = openTestOperationStore(t)
+	journal, _, err := s.operations.beginMinecraftMaintenance(testMinecraftResetFingerprint, operationTypeMinecraftUpdate, fixture.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.operations.transition(journal.OperationID, operationNeedsAttention, "interrupted", "Review current server."); err != nil {
-		t.Fatal(err)
+	original := runMinecraftStackUpdate
+	t.Cleanup(func() { runMinecraftStackUpdate = original })
+	const publication = "ERROR: committed Minecraft runtime publication failed."
+	runMinecraftStackUpdate = func(context.Context, string, bool, string, string) error {
+		output := "private subprocess detail\n" + publication + "\n" + minecraftVersionRecoveryMarker + "\n"
+		failure, recovery := logMinecraftVersionFailure(fixture.id, output, 1)
+		return &minecraftStackMaintenanceError{
+			message:       "Server update stopped. Review Minecraft state before continuing.",
+			failureDetail: failure, recoveryDetail: recovery,
+		}
 	}
-	body := `{"operation_id":"` + journal.OperationID + `"}`
-	verifyMinecraftStack = func(_ context.Context) error { return errors.New("not ready") }
-	rr := httptest.NewRecorder()
-	s.adminMinecraftStackUpdateAcknowledge(rr, surfaceRequest(http.MethodPost, "/v1/minecraft/instances/jv-a1b2c3/version/update/acknowledge", body))
-	if rr.Code != http.StatusConflict {
-		t.Fatal("unverified runtime acknowledged")
+	request := minecraftStackUpdateRequest{InstanceID: fixture.id, PlanFingerprint: testMinecraftResetFingerprint}
+	if err := executeMinecraftStackUpdate(context.Background(), s, journal.OperationID, request, session{}); err == nil {
+		t.Fatal("verified recovery returned update success")
 	}
-	verifyMinecraftStack = func(_ context.Context) error { return nil }
-	rr = httptest.NewRecorder()
-	s.adminMinecraftStackUpdateAcknowledge(rr, surfaceRequest(http.MethodPost, "/v1/minecraft/instances/jv-a1b2c3/version/update/acknowledge", body))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("acknowledge: %s", rr.Body.String())
+	finished, err := s.operations.get(journal.OperationID)
+	if err != nil || finished.State != operationResolved {
+		t.Fatal("verified current runtime did not resolve", finished, err)
 	}
-	if current, err := s.operations.currentMinecraftMaintenance(); err != nil || current != nil {
-		t.Fatal("acknowledged update retained locks")
+	trace, err := s.operations.readDiagnosticLog("update", journal.OperationID)
+	log := string(trace)
+	if err != nil || !strings.Contains(log, publication) || !strings.Contains(log, "independently verified and kept automatically") ||
+		strings.Contains(log, "private subprocess detail") {
+		t.Fatal("operation diagnostic lost the failure or verified recovery outcome", log, err)
 	}
 }
 

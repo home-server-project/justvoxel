@@ -243,7 +243,7 @@ test('shared setup progress template retains recovery and one existing execution
   assert.match(template, /action="\/setup\/recover"/);
   assert.match(setup, /needsAttention && \["storage_rollback", "runtime_rollback"\]/);
   assert.match(setup, /if \(startOverForm\) startOverForm.hidden = !rolledBack/);
-  assert.match(setup, /dashboardLink\?\.addEventListener\("click", \(\) => window.JustVoxelLiveConsole.close\(\)\)/);
+  assert.match(setup, /^  dashboardLink\?\.addEventListener\("click", \(event\) => \{\n    window\.JustVoxelLiveConsole\.close\(\);\n    const opener = dashboardOpener\(\);\n    if \(!opener \|\| !terminalState\(consoleState\)\) return;/m);
   assert.match(setup, /if \(!finished\) window.setTimeout\(poll, 2500\)/);
   assert.doesNotMatch(consoleCode, /readWorkspaceWindowState/);
 });
@@ -345,7 +345,7 @@ test('diagnostic routes, confirmation/recovery and System Logs/Failed units rema
   assert.match(app, /Retry Reset Minecraft/);
   assert.match(app, /confirm_players/);
   assert.match(app, /factoryResetPollOperationID === activeFactoryResetOperationID/);
-  assert.equal(read('webui/VERSION').trim(), '1.0.0-rc.1');
+  assert.equal(read('webui/VERSION').trim(), '1.0.0');
   assert.match(read('webui/internal/server/static/app.css'), /\.live-console-dialog\{[^}]*resize:both/);
   assert.match(read('webui/internal/server/static/app.css'), /\.live-console-transcript\{[^}]*overflow-y:auto[^}]*overflow-x:hidden[^}]*white-space:pre-wrap[^}]*overflow-wrap:anywhere/);
 });

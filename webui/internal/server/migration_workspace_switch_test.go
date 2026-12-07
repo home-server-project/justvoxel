@@ -33,21 +33,23 @@ func TestMigrationSwitchUsesCompleteSetupCatalogueAndArtwork(t *testing.T) {
 <span><span class="plugins-badge plugins-badge-disabled migration-switch-status-dot" aria-hidden="true">C</span> Current</span>
 <span><span class="plugins-badge migration-switch-status-dot" aria-hidden="true">N</span> Not Supported</span>
 <span><span class="plugins-badge plugins-badge-enabled migration-switch-status-dot" aria-hidden="true">A</span> Available</span>
+<button type="button" data-switch-matrix-run hidden disabled>Run Switch Test</button>
 </div>
 <p class="muted">Switch server software at the same Minecraft version. Review compatibility before converting this server or creating a separate clone.</p>`
 	if !strings.Contains(markup, legend) {
-		t.Fatal("Switch legend must show Current, Not Supported and Available in that order immediately above the introduction")
+		t.Fatal("Switch legend must retain its labels and put the hidden development action after Available")
 	}
 	introEnd := strings.Index(markup, legend) + len(legend)
 	catalogue := strings.Index(markup, `migration-switch-catalogue"`)
 	lastGroupEnd := strings.LastIndex(markup, `</fieldset>`) + len(`</fieldset>`)
-	operation := strings.Index(markup, `<div data-switch-operation role="status"></div>`)
+	content := strings.Index(markup, `<div class="migration-switch-content migration-switch-stack">`)
+	operation := strings.Index(markup, `<div class="migration-switch-stack" data-switch-operation role="status"></div>`)
 	state := strings.Index(markup, `data-switch-state`)
 	review := strings.Index(markup, `data-switch-review`)
 	if strings.Count(markup, `data-switch-operation`) != 1 || catalogue < introEnd ||
-		lastGroupEnd <= catalogue || operation < lastGroupEnd ||
-		strings.TrimSpace(markup[lastGroupEnd:operation]) != `</div>` || state <= operation || review <= state {
-		t.Fatal("Switch must show the introduction, complete catalogue, single operation status, compatibility state and selected-target review in that order")
+		lastGroupEnd <= catalogue || content < lastGroupEnd || operation < content ||
+		strings.TrimSpace(markup[lastGroupEnd:content]) != `</div>` || state <= operation || review <= state {
+		t.Fatal("Switch must show the introduction and complete catalogue before the shared area for operation status, compatibility state and review")
 	}
 	page, err := os.ReadFile("migration_workspace_switch.go")
 	if err != nil {
@@ -160,6 +162,37 @@ func TestMigrationSwitchUsesCompleteSetupCatalogueAndArtwork(t *testing.T) {
 	}
 }
 
+func TestMigrationSwitchSupportFooter(t *testing.T) {
+	source, err := assets.ReadFile("templates/migration_workspace_switch.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := template.New("switch").Funcs(localeTemplateFuncs("en", "/login")).Parse(string(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const footer = `<footer class="plugins-pagination">
+<span class="plugins-pagination-support">Having trouble with a specific server software switch? <a href="https://github.com/home-server-project/justvoxel/issues/new?template=minecraft.yml" target="_blank" rel="noopener noreferrer">Report an issue</a></span>
+</footer>`
+	for _, serverID := range []string{"", "jv-family1"} {
+		var rendered bytes.Buffer
+		data := struct {
+			ServerID, CSRF string
+			Groups         []setupSoftwareGroup
+		}{ServerID: serverID}
+		if err := parsed.ExecuteTemplate(&rendered, "migration_workspace_switch.html", data); err != nil {
+			t.Fatal(err)
+		}
+		markup := strings.TrimSpace(rendered.String())
+		if strings.Count(markup, footer) != 1 ||
+			!strings.HasSuffix(markup, `<section class="migration-switch-stack" data-switch-review hidden></section>
+</div>
+`+footer+"\n</div>") {
+			t.Fatalf("Switch footer must follow the review and status area once with server %q", serverID)
+		}
+	}
+}
+
 func TestMigrationSwitchSelectionAndReviewSource(t *testing.T) {
 	script, err := englishPresentationAsset("static/server-migration-switch.js")
 	if err != nil {
@@ -179,7 +212,7 @@ func TestMigrationSwitchSelectionAndReviewSource(t *testing.T) {
 	}
 	selectTarget := regexp.MustCompile(`(?s)const select = .*?const load =`).FindString(string(script))
 	selection := strings.Index(selectTarget, `node.classList.toggle("is-selected", node.dataset.switchTarget === target)`)
-	request := strings.Index(selectTarget, `await request("plan", { target })`)
+	request := strings.Index(selectTarget, `await request("plan", { target, ...(crossplay && { crossplay }) })`)
 	guard := strings.Index(selectTarget, `if (!current() || ticket !== sequence) return;`)
 	update := strings.Index(selectTarget, "showCard(")
 	if selection < 0 || request <= selection || guard <= request || update <= guard ||

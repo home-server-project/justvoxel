@@ -3,7 +3,7 @@
 set -euo pipefail
 export JV_BACKUP_TEST_REPO="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 python3 - <<'PY'
-import json, os, shlex, subprocess, tarfile, tempfile, unittest
+import hashlib, json, os, shlex, subprocess, tarfile, tempfile, unittest
 from pathlib import Path
 
 REPO = Path(os.environ['JV_BACKUP_TEST_REPO'])
@@ -37,6 +37,8 @@ class InstanceBackups(unittest.TestCase):
         self.source = self.source.replace('/usr/libexec/justvoxel/mjust/',str(self.helpers)+'/')
         self.source = self.source.replace('/etc/justvoxel/instances',str(self.configs))
         self.source = self.source.replace('/var/lib/justvoxel/instances',str(self.registry))
+        self.source = self.source.replace('/var/lib/justvoxel/management/logs/operations',str(self.root/'operations'))
+        self.source = self.source.replace('/var/lib/justvoxel-instance-runtime',str(self.root/'matrix-state'))
         self.source = self.source.replace('/etc/justvoxel/minecraft-backup.env',str(self.root/'backup.env'))
         self.config()
         (self.registry/'names').mkdir(mode=0o700)
@@ -59,9 +61,12 @@ class InstanceBackups(unittest.TestCase):
         fields=dict(MINECRAFT_DATA_PATH=str(self.root/'legacy-data'),MINECRAFT_BACKUP_PATH=str(self.backups),BACKUP_TYPE='nfs' if network else 'system',BACKUP_KEEP='7',BACKUP_MOUNT_POINT=str(self.backups) if network else '',BACKUP_EXPECTED_SOURCE='expected' if network else '',BACKUP_EXPECTED_UUID='')
         self.private(self.root/'backup.env',''.join(k+'='+shlex.quote(v)+'\n' for k,v in fields.items()))
 
-    def run_helper(self,action,identity='jv-aaaaaa',source=None,ok=True):
+    def run_helper(self,action,identity='jv-aaaaaa',source=None,ok=True,name=None):
         helper=self.helpers/'worker';self.tool(helper,source or self.source)
-        result=subprocess.run(['bash',str(helper),action,identity],env=self.env,capture_output=True,text=True,timeout=20)
+        args = ['bash',str(helper),action,identity]
+        if name is not None:
+            args.append(name)
+        result=subprocess.run(args,env=self.env,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode==0,ok,result.stdout+result.stderr)
         self.assertNotIn('private-runtime-secret',result.stdout+result.stderr)
         return result
@@ -75,6 +80,203 @@ class InstanceBackups(unittest.TestCase):
         r=json.loads(path.read_text())
         r['backups']=dict(type='nfs' if source else 'system',root=str(root),path=str(root/identity),mount_point=str(root) if source else '',uuid='',source=source)
         self.private(path,json.dumps(r))
+
+    def test_matrix_backup_retirement_exact_identity_and_retry(self):
+        import stat
+
+        identity = 'jv-aaaaaa'
+        other = 'jv-bbbbbb'
+        parent = '01234567-89ab-4cde-8fab-0123456789ab'
+        self.run_helper('create', identity)
+        self.run_helper('create', other)
+        folder = self.backups/identity
+        saved_archives = self.root/'matrix-archives'
+        folder.rename(saved_archives)
+        self.pin_backup(identity, self.backups)
+        config = (self.configs/identity/'config.json').read_bytes()
+        record = json.loads(config)
+        (self.root/'operations').mkdir()
+        (self.root/'matrix-state').mkdir()
+        parent_path = self.root/'operations'/f'{parent}.json'
+        fixture_path = self.root/'matrix-state'/f'matrix-{parent}-{identity}.json'
+        reservation = dict(operation_id=parent, operation_type='switch_matrix', state='running',
+                           stage='fixtures', matrix_fixtures=[identity])
+        fixture = dict(parent=parent, id=identity, stage='binding', placement=record['backups'],
+                       storage=record['storage'], config_sha256=hashlib.sha256(config).hexdigest(),
+                       backups=dict(root=[0,0], directory=[0,0], files=None))
+        self.private(parent_path, json.dumps(reservation))
+        self.private(fixture_path, json.dumps(fixture))
+        helper = self.helpers/'matrix-worker'
+        self.tool(helper, self.source)
+
+        def matrix(action, selected=identity, ok=True):
+            result = subprocess.run(['bash',str(helper),action,selected,parent],env=self.env,
+                                    capture_output=True,text=True,timeout=20)
+            self.assertEqual(result.returncode == 0, ok, result.stdout+result.stderr)
+            return result.stdout
+
+        def snapshot():
+            evidence = {}
+            for path in (self.root, *self.root.rglob('*')):
+                info = path.lstat()
+                # Reads may update atime.
+                content = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+                evidence[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                                  info.st_gid, info.st_mtime_ns, info.st_ctime_ns, content)
+            return evidence
+
+        def assert_read_only(action, ok=True):
+            before = snapshot()
+            matrix(action, ok=ok)
+            self.assertEqual(snapshot(), before)
+
+        matrix('matrix-prepare', other, ok=False)
+        reservation.update(state='needs_attention', stage='interrupted')
+        self.private(parent_path, json.dumps(reservation))
+        config_path = self.configs/identity/'config.json'
+        config_path.unlink()
+        fixture['stage'] = 'reserved'
+        self.private(fixture_path, json.dumps(fixture))
+        matrix('matrix-absent')
+        self.private(config_path, config.decode())
+        fixture['stage'] = 'binding'
+        self.private(fixture_path, json.dumps(fixture))
+        matrix('matrix-absent')
+        folder.mkdir(mode=0o700)
+        matrix('matrix-absent', ok=False)
+        matrix('matrix-prepare', ok=False)
+        matrix('matrix-bind', ok=False)
+        self.assertTrue(folder.is_dir())
+        folder.rmdir()
+
+        prepared = json.loads(matrix('matrix-prepare'))
+        staged = self.backups/f'.matrix-{parent}-{identity}'
+        self.assertTrue(staged.is_dir())
+        self.assertFalse(folder.exists())
+        # A prepared directory alone is insufficient before its inode receipt.
+        matrix('matrix-absent', ok=False)
+        matrix('matrix-prepare', ok=False)
+        matrix('matrix-bind', ok=False)
+        fixture.update(backups=prepared)
+        self.private(fixture_path, json.dumps(fixture))
+        folder.mkdir(mode=0o700)
+        matrix('matrix-bind', ok=False)
+        self.assertTrue(staged.is_dir())
+        self.assertTrue(folder.is_dir())
+        folder.rmdir()
+        matrix('matrix-bind')
+        # Simulate interruption after publication, while the receipt is binding.
+        matrix('matrix-bind')
+        self.assertFalse(staged.exists())
+        self.assertEqual([folder.stat().st_dev, folder.stat().st_ino], prepared['directory'])
+        fixture.update(stage='owned')
+        self.private(fixture_path, json.dumps(fixture))
+        for archive in saved_archives.iterdir():
+            archive.rename(folder/archive.name)
+        archive = next(p for p in folder.iterdir() if p.name.endswith('.tar.gz'))
+
+        assert_read_only('matrix-placement')
+        changed_config = config.replace(b'"1.21.4"', b'"1.21.5"').decode()
+        self.assertNotEqual(hashlib.sha256(changed_config.encode()).hexdigest(), fixture['config_sha256'])
+        self.private(config_path, changed_config)
+        assert_read_only('matrix-placement')
+        assert_read_only('matrix-inventory', ok=False)
+        self.private(config_path, config.decode())
+
+        for field, value in (('parent', '01234567-89ab-4cde-8fab-0123456789ac'), ('id', other)):
+            with self.subTest(receipt_identity=field):
+                self.private(fixture_path, json.dumps(dict(fixture, **{field: value})))
+                assert_read_only('matrix-placement', ok=False)
+        self.private(fixture_path, json.dumps(fixture))
+
+        reservation.update(state='running', stage='retirement')
+        self.private(parent_path, json.dumps(reservation))
+        assert_read_only('matrix-placement', ok=False)
+        reservation.update(state='needs_attention', stage='interrupted')
+        self.private(parent_path, json.dumps(reservation))
+
+        original_root = self.root/'original-backups'
+        self.backups.rename(original_root)
+        self.backups.mkdir(mode=0o700)
+        (original_root/identity).rename(folder)
+        assert_read_only('matrix-placement', ok=False)
+        folder.rename(original_root/identity)
+        self.backups.rmdir()
+        original_root.rename(self.backups)
+
+        moved = folder.with_name('original')
+        folder.rename(moved)
+        folder.mkdir(mode=0o700)
+        assert_read_only('matrix-placement', ok=False)
+        folder.rmdir()
+        moved.rename(folder)
+
+        changed_backups = dict(record['backups'], type='nfs', mount_point=str(self.backups),
+                               source='fixture:/exports/backups')
+        storage_root = self.root/'other-storage'
+        storage_data = storage_root/'minecraft-instances'/identity/'data'
+        storage_data.mkdir(parents=True)
+        changed_storage = dict(record['storage'], root=str(storage_root), data_path=str(storage_data))
+        for field, value in (('backups', changed_backups), ('storage', changed_storage)):
+            with self.subTest(changed_placement=field):
+                self.private(config_path, json.dumps(dict(record, **{field: value})))
+                assert_read_only('matrix-placement', ok=False)
+        self.private(config_path, config.decode())
+
+        staged.mkdir(mode=0o700)
+        assert_read_only('matrix-placement', ok=False)
+        staged.rmdir()
+        assert_read_only('matrix-placement')
+
+        reservation.update(state='running', stage='retirement')
+        self.private(parent_path, json.dumps(reservation))
+        foreign_folder = self.backups/other
+        foreign_before = {p.name:p.read_bytes() for p in foreign_folder.iterdir()}
+        unexpected = folder/'unknown.json'
+        unexpected.write_text('preserve this unrelated item')
+        matrix('matrix-inventory', ok=False)
+        self.assertTrue(unexpected.exists())
+        unexpected.unlink()
+
+        archive_bytes = archive.read_bytes()
+        changed_archive = bytes([archive_bytes[0] ^ 1]) + archive_bytes[1:]
+        archive.write_bytes(changed_archive)
+        assert_read_only('matrix-inventory', ok=False)
+        archive.write_bytes(archive_bytes)
+        fixture.update(stage='intent', backups=json.loads(matrix('matrix-inventory')))
+        self.private(fixture_path, json.dumps(fixture))
+        self.private(config_path, changed_config)
+        assert_read_only('matrix-retire', ok=False)
+        self.private(config_path, config.decode())
+        archive.write_bytes(changed_archive)
+        assert_read_only('matrix-retire', ok=False)
+        archive.write_bytes(archive_bytes)
+        folder.rename(moved)
+        folder.mkdir(mode=0o700)
+        matrix('matrix-retire', ok=False)
+        folder.rmdir()
+        moved.rename(folder)
+        # Emulate loss of the process between archive and sidecar unlink.
+        archive.unlink()
+        matrix('matrix-retire')
+        matrix('matrix-retire')
+        self.assertFalse(folder.exists())
+        self.assertEqual(foreign_before, {p.name:p.read_bytes() for p in foreign_folder.iterdir()})
+        self.assertEqual((self.backups/'minecraft-paper-2026-01-01-0000.tar.gz').read_text(), 'legacy evidence')
+
+        reservation.update(state='needs_attention', stage='interrupted')
+        self.private(parent_path, json.dumps(reservation))
+        fixture.update(stage='binding', backups=dict(root=[0,0], directory=[0,0], files=None))
+        self.private(fixture_path, json.dumps(fixture))
+        fixture['backups'] = json.loads(matrix('matrix-prepare'))
+        self.private(fixture_path, json.dumps(fixture))
+        matrix('matrix-check')
+        fixture['stage'] = 'intent'
+        self.private(fixture_path, json.dumps(fixture))
+        matrix('matrix-retire')
+        matrix('matrix-retire')
+        self.assertFalse(staged.exists())
+        self.assertFalse(folder.exists())
 
     def test_physical_names_rename_collision_and_historical_retention(self):
         self.run_helper('create')
@@ -137,10 +339,12 @@ class InstanceBackups(unittest.TestCase):
         self.assertFalse(self.delete_metadata('jv-aaaaaa/'+old))
 
     def delete(self, action, refs, plan=None):
-        for name in ('admin-backup-delete-common.sh','admin-backup-delete-apply.sh','admin-backup-delete-json'):
+        for name in ('admin-backup-delete-common.sh','admin-backup-delete-apply.sh','admin-backup-delete-json','switch-matrix-reservation.sh'):
             source=(REPO/'mjust/libexec'/name).read_text()
             source=source.replace('/usr/libexec/justvoxel/mjust/',str(self.helpers)+'/')
             source=source.replace('/etc/justvoxel/instances',str(self.configs))
+            source=source.replace('/run/justvoxel-minecraft-restore-exclusion.lock',str(self.root/'exclusion.lock'))
+            source=source.replace('/var/lib/justvoxel/management/logs/operations',str(self.root/'operations'))
             self.tool(self.helpers/name,source)
         # Only the appliance root gate and lock location are fixture boundaries.
         with (self.helpers/'common.sh').open('a') as f:
@@ -290,6 +494,36 @@ class InstanceBackups(unittest.TestCase):
                     damaged=dict(items[0]);del damaged['loader_version']
                     self.private(meta,json.dumps(damaged))
                     self.assertFalse(any(m['archive']==items[0]['archive'] for m in self.inventory()))
+
+    def test_bedrock_version_update_cold_backup_metadata(self):
+        identity = 'jv-aaaaaa'
+        config = self.configs/identity/'config.json'
+        record = json.loads(config.read_text())
+        record['runtime'].update(software='bedrock', version='1.26.50.1', version_policy='pinned')
+        self.private(config, json.dumps(record))
+        data = Path(record['storage']['data_path'])
+        (data/'level.dat').unlink()
+        world = data/'worlds/Bedrock level/db/CURRENT'
+        world.parent.mkdir(parents=True)
+        world.write_bytes(b'cold world database')
+        original_inode = world.stat().st_ino
+
+        self.run_helper('preflight', identity)
+        item = json.loads(self.run_helper('create-version-update', identity, name='Bedrock1').stdout)
+        archive = self.backups/identity/item['archive']
+        sidecar = archive.with_name(archive.name+'.meta.json')
+        self.assertEqual(item, json.loads(sidecar.read_text()))
+        self.assertEqual(self.inventory(identity), [item])
+        self.assertEqual((item['schema'], item['id'], item['name'], item['software'], item['version']),
+                         (1, identity, 'Bedrock1', 'bedrock', '1.26.50.1'))
+        self.assertEqual(item['configuration_sha256'], hashlib.sha256(config.read_bytes()).hexdigest())
+        self.assertEqual(item['size'], archive.stat().st_size)
+        self.assertEqual(item['sha256'], hashlib.sha256(archive.read_bytes()).hexdigest())
+        with tarfile.open(archive, 'r:gz') as contents:
+            self.assertEqual(contents.extractfile('data/worlds/Bedrock level/db/CURRENT').read(),
+                             b'cold world database')
+        self.assertEqual((world.stat().st_ino, world.read_bytes()), (original_inode, b'cold world database'))
+        self.assertEqual(self.inventory('jv-bbbbbb'), [])
 
     def test_persisted_backup_destinations_ignore_global_defaults(self):
         selected=self.root/'selected-backups'

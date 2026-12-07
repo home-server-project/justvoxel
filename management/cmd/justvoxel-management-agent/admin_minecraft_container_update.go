@@ -120,7 +120,7 @@ var verifyMinecraftContainerCurrent = func(ctx context.Context, id string) error
 
 var errContainerRuntimeRecovery = errors.New("selected runtime recovery could not be verified")
 
-func recoverAndVerifyMinecraftContainerCurrent(ctx context.Context, id string) error {
+func recoverMinecraftContainerPublication(ctx context.Context, id string) error {
 	pending, err := instanceRuntimes.pending(id)
 	if err == nil && pending {
 		err = instanceRuntimes.recover(ctx, id)
@@ -128,7 +128,71 @@ func recoverAndVerifyMinecraftContainerCurrent(ctx context.Context, id string) e
 	if err != nil {
 		return errors.Join(errContainerRuntimeRecovery, err)
 	}
+	return nil
+}
+
+func recoverAndVerifyMinecraftContainerCurrent(ctx context.Context, id string) error {
+	if err := recoverMinecraftContainerPublication(ctx, id); err != nil {
+		return err
+	}
+	state, err := instanceRuntimes.observe(ctx, id)
+	if err != nil {
+		return err
+	}
+	if state.State == "stopped" || state.resettableFailure || state.inactiveFailure {
+		return instanceRuntimes.verifyStoppedRuntime(ctx, id, true)
+	}
+	if state.State != "running" {
+		return instanceRuntimeFailure("The server could not be verified as stopped. Stop it before keeping the current version.")
+	}
 	return verifyMinecraftContainerCurrent(ctx, id)
+}
+
+func (s *server) withContainerUpdateRecovery(id, operationID string, run func() error) error {
+	return s.withMinecraftUpdateRecovery(id, operationID, operationTypeMinecraftContainerUpdate,
+		"No matching failed container update is available for recovery.", func(operationJournal, *pluginMaintenanceLock) error {
+			if err := instanceRuntimes.requireNoInstanceRestore(); err != nil {
+				return err
+			}
+			return run()
+		})
+}
+
+// The unresolved update keeps its operation locks while recovery holds the
+// update mutex and maintenance flock. Status readers can still read its journal.
+func (s *server) withMinecraftUpdateRecovery(id, operationID, operationType, noMatch string, run func(operationJournal, *pluginMaintenanceLock) error) (result error) {
+	o := s.operations
+	if o == nil || !o.containerUpdateMu.TryLock() {
+		return errInstanceBusy
+	}
+	defer o.containerUpdateMu.Unlock()
+	o.mu.Lock()
+	journal, ok := o.operations[operationID]
+	if !ok || o.currentMinecraftResetID != operationID || journal.OperationID != operationID ||
+		journal.OperationType != operationType ||
+		journal.InstanceID != id || journal.State != operationNeedsAttention {
+		o.mu.Unlock()
+		return instanceRuntimeFailure(noMatch)
+	}
+	if o.currentSetupID != "" || o.currentRestoreID != "" || o.currentDataMigrationID != "" ||
+		o.currentMigrationID != "" || o.currentFactoryResetID != "" || instanceRestoreActive.Load() {
+		o.mu.Unlock()
+		return errInstanceBusy
+	}
+	err := o.acquireMinecraftResetLocks()
+	o.mu.Unlock()
+	if err != nil {
+		return errInstanceBusy
+	}
+	lock, err := acquirePluginMaintenanceLock()
+	if err != nil {
+		return errInstanceBusy
+	}
+	defer func() { result = errors.Join(result, lock.Close()) }()
+	if err := networkPending(instanceRuntimes); err != nil {
+		return err
+	}
+	return run(journal, lock)
 }
 
 func (s *server) adminMinecraftContainerStatus(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +284,8 @@ var startMinecraftContainerUpdateWorker = func(s *server, id string, request min
 }
 
 func executeMinecraftContainerUpdate(ctx context.Context, s *server, id string, request minecraftContainerUpdateRequest, actor session) error {
+	s.operations.containerUpdateMu.Lock()
+	defer s.operations.containerUpdateMu.Unlock()
 	journal, err := s.operations.get(id)
 	if err != nil {
 		return err
@@ -314,24 +380,22 @@ func (s *server) adminMinecraftContainerUpdateAcknowledge(w http.ResponseWriter,
 		writeError(w, 503, "Container update tracking is unavailable")
 		return
 	}
-	journal, err := s.operations.currentMinecraftMaintenance()
-	if err != nil || journal == nil || journal.InstanceID != id || journal.OperationType != operationTypeMinecraftContainerUpdate || journal.OperationID != request.OperationID || journal.State != operationNeedsAttention {
-		writeError(w, 409, "No failed container update can be acknowledged")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	if err := recoverAndVerifyMinecraftContainerCurrent(ctx, id); err != nil {
-		if errors.Is(err, errContainerRuntimeRecovery) {
-			writeError(w, 409, "Selected runtime recovery could not be verified. Keep this operation for review.")
-		} else {
-			writeError(w, 409, "Current container runtime could not be verified. Keep this operation for review.")
+	var resolved operationJournal
+	err := s.withContainerUpdateRecovery(id, request.OperationID, func() error {
+		if err := recoverAndVerifyMinecraftContainerCurrent(ctx, id); err != nil {
+			if errors.Is(err, errContainerRuntimeRecovery) {
+				return instanceRuntimeFailure("Selected runtime recovery could not be verified. Keep this operation for review.")
+			}
+			return instanceRuntimeFailure("Current container runtime could not be verified. Stop the server before keeping the current version.")
 		}
-		return
-	}
-	resolved, err := s.operations.transition(journal.OperationID, operationResolved, "resolved", "Current version kept. No restart or update was retried.")
+		var err error
+		resolved, err = s.operations.transition(request.OperationID, operationResolved, "resolved", "Current version kept. No restart or update was retried.")
+		return err
+	})
 	if err != nil {
-		writeError(w, 409, "Container update could not be acknowledged")
+		instanceRuntimeError(w, err, id)
 		return
 	}
 	writeJSON(w, 200, adminOperationResponse{Operation: &resolved})

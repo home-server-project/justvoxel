@@ -7,7 +7,7 @@ import (
 
 // The portable data contract may replace Minecraft settings; the selected
 // destination retains identity, ports, limits, boot policy and backup ownership.
-// This is consumed only by the root version publisher after cold data activation.
+// This is consumed by the root publication preflight and the final publisher.
 func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRuntimeRecord, transaction string) (instanceRuntimeRecord, error) {
 	next := previous
 	if filepath.Dir(transaction) != filepath.Dir(previous.Storage.DataPath) || !strings.HasPrefix(filepath.Base(transaction), ".justvoxel-import-") {
@@ -15,7 +15,7 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 	}
 	data, err := b.readPrivate(filepath.Join(transaction, "evidence.json"))
 	if err != nil {
-		return next, err
+		return next, instanceRuntimeFailure("Migration evidence private-file validation failed.")
 	}
 	var evidence struct {
 		Schema         int    `json:"schema"`
@@ -34,17 +34,18 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 	dir, _, _ := b.paths(previous.Runtime.ID)
 	config, err := b.readPrivate(filepath.Join(dir, "config.json"))
 	if err != nil || instanceHash(config) != evidence.ConfigIdentity {
-		return next, errInstanceRecovery
+		return next, instanceRuntimeFailure("Destination runtime snapshot validation failed.")
 	}
 	data, err = b.readPrivate(filepath.Join(transaction, "portable.json"))
 	if err != nil {
-		return next, err
+		return next, instanceRuntimeFailure("Migration portable settings private-file validation failed.")
 	}
 	var portable struct {
 		InstanceID       string `json:"instance_id"`
 		SourceSoftware   string `json:"source_software"`
 		Version          string `json:"version"`
 		LoaderVersion    string `json:"loader_version"`
+		PufferfishBuild  int    `json:"pufferfish_build,omitempty"`
 		GameMode         string `json:"game_mode"`
 		Difficulty       string `json:"difficulty"`
 		Whitelist        bool   `json:"whitelist"`
@@ -60,10 +61,20 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 			if !javaServerAllowsSwitch(portable.SourceSoftware, previous.Runtime.Software) {
 				return next, errInstanceRecovery
 			}
+			if portable.SourceSoftware == "pufferfish" && previous.Runtime.Software == "pufferfish" {
+				if portable.PufferfishBuild > 0 {
+					next.Runtime.PufferfishBuild = portable.PufferfishBuild
+				} else if portable.PufferfishBuild < 0 || portable.Version != previous.Runtime.Version || previous.Runtime.PufferfishBuild <= 0 {
+					return next, errInstanceRecovery
+				}
+			}
 			next.Runtime.LoaderVersion = portable.LoaderVersion
 			next.Runtime.PreserveContent = true
 		} else if previous.Runtime.Software != "paper" && previous.Runtime.Software != "purpur" {
 			return next, errInstanceRecovery
+		}
+		if portable.Version != previous.Runtime.Version {
+			next.Runtime.SwitchLeafBuild, next.Runtime.SwitchPublisherBuild = "", ""
 		}
 		next.Runtime.Version = portable.Version
 		next.Runtime.VersionPolicy = "pinned"

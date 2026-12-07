@@ -31,7 +31,9 @@
         node("reconnect").hidden = true;
         node("state").textContent = progress.state_label;
         node("stage").textContent = progress.stage_label;
-        node("status").textContent = progress.status;
+        if (progress.attention) jvNotify(node("status"), "error", progress.status);
+        else if (!progress.terminal) jvNotify(node("status"), "busy", progress.status);
+        else jvNotify(node("status"), "", progress.status);
         node("success").hidden = progress.complete !== true;
         node("rollback").hidden = progress.rolled_back !== true;
         node("attention").hidden = progress.attention !== true;

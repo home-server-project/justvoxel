@@ -101,7 +101,7 @@ func TestHardwareDialogTemplateContract(t *testing.T) {
 	if !(indicators < reboot && reboot < firmware && firmware < poweroff && poweroff < display && display < logout) {
 		t.Fatal("approved heading placement or action order lost")
 	}
-	_, popup, _ := strings.Cut(text, `<dialog class="system-action-dialog" data-display-dialog`)
+	_, popup, _ := strings.Cut(text, `<dialog class="jv-popup" data-display-dialog`)
 	popup, _, _ = strings.Cut(popup, `</dialog>`)
 	if strings.Count(popup, `class="display-setting-row"`) != 3 || strings.Count(popup, `<button `) != 2 {
 		t.Fatal("display popup must contain three matching rows and only Cancel/Apply buttons")

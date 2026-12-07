@@ -290,11 +290,24 @@ func (a *App) setupWizardReviewBack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) setupReviewState(ctx context.Context, session string, client adminDiscoveryAPI, draft setupDraft) (setupReviewState, error, int, bool) {
+	cached, hasCached := setupReviews.get(a, session)
+	cacheCurrent := hasCached && cached.DraftUpdatedAt.Equal(draft.UpdatedAt) && validSetupPlanFingerprint(cached.Plan.PlanFingerprint)
+	if draft.CreationAttempted && cacheCurrent && cached.Plan.PlanFingerprint == draft.CreationFingerprint {
+		return cached, nil, http.StatusOK, true
+	}
+	if draft.AddServer && !draft.CreationAttempted && !draft.CoreCreated {
+		a.refreshSetupMemory(ctx, session, client, &draft)
+		afterUnavailable, bootUnavailable := draft.startupUnavailable()
+		// Resolve effective choices on this review copy only. Revisiting Memory
+		// still shows the user's preferences when there is enough capacity.
+		draft.StartAfterSetup = draft.StartAfterSetup && !afterUnavailable
+		draft.StartOnBoot = draft.StartOnBoot && !bootUnavailable
+	}
 	request, err := setupPlanRequestFromDraft(draft)
 	if err != nil {
 		return setupReviewState{}, err, http.StatusBadRequest, false
 	}
-	if cached, ok := setupReviews.get(a, session); ok && cached.DraftUpdatedAt.Equal(draft.UpdatedAt) && cached.Request == request && validSetupPlanFingerprint(cached.Plan.PlanFingerprint) {
+	if cacheCurrent && cached.Request == request {
 		return cached, nil, http.StatusOK, true
 	}
 	planner, ok := client.(setupPlanningAPI)
@@ -346,6 +359,10 @@ func setupDraftReadyForReview(draft setupDraft) bool {
 }
 
 func setupPlanRequestFromDraft(draft setupDraft) (api.AdminSetupPlanRequest, error) {
+	preferred := draft.Minecraft.VersionPolicy
+	if draft.Minecraft.ServerType == "bedrock" {
+		preferred = ""
+	}
 	draft.Minecraft = effectiveSetupMinecraft(draft.Minecraft)
 	maxPlayers, err := strconv.Atoi(draft.Server.MaxPlayers)
 	if err != nil || maxPlayers < 1 {
@@ -370,9 +387,9 @@ func setupPlanRequestFromDraft(draft setupDraft) (api.AdminSetupPlanRequest, err
 			BedrockEnabled: draft.Server.BedrockEnabled,
 		},
 		Minecraft: api.AdminSetupPlanMinecraftRequest{
-			LoaderVersion: draft.Minecraft.LoaderVersion, ServerType: draft.Minecraft.ServerType, JavaMemory: draft.Minecraft.JavaMemory, ContainerMemory: draft.Minecraft.ContainerMemory,
+			LoaderVersion: draft.Minecraft.LoaderVersion, PufferfishBuild: draft.Minecraft.PufferfishBuild, ServerType: draft.Minecraft.ServerType, JavaMemory: draft.Minecraft.JavaMemory, ContainerMemory: draft.Minecraft.ContainerMemory,
 			JavaPort: javaPort, BedrockPort: bedrockPort, BedrockTCPPort: draft.Minecraft.BedrockTCPPort, BedrockUDPStart: draft.Minecraft.BedrockUDPStart, BedrockUDPEnd: draft.Minecraft.BedrockUDPEnd, ImageTag: draft.Minecraft.ImageTag,
-			VersionPolicy: draft.Minecraft.VersionPolicy, Version: draft.Minecraft.Version, GameMode: draft.Minecraft.GameMode,
+			PreferredVersionPolicy: preferred, VersionPolicy: draft.Minecraft.VersionPolicy, Version: draft.Minecraft.Version, GameMode: draft.Minecraft.GameMode,
 		},
 		Storage: api.AdminSetupPlanStorageRequest{
 			Type: draft.Storage.Type, Path: draft.Storage.Path, Device: draft.Storage.Device, MountPoint: draft.Storage.MountPoint,
@@ -401,6 +418,10 @@ func setupReviewErrorMessage(err error) string {
 
 func (a *App) renderSetupReview(w http.ResponseWriter, identity api.SessionInfo, state setupReviewState, csrf, errorMessage string) {
 	plan := state.Plan
+	preferredPolicy := plan.Normalized.Minecraft.PreferredVersionPolicy
+	if preferredPolicy == "" {
+		preferredPolicy = plan.Normalized.Minecraft.RequestedVersionPolicy
+	}
 	basePath := "/setup"
 	if state.AddServer {
 		basePath = addServerBasePath
@@ -414,8 +435,8 @@ func (a *App) renderSetupReview(w http.ResponseWriter, identity api.SessionInfo,
 		EULAAccepted: state.EULAAccepted, EULAURL: minecraftEULAURL,
 		StorageLabel:       setupStorageTypeLabel(plan.Normalized.Storage.Type, plan.Normalized.Storage.Transport),
 		BackupLabel:        setupBackupTypeLabel(plan.Normalized.Backups.Type, plan.Normalized.Backups.Transport),
-		VersionLabel:       setupVersionPolicyLabel(plan.Normalized.Minecraft.RequestedVersionPolicy),
-		VersionPolicyLabel: strings.TrimPrefix(setupVersionPolicyLabel(plan.Normalized.Minecraft.RequestedVersionPolicy), "· "),
+		VersionLabel:       setupVersionPolicyLabel(preferredPolicy),
+		VersionPolicyLabel: strings.TrimPrefix(setupVersionPolicyLabel(preferredPolicy), "· "),
 		ImageChannelLabel:  setupImageChannelLabel(plan.Normalized.Minecraft.ImageTag),
 		GameModeLabel:      setupGameModeLabel(plan.Normalized.Minecraft.GameMode),
 	}

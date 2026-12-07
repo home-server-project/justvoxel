@@ -93,14 +93,18 @@ func setupStorageTargetEvidence(prefix, path, mountPoint, expectedUUID, expected
 		return values
 	}
 
-	if output, err := setupDiagnosticRunCommand(4*time.Second, "findmnt", "-n", "-o", "FSTYPE", "--target", target); err == nil {
+	mountSelector := "--target"
+	if mountPoint != "" {
+		mountSelector = "--mountpoint"
+	}
+	if output, err := setupStorageDiagnosticRunCommand("findmnt", "-n", "-o", "FSTYPE", mountSelector, target); err == nil {
 		values[prefix+"_mount_present"] = "yes"
 		values[prefix+"_filesystem"] = setupDiagnosticFirstLine(output)
 	} else {
 		values[prefix+"_mount_present"] = "no"
 	}
 
-	if output, err := setupDiagnosticRunCommand(4*time.Second, "df", "-Pm", "--output=size,avail", "--", target); err == nil {
+	if output, err := setupStorageDiagnosticRunCommand("df", "-m", "--output=size,avail", "--", target); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 		if len(lines) >= 2 {
 			fields := strings.Fields(lines[len(lines)-1])
@@ -111,14 +115,14 @@ func setupStorageTargetEvidence(prefix, path, mountPoint, expectedUUID, expected
 		}
 	}
 
-	if output, err := setupDiagnosticRunCommand(4*time.Second, "stat", "-c", "%a:%u:%g", "--", path); err == nil {
+	if output, err := setupStorageDiagnosticRunCommand("stat", "-c", "%a:%u:%g", "--", path); err == nil {
 		values[prefix+"_permissions"] = setupDiagnosticFirstLine(output)
 	}
 	values[prefix+"_selinux_type"] = setupDiagnosticSELinuxType(path)
 
 	if expectedUUID != "" {
 		values[prefix+"_uuid_match"] = "unavailable"
-		if identity, err := setupDiagnosticExactMountIdentity("UUID", target); err == nil {
+		if identity, err := setupDiagnosticExactMountIdentity("UUID", target, mountSelector); err == nil {
 			if identity == expectedUUID {
 				values[prefix+"_uuid_match"] = "yes"
 			} else {
@@ -129,7 +133,7 @@ func setupStorageTargetEvidence(prefix, path, mountPoint, expectedUUID, expected
 
 	if expectedSource != "" {
 		values[prefix+"_source_match"] = "unavailable"
-		if identity, err := setupDiagnosticExactMountIdentity("SOURCE", target); err == nil {
+		if identity, err := setupDiagnosticExactMountIdentity("SOURCE", target, mountSelector); err == nil {
 			if identity == expectedSource {
 				values[prefix+"_source_match"] = "yes"
 			} else {
@@ -141,17 +145,17 @@ func setupStorageTargetEvidence(prefix, path, mountPoint, expectedUUID, expected
 }
 
 // Match the exact mount, and accept duplicate findmnt rows only when they agree.
-func setupDiagnosticExactMountIdentity(field, target string) (string, error) {
+func setupDiagnosticExactMountIdentity(field, target, mountSelector string) (string, error) {
 	if field != "UUID" && field != "SOURCE" {
 		return "", errors.New("invalid mount identity field")
 	}
-	output, err := setupDiagnosticRunCommand(4*time.Second, "findmnt", "-rn", "-o", "TARGET", "--target", target)
+	output, err := setupStorageDiagnosticRunCommand("findmnt", "-rn", "-o", "TARGET", mountSelector, target)
 	if err != nil {
 		return "", err
 	}
 	mountPoint := ""
 	for _, row := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		if row == "" || (mountPoint != "" && row != mountPoint) {
+		if row == "" || (mountSelector == "--mountpoint" && row != target) || (mountPoint != "" && row != mountPoint) {
 			return "", errors.New("ambiguous mount target")
 		}
 		mountPoint = row
@@ -159,7 +163,7 @@ func setupDiagnosticExactMountIdentity(field, target string) (string, error) {
 	if mountPoint == "" {
 		return "", errors.New("mount target unavailable")
 	}
-	output, err = setupDiagnosticRunCommand(4*time.Second, "findmnt", "-rn", "-o", "TARGET", "--mountpoint", mountPoint)
+	output, err = setupStorageDiagnosticRunCommand("findmnt", "-rn", "-o", "TARGET", "--mountpoint", mountPoint)
 	if err != nil {
 		return "", err
 	}
@@ -168,7 +172,7 @@ func setupDiagnosticExactMountIdentity(field, target string) (string, error) {
 			return "", errors.New("mount target mismatch")
 		}
 	}
-	output, err = setupDiagnosticRunCommand(4*time.Second, "findmnt", "-rn", "-o", field, "--mountpoint", mountPoint)
+	output, err = setupStorageDiagnosticRunCommand("findmnt", "-rn", "-o", field, "--mountpoint", mountPoint)
 	if err != nil {
 		return "", err
 	}
@@ -183,6 +187,10 @@ func setupDiagnosticExactMountIdentity(field, target string) (string, error) {
 		return "", errors.New("mount identity unavailable")
 	}
 	return identity, nil
+}
+
+func setupStorageDiagnosticRunCommand(name string, args ...string) ([]byte, error) {
+	return setupDiagnosticRunCommand(4*time.Second, "nsenter", append([]string{"--mount=/proc/1/ns/mnt", "--", name}, args...)...)
 }
 
 func setupStorageManifestEvidence(operationID string) map[string]string {

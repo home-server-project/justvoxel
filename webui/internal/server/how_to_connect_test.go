@@ -511,6 +511,13 @@ func TestConnectionGuideApprovedVisualContract(t *testing.T) {
 
 func TestConnectionGuideSelectedFriendlyNameAndInvitation(t *testing.T) {
 	app, client := newServerInventoryApp(t)
+	invitationPopupClasses := strings.NewReplacer(
+		`<dialog class="jv-popup connect-invitation"`, `<dialog class="connect-invitation"`,
+		`<div class="jv-popup-card">`, `<div class="">`,
+		`<div class="jv-popup-heading">`, `<div class="">`,
+		`<div class="jv-popup-body">`, `<div class="">`,
+		`<div class="action-row jv-popup-actions">`, `<div class="action-row">`,
+	)
 	for _, name := range []string{"Family Survival", "Renamed Family", "", "   ", "<script>bad</script>"} {
 		client.instances[2].DisplayName = name
 		client.reads = nil
@@ -529,7 +536,7 @@ func TestConnectionGuideSelectedFriendlyNameAndInvitation(t *testing.T) {
 		for _, want := range []string{
 			label + " — Paper 1.21.8",
 			`data-connect-server-name="` + label + `"`,
-			`<dialog class="connect-invitation"`,
+			`<dialog class="jv-popup connect-invitation"`,
 			`data-connect-invitation-text readonly`,
 			`data-connect-copy>Copy invitation</button>`,
 			`data-connect-invitation-close>Close</button>`,
@@ -548,7 +555,7 @@ func TestConnectionGuideSelectedFriendlyNameAndInvitation(t *testing.T) {
 		if !found {
 			t.Fatal("selected guide closing tag missing")
 		}
-		invitationStart := strings.Index(body, `<dialog class="connect-invitation"`)
+		invitationStart := strings.Index(body, `<dialog class="jv-popup connect-invitation"`)
 		if invitationStart < 0 {
 			t.Fatal("selected invitation missing")
 		}
@@ -556,6 +563,7 @@ func TestConnectionGuideSelectedFriendlyNameAndInvitation(t *testing.T) {
 		if !found {
 			t.Fatal("selected invitation closing tag missing")
 		}
+		invitation = invitationPopupClasses.Replace(invitation)
 		// The language picker return URL lies outside both presentation areas.
 		if strings.Contains(guide, "jv-") || strings.Contains(guide, "Kids Creative") || strings.Contains(invitation, "jv-") || strings.Contains(invitation, "Kids Creative") || strings.Contains(body, "<script>bad</script>") {
 			t.Fatal("invitation presentation exposed identity, another server, or unescaped name")

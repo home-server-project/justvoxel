@@ -86,6 +86,9 @@ func openAddonDirectory(data, relative string, create bool) (*os.File, error) {
 				if e == nil {
 					e = unix.Fchown(next, int(st.Uid), int(st.Gid))
 					if e == nil {
+						e = unix.Fsync(next)
+					}
+					if e == nil {
 						e = unix.Fsync(fd)
 					}
 					if e != nil {

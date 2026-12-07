@@ -142,7 +142,7 @@ test('the real Wallpaper button still opens the wallpaper tab through its produc
 
 function wallpaperFixture({ saved = null, hour = 21, upload = new Blob(['picture'], {type:'image/png'}), fail = false, hold = false } = {}) {
   class Control {
-    constructor() { this.listeners = {}; this.hidden = true; }
+    constructor() { this.listeners = {}; this.dataset = {}; this.hidden = true; }
     addEventListener(name, handler) { this.listeners[name] = handler; }
   }
   const form = new Control();

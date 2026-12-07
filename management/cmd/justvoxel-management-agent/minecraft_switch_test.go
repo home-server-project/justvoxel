@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSwitchTransitionMatrix(t *testing.T) {
@@ -30,16 +32,16 @@ func TestSwitchTransitionMatrix(t *testing.T) {
 		{"vanilla neoforge", "vanilla", "neoforge", "", true, true, true, true},
 		{"paper vanilla", "paper", "vanilla", "", true, true, true, true},
 		{"paper missing layout", "paper", "vanilla", "", true, false, false, false},
-		{"fabric quilt compatible", "fabric", "quilt", "verified", true, true, true, true},
+		{"fabric quilt compatible", "fabric", "quilt", "verified", true, true, false, true},
 		{"fabric quilt incompatible", "fabric", "quilt", "incompatible", true, true, false, true},
 		{"fabric quilt unknown", "fabric", "quilt", "unknown", true, true, false, true},
 		{"quilt only mod", "quilt", "fabric", "incompatible", true, true, false, true},
-		{"forge neo compatible", "forge", "neoforge", "verified", true, true, true, true},
+		{"forge neo compatible", "forge", "neoforge", "verified", true, true, false, true},
 		{"forge neo incompatible", "forge", "neoforge", "incompatible", true, true, false, true},
 		{"forge neo unknown", "forge", "neoforge", "unknown", true, true, false, true},
-		{"neo forge compatible", "neoforge", "forge", "verified", true, true, true, true},
+		{"neo forge compatible", "neoforge", "forge", "verified", true, true, false, true},
 		{"neo forge incompatible", "neoforge", "forge", "incompatible", true, true, false, true},
-		{"fabric forge compatible", "fabric", "forge", "verified", true, true, true, true},
+		{"fabric forge compatible", "fabric", "forge", "verified", true, true, false, true},
 		{"fabric forge unknown", "fabric", "forge", "unknown", true, true, false, true},
 		{"empty modded world", "fabric", "paper", "", true, true, false, true},
 		{"modded vanilla", "neoforge", "vanilla", "", true, true, false, true},
@@ -69,9 +71,13 @@ func TestSwitchTransitionMatrix(t *testing.T) {
 	}
 }
 
-func switchSourceFixture(t *testing.T, from string) *instanceActivationFixture {
+func switchSourceFixture(t *testing.T, from string, versions ...string) *instanceActivationFixture {
 	t.Helper()
-	f := newInstanceActivationFixtureFor(t, from, "1.21.4")
+	version := "1.21.4"
+	if len(versions) != 0 {
+		version = versions[0]
+	}
+	f := newInstanceActivationFixtureFor(t, from, version)
 	// Configure the source before its first activation; this is fixture creation,
 	// not an ordinary Version operation on an existing server.
 	record, err := f.backend.readRecord("jv-a1b2c3")
@@ -81,6 +87,9 @@ func switchSourceFixture(t *testing.T, from string) *instanceActivationFixture {
 	record.Runtime.VersionPolicy, record.Runtime.BedrockEnabled = "pinned", false
 	if caps, _ := javaServerSoftware(from); caps.ModLoader {
 		record.Runtime.LoaderVersion, record.Runtime.ImageTag = "0.16.10", "java21"
+	}
+	if java25GameReleasePattern.MatchString(version) {
+		record.Runtime.ImageTag = "java25"
 	}
 	if err = f.backend.writeJSON(filepath.Join(f.backend.root, record.Runtime.ID, "config.json"), record, true); err != nil {
 		t.Fatal(err)
@@ -174,7 +183,7 @@ func TestSwitchUnknownContentBlocksConvertAndPreservesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := planMinecraftSwitch(context.Background(), record.Runtime.ID, "purpur")
-	if err != nil || plan.Convert || !plan.Clone || len(plan.Content) != 1 || plan.Content[0].Compatibility != "unknown" || plan.Content[0].Name != "FamilyTools" {
+	if err != nil || plan.Convert || !plan.Clone || len(plan.Content) != 1 || plan.Content[0].Compatibility != "unknown" || plan.Content[0].Name != "FamilyTools" || plan.Content[0].CloneDisposition != "exclude" || !plan.RequiresExclusionConsent {
 		t.Fatalf("unmanaged content accepted: %+v %v", plan, err)
 	}
 	after, _ := os.ReadFile(jar)
@@ -224,7 +233,7 @@ func TestSwitchIncompatibleManagedReleaseNamesBlocker(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"ijklmnop","project_id":"abcdefgh","game_versions":["1.21.5"],"loaders":["paper"],"files":[]}`)), Header: make(http.Header)}, nil
 	})}
 	plan, err := planMinecraftSwitch(context.Background(), record.Runtime.ID, "purpur")
-	if err != nil || plan.Convert || len(plan.Content) != 1 || plan.Content[0].Compatibility != "incompatible" || plan.Content[0].Name != "FamilyTools" {
+	if err != nil || plan.Convert || len(plan.Content) != 1 || plan.Content[0].Compatibility != "incompatible" || plan.Content[0].Name != "FamilyTools" || plan.Content[0].CloneDisposition != "exclude" || !plan.RequiresExclusionConsent {
 		t.Fatalf("missing incompatible blocker: %+v %v", plan, err)
 	}
 	_, copyFingerprint, copyErr := switchContentEvidence(context.Background(), record, "", plan.Version)
@@ -481,11 +490,101 @@ func TestSwitchRuntimeGuardPreservesNormalRendering(t *testing.T) {
 	}
 }
 
-func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
-	for _, target := range []string{"purpur", "vanilla", "fabric"} {
-		t.Run(target, func(t *testing.T) {
+type switchCloneTestExitError struct {
+	status int
+	error
+}
 
-			f := switchPlannerFixture(t)
+func (e switchCloneTestExitError) ExitCode() int { return e.status }
+
+func TestSwitchCloneRuntimeVerificationAndRecovery(t *testing.T) {
+	const (
+		softwareMismatch = "minecraft_software_or_loader_mismatch"
+		verifierDetail   = "verification stopped at "
+		verifierDecoy    = "image_identity_mismatch"
+		verifierOutput   = verifierDetail + "internal-node.example\ntoken=verification-secret\n" + verifierDecoy + "\n"
+		verifierError    = "target software failed exact verification"
+	)
+	untypedFailure := errors.New(verifierError)
+	softwareFailure := switchCloneTestExitError{status: 48, error: untypedFailure}
+	for _, tc := range []struct {
+		name, from, target, reason              string
+		verifierErr                             error
+		success, interrupt, crossplay, preserve bool
+		initial                                 bool
+		movingTag                               bool
+	}{
+		{name: "Paper to Purpur failure", from: "paper", target: "purpur", verifierErr: softwareFailure, reason: softwareMismatch},
+		{name: "Paper to Vanilla failure", from: "paper", target: "vanilla", verifierErr: softwareFailure, reason: softwareMismatch},
+		{name: "Paper to Fabric failure", from: "paper", target: "fabric", verifierErr: softwareFailure, reason: softwareMismatch},
+		{name: "Vanilla to Purpur Java only", from: "vanilla", target: "purpur", success: true},
+		{name: "matrix-bound image survives tag movement", from: "vanilla", target: "purpur", success: true, movingTag: true},
+		{name: "Paper cross-play to Fabric Java only", from: "paper", target: "fabric", success: true, crossplay: true},
+		{name: "Paper cross-play to Fabric reviewed replacement", from: "paper", target: "fabric", success: true, crossplay: true, preserve: true},
+		{name: "retry interrupted cleanup", from: "paper", target: "purpur", verifierErr: softwareFailure, reason: softwareMismatch, interrupt: true},
+		{name: "untyped verifier failure", from: "paper", target: "purpur", verifierErr: untypedFailure, reason: "exact_runtime_unverified"},
+		{name: "uninitialized Leaf to Fabric", from: "leaf", target: "fabric", initial: true, success: true},
+		{name: "uninitialized Leaf failure retires clone", from: "leaf", target: "fabric", initial: true, verifierErr: softwareFailure, reason: softwareMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := tc.target
+			version := "1.21.4"
+			var f *instanceActivationFixture
+			if tc.initial {
+				version = "26.3"
+				f = switchSourceFixture(t, tc.from, version)
+				oldVersion, oldCatalog := runAdminVersionStatus, pluginCatalogClient
+				t.Cleanup(func() { runAdminVersionStatus, pluginCatalogClient = oldVersion, oldCatalog })
+				pluginCatalogClient = &http.Client{Transport: pluginTestTransport(func(*http.Request) (*http.Response, error) {
+					return nil, errors.New("catalogue unavailable")
+				})}
+				runAdminVersionStatus = func(ctx context.Context, policy, selected, software, image string) ([]byte, error) {
+					if software == "" {
+						return []byte(`{"installed":""}`), nil
+					}
+					initial, _ := ctx.Value(switchInitialPreviewKey{}).(bool)
+					if !initial || policy != "pinned" || selected != version || software != target {
+						t.Fatal("preview lost the committed source pin or initialization state")
+					}
+					status := switchMatrixSelection(software, selected, false)
+					status.Installed = ""
+					return json.Marshal(struct {
+						adminVersionStatus
+						Image string `json:"managed_image_digest"`
+					}{status, testMinecraftResetFingerprint})
+				}
+			} else if tc.from == "paper" {
+				f = switchPlannerFixture(t)
+			} else {
+				f = switchPlannerFixture(t, tc.from)
+			}
+			reviewContext := context.Background()
+			imageB := "sha256:" + instanceHash([]byte("new upstream image"))
+			pinnedReviews := 0
+			if tc.movingTag {
+				status := runAdminVersionStatus
+				bound := switchRuntimeImageBinding{"java21", testMinecraftResetFingerprint}
+				reviewContext = context.WithValue(reviewContext, switchRuntimeImageKey{}, bound)
+				runAdminVersionStatus = func(ctx context.Context, policy, selected, software, image string) ([]byte, error) {
+					if software == "" {
+						return status(ctx, policy, selected, software, image)
+					}
+					digest := imageB
+					if binding, ok := ctx.Value(switchRuntimeImageKey{}).(switchRuntimeImageBinding); ok {
+						if binding != bound {
+							t.Fatalf("production review requested the wrong image: %+v", binding)
+						}
+						pinnedReviews++
+						digest = binding.digest
+					}
+					resolved := switchMatrixSelection(software, selected, false)
+					resolved.ImageTag, resolved.PlanFingerprint = "java21", digest
+					return json.Marshal(struct {
+						adminVersionStatus
+						Digest string `json:"managed_image_digest"`
+					}{resolved, digest})
+				}
+			}
 			oldStorage, oldCommand, oldLock, oldDiagnostic := instanceBackupStorageCommand, pluginInstallCommand, pluginRuntimeLockPath, runFailedUnitCommand
 			t.Cleanup(func() {
 				instanceBackupStorageCommand = oldStorage
@@ -500,12 +599,70 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			switchWorldFixture(t, sourceRecord.Storage.DataPath, "1.21.4", "Family")
+			if tc.crossplay {
+				crossplay := sourceRecord
+				crossplay.Runtime.BedrockEnabled = true
+				for crossplay.Runtime.BedrockPort == 0 || crossplay.Runtime.BedrockPort == f.configs[0].JavaPort || crossplay.Runtime.BedrockPort == f.configs[1].JavaPort {
+					crossplay.Runtime.BedrockPort = instanceTestPort(t)
+				}
+				records, err := f.backend.records()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.backend.apply(context.Background(), sourceRecord, instanceReplaceRecord(records, crossplay), f.snapshot); err != nil {
+					t.Fatal(err)
+				}
+				sourceRecord, err = f.backend.readRecord(sourceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			choice := ""
+			artifacts := map[string]switchManagedArtifact{}
+			replacements := []struct{ component, filename string }{
+				{"geyser", "Geyser-Fabric.jar"}, {"floodgate", "floodgate-fabric.jar"}, {"fabric-api", "fabric-api.jar"},
+			}
+			if tc.preserve {
+				choice = "preserve"
+				for _, artifact := range replacements {
+					artifacts[artifact.component] = switchManagedArtifact{SHA256: instanceHash([]byte(artifact.filename))}
+				}
+				status := runAdminVersionStatus
+				runAdminVersionStatus = func(ctx context.Context, policy, version, software, image string) ([]byte, error) {
+					if software == "" {
+						return status(ctx, policy, version, software, image)
+					}
+					preference, _ := ctx.Value(switchCrossplayPreviewKey{}).(string)
+					return json.Marshal(struct {
+						adminVersionStatus
+						Image     string                           `json:"managed_image_digest"`
+						Artifacts map[string]switchManagedArtifact `json:"managed_artifacts"`
+					}{switchMatrixSelection(software, version, preference == "preserve"), testMinecraftResetFingerprint, artifacts})
+				}
+			} else if tc.crossplay {
+				choice = "java"
+			}
+			if tc.initial {
+				for name, value := range map[string]string{"eula.txt": "eula=true\n", ".rcon-cli.env": "test source", ".rcon-cli.yaml": "test source"} {
+					if err := os.WriteFile(filepath.Join(sourceRecord.Storage.DataPath, name), []byte(value), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				switchWorldFixture(t, sourceRecord.Storage.DataPath, version, "Family")
+			}
+			sourcePlugins := filepath.Join(sourceRecord.Storage.DataPath, "plugins")
+			if err := os.Mkdir(sourcePlugins, 0755); err != nil {
+				t.Fatal(err)
+			}
+			pluginTestJar(t, filepath.Join(sourcePlugins, "Unverified.jar"), map[string]string{"plugin.yml": "name: Unverified\nversion: 1\nmain: example.Unverified\n"})
+			if tc.crossplay {
+				pluginTestJar(t, filepath.Join(sourcePlugins, "Geyser-Spigot.jar"), map[string]string{"plugin.yml": "name: Geyser\nversion: 1\nmain: org.geysermc.geyser.platform.spigot.GeyserSpigotPlugin\n"})
+			}
 			originalWorld := switchWorldSnapshot(t, sourceRecord.Storage.DataPath)
 			cloneID := ""
 			cleanupCalls, verificationCalls := 0, 0
 			var diagnostics []string
-			var rcon string
 			runFailedUnitCommand = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 				if cloneID == "" || verificationCalls != 1 || cleanupCalls != 0 {
 					t.Fatal("runtime evidence must be captured for the allocated failed clone before cleanup")
@@ -524,27 +681,61 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 					if target == "vanilla" {
 						return nil, errors.New("mock command failure")
 					}
-					return []byte("LoadState=loaded\nResult=exit-code\n"), nil
-				case "journalctl":
-					if !reflect.DeepEqual(args, []string{"-b", "-u", unit, "--no-pager", "-n", "80"}) {
-						t.Fatal("unexpected journal evidence command", args)
-					}
-					if target == "vanilla" {
-						return []byte(strings.Repeat("oversized output", failedUnitOutputLimit)), nil
-					}
-					clone, err := f.backend.readRecord(cloneID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					rcon = clone.Runtime.RCONPassword
-					return []byte("clone startup diagnostic\npassword=journal-secret\nopaque " + rcon + "\n"), nil
+					return []byte("LoadState=loaded\nResult=exit-code\nSubState=opaque private runtime output\n"), nil
+
 				default:
 					t.Fatal("unexpected evidence command", command)
 					return nil, nil
 				}
 			}
 			base := f.backend.command
+			sourceHistory := ""
+			blockCleanup := tc.interrupt
+			imageChecks := 0
 			f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				if tc.initial && command == "journalctl" {
+					if !reflect.DeepEqual(args, []string{"--no-pager", "--quiet", "--output=cat", "--unit", "minecraft-" + sourceID + ".service"}) {
+						t.Fatal("source history was not bound to the instance", args)
+					}
+					return []byte(sourceHistory), nil
+				}
+				if command == instanceRuntimeHelper && args[0] == "crossplay" && tc.preserve {
+					return nil, nil
+				}
+				if command == "nsenter" && len(args) == 8 && args[2] == "env" && strings.HasSuffix(args[4], "/instance-crossplay-start") {
+					if !tc.preserve || args[5] != cloneID || args[5] == sourceID || args[6] != "--switch-reviewed" || args[7] != string(mustSwitchJSON(artifacts)) {
+						t.Fatal("installer lost the exact review or clone identity", args)
+					}
+					record, err := f.backend.readRecord(cloneID)
+					if err != nil {
+						return nil, err
+					}
+					if f.states[cloneID] == "active" || !record.Runtime.BedrockEnabled {
+						t.Fatal("managed artifacts must be installed on the stopped cross-play clone")
+					}
+					dir := filepath.Join(record.Storage.DataPath, "mods")
+					if err := os.MkdirAll(dir, 0755); err != nil {
+						return nil, err
+					}
+					for _, artifact := range replacements {
+						if err := os.WriteFile(filepath.Join(dir, artifact.filename), []byte(artifact.filename), 0644); err != nil {
+							return nil, err
+						}
+					}
+					return nil, nil
+				}
+				if command == "podman" && (len(args) == 5 && args[0] == "image" && args[1] == "inspect" ||
+					len(args) == 4 && args[0] == "inspect" && args[3] == "{{.Image}}") {
+					if !tc.success || f.states[cloneID] != "active" {
+						t.Fatal("unexpected clone image proof", args)
+					}
+					if args[0] == "image" && args[2] != "docker.io/itzg/minecraft-server@"+testMinecraftResetFingerprint ||
+						args[0] == "inspect" && args[1] != "minecraft-"+cloneID {
+						t.Fatal("clone image proof used an unexpected binding", args)
+					}
+					imageChecks++
+					return []byte("verified-image-id\n"), nil
+				}
 				if command == "podman" && len(args) > 0 && args[0] == "rm" {
 					if cloneID == "" || cloneID == sourceID || !reflect.DeepEqual(args, []string{"rm", "--ignore", "--", "minecraft-" + cloneID}) {
 						t.Fatal("cleanup did not target the expected failed clone", args)
@@ -571,8 +762,27 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 						}
 						return out, err
 					}
-					if args[2] == instanceRuntimeHelper && args[3] == "restore-validate" && args[4] == cloneID {
-						return nil, nil
+					if args[2] == instanceSwitchRetireHelper {
+						if args[4] != cloneID || args[4] == sourceID {
+							t.Fatal("Restore retirement selected the wrong instance", args)
+						}
+						switch args[3] {
+						case "journal":
+							// This worker fixture mocks Restore, including its inode
+							// evidence. The retirement fixture runs the real helper.
+							return nil, nil
+						case "retired":
+							if blockCleanup {
+								return []byte("mount_identity"), errors.New("clone storage temporarily unavailable")
+							}
+							err := os.Remove(filepath.Dir(args[6]))
+							if errors.Is(err, os.ErrNotExist) {
+								err = nil
+							}
+							return nil, err
+						default:
+							t.Fatal("unexpected Restore retirement action", args)
+						}
 					}
 				}
 				if command == "systemctl" && len(args) > 0 {
@@ -589,12 +799,22 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 				return base(ctx, command, args...)
 			}
 			created := false
-			archive := instanceBackupMetadata{Schema: 1, ID: sourceID, Software: "paper", Version: "1.21.4", Archive: "JV Paper-backup-paper-2026-03-06-0015.tar.gz"}
+			archive := instanceBackupMetadata{Schema: 1, ID: sourceID, Software: tc.from, Version: version, Archive: "Source-backup-" + tc.from + "-2026-03-06-0015.tar.gz"}
+			initialization := instanceHash([]byte("initial data"))
+			restoreArgs := func(args []string) bool {
+				if tc.initial {
+					return len(args) == 10 && args[8] == sourceID && args[9] == initialization
+				}
+				return len(args) == 9 && args[8] == sourceID
+			}
 			instanceBackupStorageCommand = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 				if command != "nsenter" || len(args) < 5 {
 					t.Fatal("unexpected storage call", command, args)
 				}
 				action, id := args[3], args[4]
+				if tc.initial && args[2] == instanceRestoreHelper && action == "switch-initial-data" && id == sourceID {
+					return json.Marshal(map[string]string{"fingerprint": initialization})
+				}
 				if args[2] == instanceBackupHelper {
 					if id != sourceID {
 						t.Fatal("source backup identity changed")
@@ -620,9 +840,15 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 						t.Fatal("unexpected clone identity or automatic retry", id)
 					}
 					cloneID = id
-					return json.Marshal(instanceRestoreInspection{Metadata: archive, Integrity: "verified", Fingerprint: instanceHash([]byte("clone-copy"))})
+					if !restoreArgs(args) {
+						t.Fatal("clone restore omitted its source binding", args)
+					}
+					return json.Marshal(instanceRestoreInspection{Metadata: archive, CurrentSoftware: target, CurrentVersion: archive.Version, Integrity: "verified", Fingerprint: instanceHash([]byte("clone-copy"))})
 				}
 				if action == "prepare" {
+					if !restoreArgs(args) {
+						t.Fatal("clone preparation omitted the reviewed source binding", args)
+					}
 					raw, err := f.backend.readPrivate(filepath.Join(f.backend.root, id, "config.json"))
 					if err != nil {
 						return nil, err
@@ -642,6 +868,18 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 					if copyErr := os.CopyFS(clone.Storage.DataPath, os.DirFS(sourceRecord.Storage.DataPath)); copyErr != nil {
 						return nil, copyErr
 					}
+					if tc.initial {
+						for _, name := range []string{".rcon-cli.env", ".rcon-cli.yaml"} {
+							if err := os.Remove(filepath.Join(clone.Storage.DataPath, name)); err != nil {
+								return nil, err
+							}
+						}
+					}
+					var data unix.Stat_t
+					if err := unix.Stat(clone.Storage.DataPath, &data); err != nil {
+						return nil, err
+					}
+					journal.Replacement = []uint64{uint64(data.Dev), data.Ino}
 				}
 				journal.Stage = map[string]string{"shutdown": "shutdown", "activate": "replacement_activated", "verifying": "runtime_verification", "completed": "completed"}[action]
 				if journal.Stage == "" {
@@ -656,6 +894,43 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 					if args[0] == "start" {
 						if id == sourceID {
 							t.Fatal("stopped source started for clone")
+						}
+						record, err := f.backend.readRecord(id)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if tc.movingTag {
+							_, _, path := f.backend.paths(id)
+							quadlet, err := f.backend.readPrivate(path)
+							if err != nil || record.Runtime.ImageDigest != testMinecraftResetFingerprint ||
+								!strings.Contains(string(quadlet), "\nImage=docker.io/itzg/minecraft-server@"+testMinecraftResetFingerprint+"\n") {
+								t.Fatal("destination was started without the reviewed immutable image", err)
+							}
+						}
+						if _, err := os.Lstat(filepath.Join(record.Storage.DataPath, "plugins", "Unverified.jar")); !errors.Is(err, os.ErrNotExist) {
+							t.Fatal("unreviewed executable was active at first startup", err)
+						}
+						if tc.initial {
+							data := record.Storage.DataPath
+							if raw, err := os.ReadFile(filepath.Join(data, "eula.txt")); err != nil || string(raw) != "eula=true\n" {
+								t.Fatal("initial configuration was lost", err)
+							}
+							if _, err := os.Stat(filepath.Join(data, "world")); !errors.Is(err, os.ErrNotExist) {
+								t.Fatal("destination did not start with initial data", err)
+							}
+							switchWorldFixture(t, data, version, "world")
+						}
+						if tc.crossplay {
+							if _, err := os.Lstat(filepath.Join(record.Storage.DataPath, "plugins", "Geyser-Spigot.jar")); !errors.Is(err, os.ErrNotExist) {
+								t.Fatal("source Geyser was active on the clone", err)
+							}
+						}
+						if tc.preserve {
+							for _, artifact := range replacements {
+								if bytes, err := os.ReadFile(filepath.Join(record.Storage.DataPath, "mods", artifact.filename)); err != nil || string(bytes) != artifact.filename {
+									t.Fatal("missing reviewed destination artifact before first startup", err)
+								}
+							}
 						}
 						f.states[id] = "active"
 						f.containers[id] = "running"
@@ -672,10 +947,10 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 					return []byte(f.players), nil
 				}
 				if strings.HasSuffix(command, "verify-minecraft-stack") {
-					if cloneID == "" || !reflect.DeepEqual(args, []string{"--instance", cloneID, "1.21.4"}) {
+					if cloneID == "" || !reflect.DeepEqual(args, []string{"--instance", cloneID, "--switch", version}) {
 						t.Fatal("runtime verification did not target the exact-version clone", args)
 					}
-					if switchNeedsWorldMove("paper", target) {
+					if !tc.initial && switchNeedsWorldMove(tc.from, target) {
 						clone, readErr := f.backend.readRecord(cloneID)
 						if readErr != nil {
 							t.Fatal(readErr)
@@ -685,69 +960,164 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 						if readErr != nil || string(raw) != "nether chunks" {
 							t.Fatal("target readiness ran before verified relocation", readErr)
 						}
-						if writeErr := os.WriteFile(relocated, []byte("failed target changed chunks"), 0644); writeErr != nil {
-							t.Fatal(writeErr)
+						if !tc.success {
+							if writeErr := os.WriteFile(relocated, []byte("failed target changed chunks"), 0644); writeErr != nil {
+								t.Fatal(writeErr)
+							}
 						}
 					}
 					verificationCalls++
 					verified = true
-					return []byte("verification stopped at internal-node.example\ntoken=verification-secret\n"), errors.New("target software failed exact verification")
+					if tc.success {
+						clone, err := f.backend.readRecord(cloneID)
+						if err != nil || clone.Runtime.BedrockEnabled != tc.preserve || clone.Runtime.Software != target || clone.Runtime.Version != version || f.states[cloneID] != "active" {
+							t.Fatal("clone did not start at the reviewed version and cross-play choice", err)
+						}
+						return []byte("Minecraft version: " + target + " " + version + "\n"), nil
+					}
+					return []byte(verifierOutput), tc.verifierErr
 				}
 				t.Fatal("unexpected runtime command", command, args)
 				return nil, nil
 			}
-			plan, err := planMinecraftSwitch(context.Background(), sourceID, target)
+			plan, err := planMinecraftSwitch(reviewContext, sourceID, target, choice)
+			if err != nil || !plan.Clone {
+				t.Fatal(err)
+			}
+			if tc.movingTag {
+				fresh, err := planMinecraftSwitch(context.Background(), sourceID, target, choice)
+				if err != nil || !fresh.Clone || fresh.RuntimeDigest != imageB || plan.RuntimeDigest != testMinecraftResetFingerprint {
+					t.Fatal("the bound review and an independent review did not retain their own image identities", err)
+				}
+			}
+			if tc.initial {
+				if !plan.SourceUninitialized || plan.Runtime.Installed != "" || plan.Version != version || plan.Convert || !plan.RequiresExclusionConsent {
+					t.Fatalf("invalid pinned initial Clone plan: %+v", plan)
+				}
+				sourceHistory = "[Server thread/INFO]: Starting minecraft server version " + version
+				blocked, err := planMinecraftSwitch(context.Background(), sourceID, target, choice)
+				if err != nil || blocked.Clone || blocked.Version != "" {
+					t.Fatalf("historical initialization with missing logs was accepted: %+v %v", blocked, err)
+				}
+				sourceHistory = ""
+				priorProof := initialization
+				initialization = instanceHash([]byte("changed initial data"))
+				changed, err := planMinecraftSwitch(context.Background(), sourceID, target, choice)
+				if err != nil || !changed.Clone || changed.Fingerprint == plan.Fingerprint {
+					t.Fatalf("changed initial proof did not invalidate the review: %+v %v", changed, err)
+				}
+				initialization = priorProof
+			}
+			source, _ := f.backend.readRecord(sourceID)
+			sourceHash, err := switchMatrixConfigHash(sourceID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			source, _ := f.backend.readRecord(sourceID)
 			sourceContainer := f.containers[sourceID]
 			s := surfaceTestServer(t, roleAdministrator)
 			s.operations = openTestOperationStore(t)
-			request := minecraftSwitchRequest{Target: target, Action: "clone", Fingerprint: plan.Fingerprint, Confirm: true}
+			request := minecraftSwitchRequest{Target: target, Action: "clone", Fingerprint: plan.Fingerprint, Confirm: true, AcceptExclusions: true, Crossplay: choice}
 			journal, _, err := s.operations.beginMinecraftMaintenance(switchActionFingerprint(request), operationTypeMinecraftSwitch, sourceID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.runMinecraftSwitch(context.Background(), journal, plan, request)
+			if tc.movingTag && pinnedReviews != 2 {
+				t.Fatalf("expected a bound production review and worker revalidation, got %d", pinnedReviews)
+			}
 			result, err := s.operations.get(journal.OperationID)
+			if tc.success {
+				if err != nil || result.State != operationSucceeded || verificationCalls != 1 || imageChecks != 2 || cleanupCalls != 0 ||
+					f.states[cloneID] != "inactive" || len(diagnostics) != 0 {
+					t.Fatalf("clone did not complete and stop cleanly: %+v %v", result, err)
+				}
+				if _, err := os.Stat(filepath.Join(sourcePlugins, "Unverified.jar")); err != nil {
+					t.Fatal("successful Clone changed the source JAR", err)
+				}
+				if !reflect.DeepEqual(originalWorld, switchWorldSnapshot(t, sourceRecord.Storage.DataPath)) || f.states[sourceID] != "inactive" {
+					t.Fatal("successful Clone changed the original data or stopped state")
+				}
+				afterHash, hashErr := switchMatrixConfigHash(sourceID)
+				evidence, evidenceErr := readSwitchEvidence(result)
+				if hashErr != nil || evidenceErr != nil || evidence.SourceRecord == nil ||
+					afterHash != sourceHash || instanceHash(append(mustSwitchJSON(evidence.SourceRecord), '\n')) != sourceHash {
+					t.Fatal("production Clone did not restore the exact original configuration", hashErr, evidenceErr)
+				}
+				return
+			}
 			if err != nil || !verified || result.State == operationSucceeded || result.State == operationRunning {
 				t.Fatalf("failed verification reported success: %+v verified=%v err=%v", result, verified, err)
 			}
-			if cleanupCalls != 1 || verificationCalls != 1 || result.State != operationResolved {
+			expectedState := operationResolved
+			if tc.interrupt {
+				expectedState = operationNeedsAttention
+			}
+			if cleanupCalls != 1 || verificationCalls != 1 || result.State != expectedState {
 				t.Fatalf("failed clone was not cleaned up and recovered exactly once: cleanup=%d verification=%d result=%+v", cleanupCalls, verificationCalls, result)
 			}
 			evidence, err := readSwitchEvidence(journal)
+			namePath := filepath.Join(f.backend.identities().directory, "names", cloneID+".json")
+			if tc.interrupt {
+				if err != nil || evidence.CloneID != cloneID || evidence.Stage != "verifying_clone" {
+					t.Fatalf("unsafe cleanup lost its Switch evidence: %+v %v", evidence, err)
+				}
+				if _, err := os.Lstat(namePath); err != nil {
+					t.Fatal("unsafe cleanup removed the name before absence was proven", err)
+				}
+				blockCleanup = false
+				for i := 0; i < 2; i++ {
+					if err := s.recoverMinecraftSwitch(context.Background(), &evidence); err != nil {
+						t.Fatal("verified clone cleanup could not be retried safely", err)
+					}
+				}
+			}
 			if err != nil || evidence.CloneID != cloneID || evidence.Stage != "recovered" {
 				t.Fatalf("clone recovery evidence was not completed: %+v %v", evidence, err)
 			}
-			if !reflect.DeepEqual(diagnostics, []string{"systemctl", "journalctl"}) {
-				t.Fatal("failed clone did not attempt both bounded diagnostic commands", diagnostics)
+			if !reflect.DeepEqual(diagnostics, []string{"systemctl"}) {
+				t.Fatal("failed clone must attempt exactly one bounded systemctl diagnostic command", diagnostics)
 			}
 			log := switchTestDiagnostic(t, s.operations, journal.OperationID)
-			for _, want := range []string{"target software failed exact verification", `stage="verifying_clone"`, `target="` + target + `"`,
-				`action="clone"`, `version="1.21.4"`, `clone_id="` + cloneID + `"`, `result="succeeded"`, "<HOSTNAME-REDACTED>"} {
+			recoveryResult := `result="succeeded"`
+			if tc.interrupt {
+				recoveryResult = `result="failed"`
+			}
+			for _, want := range []string{`reason="` + tc.reason + `"`, `stage="verifying_clone"`, `target="` + target + `"`,
+				`action="clone"`, `version="` + version + `"`, `clone_id="` + cloneID + `"`, recoveryResult} {
 				if !strings.Contains(log, want) {
 					t.Errorf("migration diagnostic missing %q", want)
 				}
 			}
-			for _, secret := range []string{"internal-node.example", "verification-secret", "journal-secret", "oversized output", rcon} {
-				if secret != "" && strings.Contains(log, secret) {
-					t.Fatal("migration diagnostic retained private or oversized evidence")
+			for _, discarded := range []string{verifierDetail, verifierDecoy, verifierError, "internal-node.example", "verification-secret",
+				"private runtime output"} {
+				if discarded != "" && strings.Contains(log, discarded) {
+					t.Fatal("migration diagnostic retained verifier text, private data, or oversized evidence")
 				}
 			}
 			if target == "vanilla" {
-				if strings.Count(log, "Startup evidence command unavailable") != 2 {
+				if strings.Count(log, "Startup evidence command unavailable") != 1 {
 					t.Fatal("command errors were not recorded as unavailable")
 				}
-			} else if !strings.Contains(log, "Result=exit-code") || !strings.Contains(log, "clone startup diagnostic") {
-				t.Fatal("service and journal evidence were lost")
+			} else if !strings.Contains(log, `result="exit-code"`) {
+				t.Fatal("bounded service evidence was not recorded")
 			}
 			if _, err := os.Lstat(filepath.Dir(evidence.CloneRecord.Storage.DataPath)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("failed clone parent remains", err)
 			}
+			dir, env, quadlet := f.backend.paths(cloneID)
+			for _, path := range []string{namePath, dir, env, quadlet, f.backend.deletePath(cloneID), filepath.Join(dir, "restore-journal.json")} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("failed clone artifact remains", path, err)
+				}
+			}
+			if _, err := f.backend.identities().readRecord(cloneID + ".json"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("failed clone remains registered", err)
+			}
+			if state, err := f.backend.observeRaw(context.Background(), cloneID); err != nil || state.State != "configured" {
+				t.Fatal("failed clone unit or container remains", state, err)
+			}
 			response := switchTestOperation(t, s, sourceID, "?operation_id="+journal.OperationID)
-			if response["clone_id"] != cloneID || response["target"] != target || response["action"] != "clone" || response["version"] != "1.21.4" {
+			if response["clone_id"] != cloneID || response["target"] != target || response["action"] != "clone" || response["version"] != version {
 				t.Fatal("operation response lost failed clone identity", response)
 			}
 			if err := f.backend.verifyCommittedSwitchState(context.Background(), sourceID); err != nil {
@@ -768,6 +1138,38 @@ func TestSwitchFailedCloneRuntimeVerificationPreservesOriginal(t *testing.T) {
 	}
 }
 
+func TestSwitchCloneRestoreRefusalIsBounded(t *testing.T) {
+	generic := switchCloneRestoreFailure(nil).Error()
+	for _, tc := range []struct {
+		output string
+		reason string
+	}{
+		{`{"error":"invalid_loader_evidence"}`, "The backup loader version could not be verified against the source server."},
+		{`{"error":"invalid_archive_integrity"}`, "The backup archive or world metadata failed integrity validation."},
+		{`{"error":"stale_plan"}`, "The clone restore plan changed before staging."},
+		{`{"error":"recovery_required"}`, "An interrupted restore requires recovery before staging."},
+		{`{"error":"/private/archive-controlled"}`, ""},
+		{`{"error":"invalid_metadata_binding","detail":"private-runtime-secret"}`, ""},
+		{`{"error":"stale_plan"}` + strings.Repeat(" ", 256), ""},
+		{`{"error":"stale_plan"}{"error":"invalid_loader_evidence"}`, ""},
+	} {
+		want := generic
+		if tc.reason != "" {
+			want += " " + tc.reason
+		}
+		if got := switchCloneRestoreFailure([]byte(tc.output)).Error(); got != want || !strings.Contains(got, "The original server is preserved.") {
+			t.Errorf("unexpected clone restore refusal %q, want %q", got, want)
+		}
+	}
+	for _, code := range []string{"invalid_archive_ownership", "invalid_archive_mode", "invalid_archive_checksum", "invalid_archive_entries", "invalid_archive_world", "invalid_initialization_evidence"} {
+		out, _ := json.Marshal(map[string]string{"error": code})
+		err := switchCloneRestoreFailure(out)
+		if switchRuntimeDiagnostic(err) != code || !strings.Contains(err.Error(), restoreValidationMessage(code)) {
+			t.Errorf("archive validation reason was lost: %s: %v", code, err)
+		}
+	}
+}
+
 func TestSwitchPlannerResolvesApprovedDirections(t *testing.T) {
 	cases := []struct {
 		from, to                                 string
@@ -781,9 +1183,9 @@ func TestSwitchPlannerResolvesApprovedDirections(t *testing.T) {
 		{"paper", "fabric", true, true, true, false, true},
 		{"paper", "fabric", false, false, true, false, false},
 		{"fabric", "paper", false, false, true, false, true},
-		{"fabric", "quilt", false, false, true, true, true},
-		{"forge", "neoforge", false, false, true, true, true},
-		{"neoforge", "forge", false, false, true, true, true},
+		{"fabric", "quilt", false, false, true, false, true},
+		{"forge", "neoforge", false, false, true, false, true},
+		{"neoforge", "forge", false, false, true, false, true},
 		{"vanilla", "fabric", false, false, false, false, false},
 	}
 	for _, tc := range cases {
@@ -877,8 +1279,9 @@ func TestSwitchPublicationKeepsOrdinaryVersionSoftwareGuard(t *testing.T) {
 				return raw, err
 			}
 			plan, err := planMinecraftSwitch(ctx, source.Runtime.ID, pair[1])
-			if err != nil || !plan.Convert {
-				t.Fatal("fixture did not reach reviewed Convert", plan, err)
+			cloneOnly := pair[0] == "fabric" && pair[1] == "quilt"
+			if err != nil || !plan.Clone || plan.Convert == cloneOnly {
+				t.Fatal("wrong reviewed Switch actions", plan, err)
 			}
 			if err = f.backend.prepareSwitchSourceCopy(ctx, source.Runtime.ID, plan.Version); err != nil {
 				t.Fatal(err)
@@ -904,6 +1307,21 @@ func TestSwitchPublicationKeepsOrdinaryVersionSoftwareGuard(t *testing.T) {
 			}
 			if err = saveSwitchEvidence(e); err != nil {
 				t.Fatal(err)
+			}
+			if cloneOnly {
+				if err = publish(e, plan, next); err == nil {
+					t.Fatal("publication accepted a Clone-only plan for in-place Convert")
+				}
+				forced := plan
+				forced.Convert = true
+				if err = publish(e, forced, next); err == nil {
+					t.Fatal("publication accepted a forged cross-loader Convert")
+				}
+				after, err := f.backend.readRecord(source.Runtime.ID)
+				if err != nil || !reflect.DeepEqual(after, previous) {
+					t.Fatal("rejected Convert changed the source runtime", err)
+				}
+				return
 			}
 			for _, mutation := range []string{"version", "loader", "software", "convert", "backup", "content"} {
 				target, reviewed, evidence := next, plan, e
@@ -968,5 +1386,47 @@ func TestSwitchPublicationKeepsOrdinaryVersionSoftwareGuard(t *testing.T) {
 				t.Fatal("Switch recovery did not restore exact original runtime", recovered, err)
 			}
 		})
+	}
+}
+
+func TestSwitchApplyBindsCloneExclusionsAndChoice(t *testing.T) {
+	f := switchPlannerFixture(t)
+	record, err := f.backend.readRecord("jv-a1b2c3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(record.Storage.DataPath, "plugins")
+	if err = os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	jar := filepath.Join(dir, "Manual.jar")
+	pluginTestJar(t, jar, map[string]string{"plugin.yml": "name: Manual\nversion: 1\nmain: example.Manual\n"})
+	plan, err := planMinecraftSwitch(context.Background(), record.Runtime.ID, "purpur")
+	if err != nil || !plan.Clone || plan.Convert || !plan.RequiresExclusionConsent {
+		t.Fatalf("unverified executable did not require consent: %+v %v", plan, err)
+	}
+	s := surfaceTestServer(t, roleAdministrator)
+	s.operations = openTestOperationStore(t)
+	r := minecraftSwitchRequest{Target: plan.Target, Action: "clone", Fingerprint: plan.Fingerprint, Confirm: true}
+	apply := func(request minecraftSwitchRequest, want int) {
+		response := httptest.NewRecorder()
+		httpRequest := surfaceRequest(http.MethodPost, "/v1/minecraft/instances/"+record.Runtime.ID+"/switch/apply", string(mustSwitchJSON(request)))
+		httpRequest.SetPathValue("id", record.Runtime.ID)
+		s.minecraftSwitchApply(response, httpRequest)
+		if response.Code != want {
+			t.Fatalf("apply returned %d, want %d: %s", response.Code, want, response.Body.String())
+		}
+	}
+	apply(r, http.StatusBadRequest)
+	r.AcceptExclusions = true
+	r.Crossplay = "preserve"
+	apply(r, http.StatusConflict)
+	r.Crossplay = ""
+	if err = os.WriteFile(jar, []byte("changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	apply(r, http.StatusConflict)
+	if journal, err := s.operations.currentMinecraftMaintenance(); err != nil || journal != nil {
+		t.Fatal("refused Apply created a worker", journal, err)
 	}
 }

@@ -51,6 +51,7 @@ type setupMinecraftDraft struct {
 	ResolvedVersion     string
 	RuntimeImageTag     string
 	LoaderVersion       string
+	PufferfishBuild     int
 	GameMode            string
 	ServerType          string
 	JavaMemory          string
@@ -67,37 +68,32 @@ type setupMinecraftDraft struct {
 }
 
 type setupDraft struct {
-	SimpleState           int
-	SimpleFamily          string
-	StartCapacityUnknown  bool
-	BootCapacityUnknown   bool
-	StartAfterUnavailable bool
-	StartBootUnavailable  bool
-	RunningMemoryMiB      int
-	BootMemoryMiB         int
-	AddServer             bool
-	DisplayName           string
-	StartAfterSetup       bool
-	StartOnBoot           bool
-	BackupAvailable       bool
-	OtherMemoryMiB        int
-	CreatedRuntime        api.InstanceRuntimeSettings
-	CoreCreated           bool
-	CreatedID             string
-	CreationAttempted     bool
-	CreationError         string
-	Started               bool
-	Mode                  string
-	CurrentStep           int
-	HighestStep           int
-	DiagnosticSessionID   string
-	Server                setupServerDraft
-	Minecraft             setupMinecraftDraft
-	Storage               setupStorageDraft
-	Backups               setupBackupDraft
-	Defaults              api.AdminSetupDefaults
-	Inventory             api.AdminStorageDiscovery
-	UpdatedAt             time.Time
+	SimpleState         int
+	SimpleFamily        string
+	MemoryReservations  api.SetupMemoryReservations
+	AddServer           bool
+	DisplayName         string
+	StartAfterSetup     bool
+	StartOnBoot         bool
+	BackupAvailable     bool
+	CreatedRuntime      api.InstanceRuntimeSettings
+	CoreCreated         bool
+	CreatedID           string
+	CreationAttempted   bool
+	CreationFingerprint string
+	CreationError       string
+	Started             bool
+	Mode                string
+	CurrentStep         int
+	HighestStep         int
+	DiagnosticSessionID string
+	Server              setupServerDraft
+	Minecraft           setupMinecraftDraft
+	Storage             setupStorageDraft
+	Backups             setupBackupDraft
+	Defaults            api.AdminSetupDefaults
+	Inventory           api.AdminStorageDiscovery
+	UpdatedAt           time.Time
 }
 
 type setupDraftStore struct {
@@ -121,7 +117,9 @@ type setupWizardPageData struct {
 	SimpleFamily             string
 	SimpleSoftware           []setupSoftwareChoice
 	SoftwareGroups           []setupSoftwareGroup
+	MemoryReservations       api.SetupMemoryReservations
 	RunningMemory            string
+	MemoryRevision           int64
 	StartAfterUnavailable    bool
 	StartBootUnavailable     bool
 	AddServer                bool
@@ -130,7 +128,6 @@ type setupWizardPageData struct {
 	StartAfterSetup          bool
 	StartOnBoot              bool
 	BackupAvailable          bool
-	OtherMemoryMiB           int
 	Title                    string
 	Version                  string
 	ManagementAPI            string
@@ -270,6 +267,9 @@ func (a *App) setupWizardPage(w http.ResponseWriter, r *http.Request) {
 		draft.Inventory = storage
 		setupDrafts.save(a, session, draft)
 	}
+	if draft.Started && draft.CurrentStep == setupMemoryStep {
+		a.refreshSetupMemory(r.Context(), session, client, &draft)
+	}
 	a.renderSetupWizard(w, identity, draft, csrfFromRequest(r), "")
 }
 
@@ -383,6 +383,7 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 		draft.Minecraft.ResourcesComplete = false
 	}
 	if draft.Minecraft.ServerType != serverType {
+		draft.Minecraft.PufferfishBuild = 0
 		draft.Minecraft.ResolvedVersion, draft.Minecraft.RuntimeImageTag, draft.Minecraft.LoaderVersion = "", "", ""
 		if setupNeedsExactRuntime(serverType) {
 			draft.Server.BedrockEnabled = false
@@ -397,8 +398,6 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if draft.AddServer || draft.Mode == "advanced" {
 		draft.DisplayName = r.FormValue("display_name")
-		draft.StartAfterSetup = r.FormValue("start_after_setup") == "on"
-		draft.StartOnBoot = r.FormValue("start_on_boot") == "on"
 		if err := a.validateAddServerName(r.Context(), session, draft.DisplayName); err != nil {
 			draft.Server.Complete = false
 			setupDrafts.save(a, session, draft)
@@ -489,7 +488,7 @@ func (a *App) setupWizardSaveConnections(w http.ResponseWriter, r *http.Request)
 		a.renderSetupWizard(w, identity, draft, csrfFromRequest(r), err.Error())
 		return
 	}
-	if draft.Minecraft.VersionPolicy != "pinned" {
+	if draft.Minecraft.VersionPolicy != "pinned" && (!draft.Server.BedrockEnabled || setupNeedsExactRuntime(draft.Minecraft.ServerType)) {
 		draft.Minecraft.Version = ""
 	}
 	draft.Minecraft.VersionComplete = true
@@ -515,6 +514,11 @@ func (a *App) setupWizardSaveResources(w http.ResponseWriter, r *http.Request) {
 
 	draft.Minecraft.JavaMemory = strings.TrimSpace(r.FormValue("java_memory"))
 	draft.Minecraft.ContainerMemory = strings.TrimSpace(r.FormValue("container_memory"))
+	if r.FormValue("startup_preferences") == "1" {
+		draft.StartAfterSetup = r.FormValue("start_after_setup") == "on" || r.FormValue("start_after_setup_preference") == "on"
+		draft.StartOnBoot = r.FormValue("start_on_boot") == "on" || r.FormValue("start_on_boot_preference") == "on"
+	}
+	a.refreshSetupMemory(r.Context(), session, client, &draft)
 
 	if r.FormValue("direction") == "back" {
 		draft.Minecraft.ResourcesComplete = false
@@ -582,6 +586,27 @@ func (a *App) setupWizardCancel(w http.ResponseWriter, r *http.Request) {
 	if a.redirectCurrentSetupOperation(w, r, session, client) {
 		return
 	}
+	if isAddServerRequest(r) && r.FormValue("operation_id") != "" {
+		id := r.FormValue("operation_id")
+		executor, available := client.(setupExecutionAPI)
+		if !available || !setupOperationIDPattern.MatchString(id) {
+			http.Error(w, ui(w, "ui.46188cd99cd8"), http.StatusConflict)
+			return
+		}
+		result, err := executor.AdminOperation(r.Context(), session, id)
+		if err != nil {
+			a.handleSetupProgressError(w, r, err)
+			return
+		}
+		operation := result.Operation
+		draft, exists := setupDrafts.get(a, session)
+		if operation == nil || operation.OperationID != id || operation.OperationType != "setup" ||
+			!operation.InstanceSetup || operation.State != "rolled_back" ||
+			(exists && (!draft.CreationAttempted || draft.CreationFingerprint == "" || draft.CreationFingerprint != operation.PlanFingerprint)) {
+			http.Error(w, ui(w, "ui.46188cd99cd8"), http.StatusConflict)
+			return
+		}
+	}
 	if draft, exists := setupDrafts.get(a, session); exists {
 		a.recordSetupDraftDiagnosticBestEffort(r.Context(), client, session, "WebUI setup wizard cancelled", draft)
 	}
@@ -645,13 +670,27 @@ func (a *App) setupWizardRequest(w http.ResponseWriter, r *http.Request, require
 	return session, client, identity, true
 }
 
+func (draft setupDraft) startupUnavailable() (after, boot bool) {
+	candidate, valid := setupMemoryMiB(draft.Minecraft.ContainerMemory)
+	total := draft.Defaults.SystemMemoryMiB
+	if !valid || candidate < 512 || candidate > 1048576 || total < 2048 || total > 16777216 {
+		return true, true
+	}
+	budget := total - draft.Defaults.SystemReserveMinimumMiB - candidate
+	if !draft.AddServer {
+		return budget < 0, budget < 0
+	}
+	unavailable := func(reserved *int) bool {
+		return reserved == nil || *reserved < 0 || *reserved > budget
+	}
+	return unavailable(draft.MemoryReservations.RunningMiB), unavailable(draft.MemoryReservations.BootMiB)
+}
+
 func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo, draft setupDraft, csrf, errorMessage string) {
 	if draft.SimpleState == 0 {
 		draft.SimpleState = 1
 	}
-	candidate, valid := setupMemoryMiB(draft.Minecraft.ContainerMemory)
-	draft.StartAfterUnavailable = draft.StartCapacityUnknown || !valid || draft.RunningMemoryMiB+candidate+1024 > draft.Defaults.SystemMemoryMiB
-	draft.StartBootUnavailable = draft.BootCapacityUnknown || !valid || draft.BootMemoryMiB+candidate+1024 > draft.Defaults.SystemMemoryMiB
+	startAfterUnavailable, startBootUnavailable := draft.startupUnavailable()
 	steps := make([]setupWizardStepView, len(setupWizardSteps))
 	copy(steps, setupWizardSteps)
 	current := setupWizardStepView{}
@@ -676,8 +715,8 @@ func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo,
 		}
 	}
 	runningMemory := ""
-	if draft.RunningMemoryMiB > 0 {
-		runningMemory = formatMemoryMiB(draft.RunningMemoryMiB)
+	if running := draft.MemoryReservations.RunningMiB; running != nil && *running > 0 {
+		runningMemory = formatMemoryMiB(*running)
 	}
 	basePath := "/setup"
 	if draft.AddServer {
@@ -687,7 +726,8 @@ func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo,
 	data := setupWizardPageData{
 		SoftwareGroups: softwareGroups, SimpleState: draft.SimpleState, SimpleFamily: draft.SimpleFamily, SimpleSoftware: simpleSoftware(draft.SimpleFamily),
 		AddServer: draft.AddServer, BasePath: basePath, DisplayName: draft.DisplayName, RunningMemory: runningMemory,
-		StartOnBoot: draft.StartOnBoot, StartAfterSetup: draft.StartAfterSetup, StartAfterUnavailable: draft.StartAfterUnavailable, StartBootUnavailable: draft.StartBootUnavailable, BackupAvailable: draft.BackupAvailable, OtherMemoryMiB: draft.OtherMemoryMiB,
+		StartOnBoot: draft.StartOnBoot, StartAfterSetup: draft.StartAfterSetup, StartAfterUnavailable: startAfterUnavailable, StartBootUnavailable: startBootUnavailable, BackupAvailable: draft.BackupAvailable,
+		MemoryReservations: draft.MemoryReservations, MemoryRevision: draft.UpdatedAt.UnixNano(),
 		Title: ui(w, "ui.a64036d36e20"), Version: a.config.Version, ManagementAPI: a.config.ManagementAPI,
 		CSRF: csrf, Identity: identity, Started: draft.Started, CurrentStep: draft.CurrentStep,
 		Current: current, Steps: steps, Error: errorMessage,
@@ -902,6 +942,9 @@ func setupMemoryMiB(value string) (int, bool) {
 		return 0, false
 	}
 	if strings.EqualFold(match[2], "G") {
+		if amount > int(^uint(0)>>1)/1024 {
+			return 0, false
+		}
 		amount *= 1024
 	}
 	return amount, true

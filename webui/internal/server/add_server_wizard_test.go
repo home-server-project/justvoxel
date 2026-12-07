@@ -18,7 +18,8 @@ import (
 )
 
 type addServerTestAPI struct {
-	states map[string]string
+	states           map[string]string
+	networkMemoryMiB int
 	*fakeSetupExecutionAPI
 	instances    []api.RegisteredMinecraftInstance
 	runtimes     map[string]api.InstanceRuntimeSettings
@@ -395,10 +396,12 @@ func TestAddServerAdvancedSixStepsAndManualDestinations(t *testing.T) {
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/start", nil))
 	server := validServerValues()
 	server.Set("display_name", "Family Survival")
-	server.Set("start_on_boot", "on")
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/server", server))
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/connections", url.Values{"java_port": {"25567"}, "bedrock_port": {"19134"}, "image_tag": {"stable"}, "version_policy": {"recommended"}, "bedrock_enabled": {"on"}, "direction": {"next"}}))
-	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/resources", url.Values{"java_memory": {"1G"}, "container_memory": {"2G"}, "direction": {"next"}}))
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/resources", url.Values{
+		"java_memory": {"1G"}, "container_memory": {"2G"}, "direction": {"next"},
+		"startup_preferences": {"1"}, "start_on_boot": {"on"},
+	}))
 	storage := addWizardRequest(app, http.MethodGet, "", nil).Body.String()
 	draft, _ := setupDrafts.get(app, "session-token")
 	if draft.Storage.Type != "system" || draft.Storage.Path != draft.Defaults.DataPath || draft.Storage.Complete ||
@@ -442,6 +445,9 @@ func TestAddServerAdvancedSixStepsAndManualDestinations(t *testing.T) {
 	state, _ := setupReviews.get(app, "session-token")
 	client.applyResponse = api.AdminSetupApplyResponse{OK: true, Created: true, Operation: &api.PersistentOperation{OperationID: setupExecutionOperationID}}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/review/apply", addCreateValues(state)))
+	if client.applyRequest.Request.StartAfterSetup || !client.applyRequest.Request.StartOnBoot {
+		t.Fatal("reviewed Memory startup options did not reach setup apply")
+	}
 	if client.applyRequest.Request.Storage != state.Request.Storage || client.applyRequest.Request.Backups != state.Request.Backups || !client.applyRequest.Request.AddServer || client.applyRequest.Request.MountedOnly {
 		t.Fatal("manual selection did not reach shared instance creation")
 	}
@@ -701,6 +707,33 @@ func (f *addServerTestAPI) MinecraftInstanceStatus(_ context.Context, _, id stri
 	return api.MinecraftInstanceStatus{ID: id, State: state}, nil
 }
 
+func (f *addServerTestAPI) AdminSetupMemory(context.Context, string) (api.AdminSetupDefaults, error) {
+	defaults := f.defaults
+	installed, running, boot := 0, f.networkMemoryMiB, f.networkMemoryMiB
+	known := true
+	for id, runtime := range f.runtimes {
+		limit, _ := setupMemoryMiB(runtime.ContainerMemory)
+		installed += limit
+		if runtime.StartOnBoot {
+			boot += limit
+		}
+		switch f.states[id] {
+		case "running", "starting":
+			running += limit
+		case "", "stopped":
+		default:
+			known = false
+		}
+	}
+	network := f.networkMemoryMiB
+	reservations := api.SetupMemoryReservations{InstalledMiB: &installed, BootMiB: &boot, NetworkMiB: &network}
+	if known {
+		reservations.RunningMiB = &running
+	}
+	defaults.Reservations = &reservations
+	return defaults, nil
+}
+
 func TestAddServerCapacityChoicesAndNoLegacyDoubleCount(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, existing, candidate string
@@ -711,6 +744,7 @@ func TestAddServerCapacityChoicesAndNoLegacyDoubleCount(t *testing.T) {
 		{"VM starting", "starting", "6G", "6G", false, false, true},
 		{"safe simultaneous", "running", "4G", "2G", true, true, true},
 		{"unsafe boot only", "stopped", "4G", "4G", true, true, false},
+		{"unknown running evidence", "unknown", "4G", "2G", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, client := newAddServerTestApp(t)
@@ -723,17 +757,19 @@ func TestAddServerCapacityChoicesAndNoLegacyDoubleCount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			app.refreshSetupMemory(context.Background(), "session-token", client, &draft)
 			expected, _ := setupMemoryMiB(tc.existing)
-			if draft.OtherMemoryMiB != expected {
-				t.Fatalf("first server counted twice: %d, want %d", draft.OtherMemoryMiB, expected)
+			if installed := draft.MemoryReservations.InstalledMiB; installed == nil || *installed != expected {
+				t.Fatalf("first server counted twice: %v, want %d MiB", installed, expected)
 			}
 			if draft.Minecraft.ContainerMemory != tc.candidate {
 				t.Fatal("installed server memory reduced candidate")
 			}
-			if draft.StartAfterSetup != tc.afterAllowed || draft.StartOnBoot != tc.bootAllowed {
-				t.Fatalf("independent choices: after=%v boot=%v", draft.StartAfterSetup, draft.StartOnBoot)
+			if !draft.StartAfterSetup || !draft.StartOnBoot {
+				t.Fatal("default preferences were changed by capacity")
 			}
-			if draft.StartAfterUnavailable == tc.afterAllowed || draft.StartBootUnavailable == tc.bootAllowed {
+			afterUnavailable, bootUnavailable := draft.startupUnavailable()
+			if afterUnavailable == tc.afterAllowed || bootUnavailable == tc.bootAllowed {
 				t.Fatal("unavailable choices were not disabled")
 			}
 			if err := validateSetupResources(draft.Minecraft, draft.Defaults); err != nil {
@@ -752,12 +788,17 @@ func TestAddServerLegacyMemoryFallbackOnlyWhenConfigured(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		app.refreshSetupMemory(context.Background(), "session-token", client, &draft)
 		expected := 0
 		if configured {
 			expected = 2048
 		}
-		if draft.OtherMemoryMiB != expected {
-			t.Fatal("incorrect legacy fallback", draft.OtherMemoryMiB)
+		if installed := draft.MemoryReservations.InstalledMiB; installed == nil || *installed != expected {
+			t.Fatal("incorrect legacy fallback", installed)
+		}
+		after, boot := draft.startupUnavailable()
+		if after != configured || boot != configured {
+			t.Fatal("legacy-only reservation evidence should be unavailable", after, boot)
 		}
 	}
 }
@@ -769,11 +810,19 @@ func TestAddServerDisabledStartupSwitchesUseExistingWarnings(t *testing.T) {
 	client.runtimes = map[string]api.InstanceRuntimeSettings{"jv-other01": {JavaPort: 25565, ContainerMemory: "6G", StartOnBoot: true}}
 	client.states = map[string]string{"jv-other01": "running"}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/start", nil))
+	body := addWizardRequest(app, http.MethodGet, "", nil).Body.String()
+	if strings.Contains(body, `name="start_after_setup"`) || strings.Contains(body, `name="start_on_boot"`) {
+		t.Fatal("startup switches rendered on Server")
+	}
+	server := validServerValues()
+	server.Set("display_name", "Second server")
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/server", server))
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/connections", validConnectionValues()))
 	page := addWizardRequest(app, http.MethodGet, "", nil)
 	if page.Code != http.StatusOK {
 		t.Fatal(page.Code, page.Body.String())
 	}
-	body := page.Body.String()
+	body = page.Body.String()
 	after, boot := strings.Index(body, "<span>Start after setup</span>"), strings.Index(body, "<span>Start on Boot</span>")
 	if after < 0 || boot <= after {
 		t.Fatal("incorrect switch order")
@@ -788,7 +837,8 @@ func TestAddServerDisabledStartupSwitchesUseExistingWarnings(t *testing.T) {
 			t.Fatal("unavailable switch not disabled/off", input)
 		}
 	}
-	if strings.Count(body, `class="memory-status danger"`) != 2 {
+	if strings.Count(body, `class="memory-status danger"`) != 2 ||
+		!strings.Contains(body, "Not enough Minecraft memory capacity") || !strings.Contains(body, "boot-enabled Minecraft servers") {
 		t.Fatal("missing existing red framed explanations")
 	}
 }
@@ -820,5 +870,42 @@ func TestAddServerFetchCancelIsAuthoritativeAndRequiresCSRF(t *testing.T) {
 				t.Fatal("fetch cancellation bypassed CSRF or discarded state")
 			}
 		}
+	}
+}
+
+func TestAddServerReviewRefreshesIndependentReservations(t *testing.T) {
+	app, client := newAddServerTestApp(t)
+	client.defaults.SystemMemoryMiB = 23962
+	client.defaults.JavaMemory, client.defaults.ContainerMemory = "6G", "8G"
+	client.runtimes = map[string]api.InstanceRuntimeSettings{
+		"jv-live001": {JavaPort: 25566, ContainerMemory: "16G"},
+		"jv-idle001": {JavaPort: 25567, ContainerMemory: "4G", StartOnBoot: true},
+	}
+	client.states = map[string]string{"jv-live001": "running", "jv-idle001": "stopped"}
+	draft, err := app.newAddServerDraft(context.Background(), "session-token", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft.Mode, draft.DisplayName = "advanced", "Second server"
+	draft.Minecraft.ContainerMemory, draft.Minecraft.JavaMemory = "2G", "1G"
+	app.refreshSetupMemory(context.Background(), "session-token", client, &draft)
+	if after, boot := draft.startupUnavailable(); after || boot {
+		t.Fatal("16 GiB running plus 2 GiB should fit", after, boot)
+	}
+	draft.Minecraft.ContainerMemory = "8G"
+	if after, boot := draft.startupUnavailable(); !after || boot {
+		t.Fatal("8 GiB candidate must disable only simultaneous start", after, boot)
+	}
+	draft.Minecraft.ContainerMemory = "2G"
+	client.states["jv-idle001"] = "starting"
+	client.networkMemoryMiB = 512
+	state, err, _, ok := app.setupReviewState(context.Background(), "session-token", client, draft)
+	if err != nil || !ok || state.Request.StartAfterSetup || !state.Request.StartOnBoot {
+		t.Fatalf("review used stale running reservations: %+v %v", state.Request, err)
+	}
+	client.states["jv-idle001"] = "stopped"
+	state, err, _, ok = app.setupReviewState(context.Background(), "session-token", client, draft)
+	if err != nil || !ok || !state.Request.StartAfterSetup || !state.Request.StartOnBoot {
+		t.Fatalf("review retained stale startup decision: %+v %v", state.Request, err)
 	}
 }

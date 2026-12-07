@@ -258,6 +258,74 @@ cmp -s "$A53_FSTAB" "$TMP/fstab.expected" || fail 'system rollback removed saved
 _a54_restore_smb_credentials || fail 'unrelated credential restore guard failed'
 cmp -s "$A54_SMB_CREDENTIALS" "$TMP/unrelated.credentials.expected" || fail 'restore without credential ownership deleted existing credentials'
 
+# A new Minecraft partition and an already mounted backup partition are
+# independent. The simulated mount table never delegates to real commands.
+(
+    reset_runtime
+    MOUNTED=0
+    MOUNT_CALLS=0
+    backup_mount="$TMP/already-mounted-backup"
+    backup_device="$TMP/backup-partition"
+    backup_uuid=22222222-3333-4444-5555-666666666666
+    : > "$backup_device"
+    mkdir -p "$backup_mount/existing-sibling"
+    printf 'existing backup\n' > "$backup_mount/existing-sibling/archive"
+    A53_FSTAB="$TMP/separate-fstab"
+    printf 'UUID=%s %s xfs defaults 0 2\n' "$backup_uuid" "$backup_mount" > "$A53_FSTAB"
+    cp "$A53_FSTAB" "$TMP/separate-fstab.expected"
+    lsblk() {
+        case "$*" in
+            '-s -nrpo NAME,TYPE '*) printf '%s part\n%s disk\n' "${@: -1}" "$FAKE_DISK" ;;
+            *MOUNTPOINT*" $backup_device") printf '%s\n' "$backup_mount" ;;
+            *MOUNTPOINT*" $FAKE_PART") if (( MOUNTED )); then printf '%s\n' "$MOUNT"; fi ;;
+        esac
+    }
+    blkid() {
+        case "$2:${@: -1}" in
+            TYPE:*) printf 'xfs\n' ;;
+            UUID:"$backup_device") printf '%s\n' "$backup_uuid" ;;
+            UUID:"$FAKE_PART") printf '%s\n' "$CURRENT_UUID" ;;
+            *) return 1 ;;
+        esac
+    }
+    mountpoint() {
+        [[ ${@: -1} == "$backup_mount" || ( ${@: -1} == "$MOUNT" && $MOUNTED == 1 ) ]]
+    }
+    jv_exact_mount_identity() {
+        mountpoint -q -- "$2" || return 1
+        case "$1:$2" in
+            UUID:"$backup_mount") printf '%s\n' "$backup_uuid" ;;
+            SOURCE:"$backup_mount") printf '%s\n' "$backup_device" ;;
+            UUID:"$MOUNT") printf '%s\n' "$CURRENT_UUID" ;;
+            SOURCE:"$MOUNT") printf '%s\n' "$FAKE_PART" ;;
+            *) return 1 ;;
+        esac
+    }
+    mount() {
+        [[ $# == 1 && $1 == "$MOUNT" ]] || fail 'attempted to replace an existing mount'
+        MOUNTED=1
+        (( ++MOUNT_CALLS ))
+    }
+    umount() {
+        [[ $# == 2 && $2 == "$MOUNT" ]] || fail 'attempted to unmount existing backups'
+        MOUNTED=0
+        printf 'fixture unmounted data\n' >&2
+    }
+    req="$(make_partition_request aaaaaaaa-1111-4111-8111-111111111111 | jq --arg mount "$backup_mount" --arg device "$backup_device" --arg uuid "$backup_uuid" '
+        .backups += {path:($mount+"/backups"),mount_point:$mount,device:$device,uuid:$uuid,expected_uuid:$uuid,expected_source:$device}')"
+    run_action a53_apply_action "$req"
+    jq -e '.ok and .applied and .evidence.data_mount_result == "mounted" and .evidence.backup_mount_result == "already_mounted"' >/dev/null <<< "$ACTION_OUT" || fail "separate partition setup: $ACTION_OUT"
+    [[ $MOUNT_CALLS == 1 && $MOUNTED == 1 ]] || fail 'unexpected mount activity'
+    jq -e --arg mp "$MOUNT" '.mounts_by_transaction | length == 1 and .[0].mountpoint == $mp' "$A53_MANIFEST" >/dev/null || fail 'pre-existing mount recorded as rollback-owned'
+    reset_runtime
+    run_action a53_rollback_action "$req" 2> "$TMP/separate-rollback.stderr"
+    jq -es 'length == 1 and (.[0] | .ok and .rollback_result == "rolled_back")' <<< "$ACTION_OUT" >/dev/null || fail 'separate partition rollback response was invalid'
+    grep -Fxq 'fixture unmounted data' "$TMP/separate-rollback.stderr" || fail 'unmount diagnostic was lost'
+    [[ $MOUNTED == 0 ]] || fail 'data mount was retained'
+    grep -Fxq 'existing backup' "$backup_mount/existing-sibling/archive" || fail 'existing backup was changed'
+    cmp "$A53_FSTAB" "$TMP/separate-fstab.expected"
+) || fail 'separate partition fixture failed'
+
 # Existing local partition: one UUID mount, exact fstab restoration.
 MOUNTED=0
 MOUNT_CALLS=0

@@ -359,7 +359,7 @@ test('clipboard success confirms copying; failure or missing API preserves selec
 
 test('invitation is a native dialog with selectable plain text outside the single printable guide', () => {
   const template = readFileSync(path.join(__dirname, '../webui/internal/server/templates/how_to_connect.html'), 'utf8');
-  assert.match(template, /<dialog class="connect-invitation"[^>]+aria-labelledby="connect-invitation-title">/);
+  assert.match(template, /<dialog class="jv-popup connect-invitation"[^>]+aria-labelledby="connect-invitation-title">/);
   assert.match(template, /<textarea[^>]+data-connect-invitation-text readonly[^>]*><\/textarea>/);
   assert.match(template, /data-connect-copy>Copy invitation<\/button>/);
   assert.match(template, /data-connect-invitation-close>Close<\/button>/);
@@ -521,7 +521,7 @@ test('inventory failure or malformed inventory leaves text-only navigation usabl
 test('invitation keeps Close secondary before primary Copy; selector reuses workspace presentation only', () => {
   const template = readFileSync(path.join(__dirname, '../webui/internal/server/templates/how_to_connect.html'), 'utf8');
   const css = readFileSync(path.join(__dirname, '../webui/internal/server/static/how-to-connect.css'), 'utf8');
-  assert.match(template, /class="secondary" data-connect-invitation-close>Close<\/button><button type="button" data-connect-copy>Copy invitation/);
+  assert.match(template, /class="secondary" data-popup-dismiss data-connect-invitation-close>Close<\/button><button type="button" data-connect-copy>Copy invitation/);
   const lane = template.split('<div class="connect-server-lane">')[1].split('</details>')[0];
   assert.match(lane, /<span id="connect-server-label">Server:<\/span>\s*{{if \.ConnectionGuide\.Velocity}}<span class="connect-method-label"><img class="connect-method-icon" src="\/static\/velocity_logo_blue\.min\.svg" alt="">Velocity<\/span>{{else}}\s*<details class="server-selector"/);
   assert.match(lane, /data-selected-server="{{.SelectedMinecraftID}}"/);

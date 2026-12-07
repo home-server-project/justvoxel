@@ -21,6 +21,13 @@ func reconcileMinecraftUpdateFailureAtStartup(operations *operationStore) error 
 		return nil
 	}
 
+	if journal.OperationType == operationTypeMinecraftUpdate {
+		record, err := instanceRuntimes.readRecord(journal.InstanceID)
+		if err == nil && record.Runtime.Software == "bedrock" {
+			// Recovery requires an explicit acknowledgement after interruption.
+			return nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	err = verifyMinecraftFailedUpdateSafeToRelease(ctx, journal.InstanceID)

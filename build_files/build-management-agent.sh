@@ -2,6 +2,11 @@
 # Run inside the Home Server Base 10 validation container, with /repo and /out mounted.
 set -euo pipefail
 
+case "${1:-production}" in
+    production|development|both) build_mode="${1:-production}" ;;
+    *) echo "ERROR: invalid Management Agent build mode." >&2; exit 1 ;;
+esac
+
 # Local reusable builders already contain these dependencies; CI installs them by default.
 if [[ ${JUSTVOXEL_MANAGEMENT_SKIP_DNF:-0} != 1 ]]; then
     dnf install -y gcc golang pam-devel libpwquality-devel diffutils authselect authselect-libs shadow-utils
@@ -11,26 +16,8 @@ cp -a /repo/management /repo/templates /repo/mjust /repo/system_files /repo/buil
 cd /work/management
 export HOME=/tmp/go-home GOCACHE=/tmp/go-build-cache GOPATH=/tmp/go-path GOENV=off
 
-toolchain_file="/repo/.go-version"
-[[ -f ${toolchain_file} && -r ${toolchain_file} ]] || {
-    echo 'ERROR: missing readable .go-version file.' >&2
-    exit 1
-}
-repo_go="$(tr -d '[:space:]' < "${toolchain_file}")"
-[[ ${repo_go} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo 'ERROR: .go-version must contain an exact stable Go version (major.minor.patch).' >&2
-    exit 1
-}
-export GOTOOLCHAIN="go${repo_go}"
-go_version="$(go env GOVERSION)" || {
-    echo "ERROR: cannot use Go toolchain ${GOTOOLCHAIN}; a modern bootstrap Go command and access to its toolchain cache/download are required." >&2
-    exit 1
-}
-[[ ${go_version} == "${GOTOOLCHAIN}" ]] || {
-    echo "ERROR: Go selected ${go_version}; expected ${GOTOOLCHAIN}." >&2
-    exit 1
-}
-printf 'Go toolchain: %s (.go-version)\n' "${go_version}"
+source "/repo/build_files/go-toolchain.sh"
+select_go_toolchain
 
 go mod tidy
 dirty=0
@@ -45,5 +32,13 @@ CGO_ENABLED=1 go vet -mod=readonly ./...
 CGO_ENABLED=1 go test -mod=readonly ./...
 # Adapt the runner working directory without changing the source script.
 bash <(sed "s|^cd /work$|cd /work/management|" /run-pam-integration-alma.sh)
-CGO_ENABLED=1 go build -mod=readonly -trimpath -o /out/management-agent ./cmd/justvoxel-management-agent
-/out/management-agent version
+if [[ "${build_mode}" != development ]]; then
+    CGO_ENABLED=1 go build -mod=readonly -trimpath -o /out/management-agent ./cmd/justvoxel-management-agent
+    /out/management-agent version
+fi
+if [[ "${build_mode}" != production ]]; then
+    CGO_ENABLED=1 go vet -mod=readonly -tags justvoxel_dev ./...
+    CGO_ENABLED=1 go test -mod=readonly -tags justvoxel_dev ./...
+    CGO_ENABLED=1 go build -mod=readonly -trimpath -tags justvoxel_dev -o /out/management-agent-development ./cmd/justvoxel-management-agent
+    /out/management-agent-development version
+fi

@@ -103,8 +103,8 @@ test('token is presented once, discarded from response state, and cleared on clo
   assert.match(js, /addEventListener\('pagehide', clearToken\)/);
   assert.doesNotMatch(js, /localStorage|sessionStorage|console\./);
   assert.match(header, /shown only once/);
-  assert.match(header, /<button type="button" class="secondary" data-gateway-token-done>Done<\/button>/);
-  assert.match(js, /tokenDialog\.querySelector\('\[data-gateway-token-done\]'\)\.addEventListener\('click', \(\) => tokenDialog\.close\(\)\)/);
+  assert.match(header, /<button type="button" class="secondary" data-popup-dismiss data-gateway-token-done>Done<\/button>/);
+  assert.match(js, /tokenDialog\.querySelector\('\[data-gateway-token-done\]'\)\.addEventListener\('click', \(\) => \{ clearToken\(\); tokenDialog\.close\(\); \}\)/);
   assert.doesNotMatch(header + js, /data-gateway-token-close/);
   assert.match(js, /navigator\.clipboard\.writeText\(tokenNode\.textContent\)/);
 });
@@ -152,7 +152,7 @@ test('Factory Reset revokes before destructive cleanup and reports the effect', 
 const workspace = header.slice(header.indexOf('  <dialog class="workspace-window system-workspace-dialog" data-workspace-window="agent-gateway"'), header.indexOf('  <template data-gateway-settings-template>'));
 const overview = workspace.slice(workspace.indexOf('<section data-gateway-overview>'), workspace.indexOf('<section class="panel" data-gateway-details'));
 const help = workspace.slice(workspace.indexOf('<section data-gateway-help hidden>'));
-const form = header.slice(header.indexOf('<template data-gateway-settings-template>'), header.indexOf('<dialog class="minecraft-delete-dialog" data-gateway-level4-dialog'));
+const form = header.match(/<template data-gateway-settings-template>([\s\S]*?)<\/template>/)[1];
 
 test('top lane has Connections, Add, Help and a persistent right-aligned Gateway switch', () => {
   const lane = workspace.match(/<nav class="minecraft-workspace-tabs gateway-navigation"[^>]*>([\s\S]*?)<\/nav>/)[1];

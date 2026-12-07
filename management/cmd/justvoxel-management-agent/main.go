@@ -65,19 +65,21 @@ type server struct {
 	store      *webUIStore
 	operations *operationStore
 
-	telegramMu          sync.Mutex
-	discordMu           sync.Mutex
-	discordRuntime      *discordRuntime
-	discordWake         chan struct{}
-	discordUnavailable  bool
-	discordNewGateway   discordGatewayFactory
-	discordNewREST      func(string) discordREST
-	telegramExecutionMu sync.RWMutex
-	telegramPollCancel  context.CancelFunc
-	gatewayMu           sync.RWMutex
-	systemUpdateMu      sync.Mutex
-	fileBrowserMu       sync.Mutex
-	terminalMu          sync.Mutex
+	telegramMu             sync.Mutex
+	discordMu              sync.Mutex
+	discordRuntime         *discordRuntime
+	discordWake            chan struct{}
+	discordUnavailable     bool
+	discordNewGateway      discordGatewayFactory
+	discordNewREST         func(string) discordREST
+	telegramExecutionMu    sync.RWMutex
+	telegramPollCancel     context.CancelFunc
+	gatewayMu              sync.RWMutex
+	systemUpdateMu         sync.Mutex
+	instanceStopMu         sync.Mutex
+	instanceStopChallenges map[instanceStopScope]instanceStopChallenge
+	fileBrowserMu          sync.Mutex
+	terminalMu             sync.Mutex
 
 	discordRebootReconciling bool
 	discordRebootAfter       time.Time
@@ -168,13 +170,25 @@ func main() {
 			fatal("The staged update could not be prepared. Reboot was cancelled: %v", err)
 		}
 
-	case "instance-version-publish", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify":
+	case "instance-bedrock-start-pre":
+		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
+			fatal("invalid Bedrock startup repair request")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := instanceRuntimes.repairBedrockAtStartPre(ctx, args[1]); err != nil {
+			fatal("Bedrock startup repair: %v", err)
+		}
+	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
+			if args[0] == "instance-container-publish" {
+				traceInheritedOperationMessage(err.Error())
+			}
 			fatal("instance version operation: %v", err)
 		}
 	case "version":
 		meta, _ := readReleaseMetadata()
-		fmt.Printf("JustVoxel Management API %s\nWebUI %s\n", managementAPI, valueOr(meta.Version, "unknown"))
+		fmt.Printf("JustVoxel Management API %s\nWebUI %s\nSwitch matrix=%t\n", managementAPI, valueOr(meta.Version, "unknown"), switchMatrixDevelopment)
 	default:
 		fatal("unknown command %q", args[0])
 	}
@@ -267,6 +281,7 @@ func serve(socket string) error {
 		networkTransactions: make(map[string]networkCheckpointTransaction),
 		sessions:            make(map[string]session),
 	}
+	s.startInterruptedSwitchMatrix()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/auth/login", s.providerLogin)
 	registerTwoFactorRoutes(mux, s)

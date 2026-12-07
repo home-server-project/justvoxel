@@ -509,6 +509,11 @@ func (s *server) minecraftNetworkConfigure(w http.ResponseWriter, r *http.Reques
 	if s.store != nil {
 		_ = s.store.recordAuditEvent(actor, "minecraft_network_configure", "minecraft_network", err == nil, "")
 	}
+	var needsStop *networkParticipantNeedsStop
+	if errors.As(err, &needsStop) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": needsStop.Error(), "network_stop_instance_id": needsStop.id})
+		return
+	}
 	if err != nil {
 		instanceRuntimeError(w, err, "")
 		return

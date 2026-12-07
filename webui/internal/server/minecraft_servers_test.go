@@ -224,10 +224,13 @@ func TestMinecraftServerCardControlsAndIdentity(t *testing.T) {
 		if !strings.Contains(row, `href="/minecraft/how-to-connect?server=`+id+`" target="_blank" rel="noopener"`) {
 			t.Error("lost guide selection")
 		}
-		for _, forbidden := range []string{"Open server", ">More<", "invite=1", ">Start</button>", ">Stop</button>", "Kill", "Live RAM", "RAM usage"} {
+		for _, forbidden := range []string{"Open server", ">More<", "invite=1", ">Start</button>", "Kill", "Live RAM", "RAM usage"} {
 			if strings.Contains(card, forbidden) {
 				t.Errorf("obsolete/invalid control %s", forbidden)
 			}
+		}
+		if !strings.Contains(card, "data-server-recovery-stop hidden>Stop</button>") {
+			t.Error("ordinary runtime exposes a recovery Stop", card)
 		}
 		if !strings.Contains(row, `<hr>`) || !strings.Contains(row, `class="storage-action-danger" data-server-delete>Delete server`) {
 			t.Error("missing final destructive menu action")
@@ -235,11 +238,11 @@ func TestMinecraftServerCardControlsAndIdentity(t *testing.T) {
 		running := regexp.MustCompile(`<input[^>]*data-server-running[^>]*>`).FindString(card)
 		boot := regexp.MustCompile(`<input[^>]*data-server-boot[^>]*>`).FindString(card)
 		if i == 0 {
-			if !strings.Contains(card, `minecraft-server-health-success`) || !strings.Contains(running, " checked") || !strings.Contains(boot, " checked") || !strings.Contains(card, `minecraft-server-state success`) || !strings.Contains(row, "data-server-restart") {
+			if !strings.Contains(card, `minecraft-server-health-success`) || !strings.Contains(running, " checked") || !strings.Contains(boot, " checked") || !strings.Contains(card, `minecraft-server-state success`) || !strings.Contains(row, "data-server-restart>") {
 				t.Error("running configuration lost", card)
 			}
 		} else {
-			if !strings.Contains(card, `minecraft-server-health-neutral`) || strings.Contains(running, " checked") || strings.Contains(boot, " checked") || !strings.Contains(card, `minecraft-server-state error`) || strings.Contains(row, "data-server-restart") {
+			if !strings.Contains(card, `minecraft-server-health-neutral`) || strings.Contains(running, " checked") || strings.Contains(boot, " checked") || !strings.Contains(card, `minecraft-server-state error`) || !strings.Contains(row, "data-server-restart hidden>") {
 				t.Error("stopped configuration lost", card)
 			}
 		}
@@ -268,22 +271,32 @@ func TestMinecraftServerCardControlsAndIdentity(t *testing.T) {
 }
 
 func TestMinecraftServerCardsUnavailableLifecycle(t *testing.T) {
-	for _, state := range []string{"starting", "stopping", "configured", "failed", "recovery_required", "invalid_configuration", "degraded", "unknown"} {
+	for _, state := range []string{"starting", "restart_pending", "stopping", "configured", "failed", "recovery_required", "invalid_configuration", "degraded", "unknown", "unavailable"} {
 		t.Run(state, func(t *testing.T) {
 			app, f := newServerInventoryApp(t)
 			f.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: state}
 			body := inventoryRequest(app, "GET", "", "").Body.String()
 			card := regexp.MustCompile(`(?s)<article[^>]*data-server-id="jv-family1".*?</article>`).FindString(body)
-			if card == "" || !regexp.MustCompile(`<input[^>]*data-server-running[^>]* disabled>`).MatchString(card) || strings.Contains(card, "data-server-restart") {
-				t.Fatal("unavailable state exposes lifecycle", card)
+			switchControl := regexp.MustCompile(`<input[^>]*data-server-running[^>]*>`).FindString(card)
+			startup := state == "starting" || state == "restart_pending"
+			if switchControl == "" || strings.Contains(switchControl, " disabled") == startup ||
+				strings.Contains(switchControl, " checked") != startup || strings.Contains(switchControl, "data-recovery-stop") != (startup || state == "failed") ||
+				!strings.Contains(card, "data-server-restart hidden>") ||
+				strings.Contains(card, "data-server-recovery-stop>") != (state == "failed") {
+				t.Fatal("incorrect lifecycle controls", state, card)
+			}
+			if startup && !strings.Contains(switchControl, `aria-label="Stop"`) {
+				t.Fatal("startup must offer recovery Stop", card)
 			}
 		})
 	}
 	app, f := newServerInventoryApp(t)
 	f.configurationErrors["jv-family1"] = true
+	f.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: "starting"}
 	body := inventoryRequest(app, "GET", "", "").Body.String()
 	card := regexp.MustCompile(`(?s)<article[^>]*data-server-id="jv-family1".*?</article>`).FindString(body)
-	if card == "" || !regexp.MustCompile(`<input[^>]*data-server-boot[^>]* disabled>`).MatchString(card) || !regexp.MustCompile(`<input[^>]*data-server-running[^>]* disabled>`).MatchString(card) {
+	if card == "" || !regexp.MustCompile(`<input[^>]*data-server-boot[^>]* disabled>`).MatchString(card) || !regexp.MustCompile(`<input[^>]*data-server-running[^>]* disabled>`).MatchString(card) ||
+		strings.Contains(card, "data-recovery-stop") || !strings.Contains(card, "data-server-recovery-stop hidden>") {
 		t.Fatal("unknown configuration exposes boot or lifecycle", card)
 	}
 }
@@ -652,6 +665,46 @@ func TestMinecraftServerCardAuthoritativeConnectionPorts(t *testing.T) {
 	}
 }
 
+func TestMinecraftServerCardNativeBedrockPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		tcp                   int
+		connectionUnavailable bool
+		want                  string
+	}{
+		{name: "configured TCP port", tcp: 19137, want: "19137"},
+		{name: "no cross-play connection response", tcp: 19137, connectionUnavailable: true, want: "19137"},
+		{name: "missing TCP port", want: "Unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, f := newServerInventoryApp(t)
+			const nativeID, javaID = "jv-family1", "jv-kids001"
+			native := f.runtimes[nativeID]
+			native.Software, native.JavaPort, native.BedrockEnabled, native.BedrockPort = "bedrock", 0, false, 0
+			native.BedrockTCPPort, native.BedrockUDPStart, native.BedrockUDPEnd = tc.tcp, 19140, 19149
+			f.runtimes[nativeID] = native
+			f.connections = map[string]api.MinecraftConnection{
+				nativeID: {ID: nativeID, JavaPort: 25569, BedrockEnabled: true, BedrockPort: 19132},
+				javaID:   {ID: javaID, JavaPort: 25570},
+			}
+			f.connectionErrors = map[string]bool{nativeID: tc.connectionUnavailable}
+			body := inventoryRequest(app, "GET", "", "").Body.String()
+			card := func(id string) string {
+				return regexp.MustCompile(`(?s)<article[^>]*data-server-id="` + id + `".*?</article>`).FindString(body)
+			}
+			if got := card(nativeID); !strings.Contains(got, "<span>Java port</span><strong>Disabled</strong>") ||
+				!strings.Contains(got, "<span>Bedrock port</span><strong>"+tc.want+"</strong>") ||
+				strings.Contains(got, "19140") || strings.Contains(got, "19149") {
+				t.Fatal("native Bedrock card did not use the configured TCP port", got)
+			}
+			if got := card(javaID); !strings.Contains(got, "<span>Java port</span><strong>25570</strong>") ||
+				!strings.Contains(got, "<span>Bedrock port</span><strong>Disabled</strong>") {
+				t.Fatal("standalone Java card lost its authoritative connection", got)
+			}
+		})
+	}
+}
+
 func TestNetworkMemberEffectiveBootControlsPreservePreference(t *testing.T) {
 	for _, state := range []string{"running", "stopped", "failed"} {
 		app, f := newServerInventoryApp(t)
@@ -701,5 +754,53 @@ func TestMinecraftCardLifecycleOnlyForwardsSelectedPluginRecovery(t *testing.T) 
 			result.RecoveryAction != "start" || result.RecoveryOperationID != operationID {
 			t.Fatal("recovery response lost", rr.Body.String())
 		}
+	}
+}
+
+type reviewedStopInventoryAPI struct {
+	*serverInventoryTestAPI
+	requests [][4]string
+	response api.MinecraftActionResponse
+}
+
+func (f *reviewedStopInventoryAPI) MinecraftInstanceStopReviewed(_ context.Context, session, id, operation, challenge string, _ bool) (api.MinecraftActionResponse, error) {
+	f.requests = append(f.requests, [4]string{session, id, operation, challenge})
+	return f.response, nil
+}
+
+func TestMinecraftReviewedStopKeepsExplicitRecoverySelection(t *testing.T) {
+	_, inventory := newServerInventoryApp(t)
+	id := "jv-kids001"
+	operation := "12345678-1234-4123-8123-123456789abc"
+	challenge := strings.Repeat("b", 64)
+	inventory.states[id] = api.MinecraftInstanceStatus{ID: id, State: "restart_pending"}
+	client := &reviewedStopInventoryAPI{serverInventoryTestAPI: inventory,
+		response: api.MinecraftActionResponse{ID: id, Action: "stop", OperationID: operation,
+			ConfirmationRequired: true, Reason: "players_unknown", StopConfirmation: challenge}}
+	app, err := New(client, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/minecraft/servers/lifecycle?server=" + id
+	body := "csrf=csrf-token&action=stop&review_stop=yes&operation_id=" + operation
+	w := httptestResponse(app, authenticatedAdminRequest(http.MethodPost, path, body))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"server_name":"Kids Creative"`) ||
+		!strings.Contains(w.Body.String(), `"reason":"players_unknown"`) || strings.Contains(w.Body.String(), `"online"`) {
+		t.Fatal("invalid review response", w.Code, w.Body.String())
+	}
+	client.response = api.MinecraftActionResponse{ID: id, Action: "stop", OperationID: operation, OK: true}
+	w = httptestResponse(app, authenticatedAdminRequest(http.MethodPost, path, body+"&stop_confirmation="+challenge))
+	want := [][4]string{{"session-token", id, operation, ""}, {"session-token", id, operation, challenge}}
+	if w.Code != http.StatusOK || !reflect.DeepEqual(client.requests, want) || len(inventory.actions) != 0 {
+		t.Fatal("recovery did not reuse the selected instance and operation", w.Code, w.Body.String(), client.requests)
+	}
+	w = httptestResponse(app, authenticatedAdminRequest(http.MethodPost, path, body+"&operation_id="+operation))
+	if w.Code != http.StatusBadRequest || len(client.requests) != len(want) {
+		t.Fatal("ambiguous operation selection reached the agent", w.Code, w.Body.String())
+	}
+	client.role = "operator"
+	w = httptestResponse(app, authenticatedAdminRequest(http.MethodPost, path, body+"&stop_confirmation="+challenge))
+	if w.Code != http.StatusForbidden || len(client.requests) != len(want) {
+		t.Fatal("non-administrator was offered recovery Stop", w.Code, w.Body.String())
 	}
 }

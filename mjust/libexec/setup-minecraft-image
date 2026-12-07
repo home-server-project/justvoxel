@@ -1,0 +1,40 @@
+#!/usr/bin/bash
+set -euo pipefail
+source /usr/libexec/justvoxel/mjust/common.sh
+source /usr/libexec/justvoxel/mjust/update-policy.sh
+source /usr/libexec/justvoxel/mjust/operation-trace.sh
+source /usr/libexec/justvoxel/mjust/minecraft-container-plan.sh
+require_root
+
+[[ $# == 1 && $1 =~ ^(docker\.io/itzg/minecraft-server|docker\.io/itzg/minecraft-bedrock-server):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || exit 2
+channel="$1"
+repository="${channel%:*}"
+
+# Setup owns its transaction and marker. Share the existing maintenance
+# exclusion with container update, history retention and instance maintenance.
+{ exec 9>>"${JV_MAINTENANCE_LOCK}" && flock -n 9; } || exit 14
+jv_trace_stage 'Resolving selected container image channel'
+digest="$(jv_remote_platform_digest "${channel}")" || exit 10
+target="${repository}@${digest}"
+
+jv_container_local_image "${target}" || exit 11
+downloaded=false
+if [[ -z ${planned_image_id} ]]; then
+    jv_trace_stage 'Downloading selected container image'
+    # Only fixed diagnostics go to the Setup trace. Registry and Podman
+    # output can contain infrastructure or authentication details.
+    JV_OPERATION_TRACE_FD= jv_trace_pull "${target}" >/dev/null 2>&1 || exit 12
+    jv_container_local_image "${target}" || exit 11
+    downloaded=true
+fi
+[[ -n ${planned_image_id} && ${planned_image_digest} == "${digest}" ]] || exit 13
+# A single-manifest channel has no platform descriptor in a registry index.
+arch="$(jv_normalize_arch "$(uname -m)")" || exit 15
+platform="$(podman image inspect "${target}" --format '{{.Os}}/{{.Architecture}}')" || exit 11
+[[ ${platform} == "linux/${arch}" ]] || exit 15
+if [[ ${downloaded} == true ]]; then
+    jv_trace_output 'Downloaded container image verified.'
+else
+    jv_trace_output 'Reusing verified local container image.'
+fi
+printf '%s\n' "${digest}"

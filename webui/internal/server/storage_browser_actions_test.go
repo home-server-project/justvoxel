@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -497,7 +498,8 @@ func TestStorageBrowserActionMenuClosesWithDialogAndOutsideClick(t *testing.T) {
 	for _, want := range []string{
 		"function closeActionMenu()",
 		"detailDialog?.addEventListener(\"close\", closeActionMenu)",
-		"detailDialog?.addEventListener(\"cancel\", closeActionMenu)",
+		"detailClose?.addEventListener(\"click\", closeDetailDialog)",
+		"function closeDetailDialog() {\n    closeActionMenu();",
 		"root.addEventListener(\"pointerdown\"",
 		"if (!actionMenu.contains(event.target)) closeActionMenu()",
 	} {
@@ -584,17 +586,16 @@ func TestStorageBrowserCreatePartitionUXUsesNativeUnallocatedSpaceFlow(t *testin
 	}
 }
 
-func TestStoragePartitionDialogsUseWholeDialogScrolling(t *testing.T) {
+func TestStoragePartitionDialogsUseSharedBodyScrolling(t *testing.T) {
 	css, err := englishPresentationAsset("static/storage-browser.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	styles := string(css)
 	for _, want := range []string{
-		".storage-detail-dialog{width:min(680px,calc(100% - 1.4rem))",
+		"dialog.jv-popup:is(.storage-detail-dialog,.storage-action-dialog)[open]{display:block;overflow:auto;overscroll-behavior:contain}",
+		".jv-popup:is(.storage-detail-dialog,.storage-action-dialog) .jv-popup-body{overflow:visible}",
 		".storage-detail-list{max-height:none;overflow:visible}",
-		".storage-action-warnings{max-height:none;overflow:visible}",
-		".storage-action-dialog{overflow-y:auto;overscroll-behavior:contain;max-height:calc(100dvh - 2rem)}",
 	} {
 		if !strings.Contains(styles, want) {
 			t.Errorf("Storage dialog layout missing %q", want)
@@ -706,13 +707,11 @@ func TestStorageBrowserActionDialogUsesViewportHeight(t *testing.T) {
 		t.Fatal(err)
 	}
 	styles := string(css)
-	if strings.Contains(styles, "760px") {
+	if regexp.MustCompile(`[{;]\s*(?:min-|max-)?height\s*:[^;{}]*\b760px\b`).MatchString(styles) {
 		t.Fatal("storage action dialog still has a fixed desktop height cap")
 	}
 	for _, want := range []string{
-		"max-height:calc(100vh - 2rem)",
-		"max-height:calc(100dvh - 2rem)",
-		"overflow-y:auto;overscroll-behavior:contain",
+		"dialog.jv-popup.storage-action-dialog{--jv-popup-width:760px}",
 		"body:has(.storage-action-dialog:modal){overflow:hidden}",
 		".storage-action-warnings .storage-warning-panel{padding:.5rem .65rem;line-height:1.35}",
 	} {

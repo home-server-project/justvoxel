@@ -198,6 +198,7 @@
 [data-gateway-discord] [data-discord-token]::-webkit-credentials-auto-fill-button { visibility: hidden; pointer-events: none; }
 :is([data-gateway-telegram], [data-gateway-discord]) :is([data-telegram-status], [data-discord-status]).warning { color: var(--jv-warning); }
 :is([data-gateway-telegram], [data-gateway-discord]) :is([data-telegram-feedback], [data-discord-feedback]):empty { display: none; }
+[data-gateway-discord] [data-discord-feedback][data-notification="success"] { margin-block-start: var(--jv-space-md); }
 @media (max-width: 600px) {
   :is([data-gateway-telegram], [data-gateway-discord]) .integration-header { display: flex; flex-wrap: wrap; justify-content: space-between; }
 }

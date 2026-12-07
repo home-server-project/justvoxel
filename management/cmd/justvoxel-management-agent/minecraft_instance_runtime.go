@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,42 +21,63 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func newInstanceRCONPassword() (string, error) {
+	var entropy [24]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(entropy[:]), nil
+}
+
+var errInstanceRuntimeCredential = errors.New("invalid startup configuration")
+
 // Internal Phase 2 inputs. No HTTP route, identity creation, world creation,
 // service reload/start, or active runtime publication is attached to this code.
 // Callers must provide the COMPLETE configured set, including stopped instances,
 // and a fresh trusted snapshot of appliance storage and physical RAM.
 // Runtime secrets never enter the Phase 1 identity/name store.
 type minecraftInstanceRuntimeConfig struct {
+	// Internal only. Switch copies this policy to the reserved clone.
+	MatrixFixture   bool   `json:"matrix_fixture,omitempty"`
+	MatrixLeafBuild string `json:"matrix_leaf_build,omitempty"`
+	// Production Switch pins the Leaf build; the matrix field remains readable for existing fixtures.
+	SwitchLeafBuild      string `json:"switch_leaf_build,omitempty"`
+	SwitchPublisherBuild string `json:"switch_publisher_build,omitempty"`
 	// Internal Switch startup guard; never accepted from public settings.
-	PreserveContent  bool   `json:"preserve_content,omitempty"`
-	ID               string `json:"id"`
-	JavaPort         int    `json:"java_port"`
-	BedrockEnabled   bool   `json:"bedrock_enabled"`
-	BedrockPort      int    `json:"bedrock_port"`
-	BedrockTCPPort   int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart  int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd    int    `json:"bedrock_udp_end,omitempty"`
-	JavaMemory       string `json:"java_memory"`
-	ContainerMemory  string `json:"container_memory"`
-	Software         string `json:"software"`
-	LoaderVersion    string `json:"loader_version,omitempty"`
-	VersionPolicy    string `json:"version_policy,omitempty"`
-	Version          string `json:"version"` // resolved pin or LATEST, as in the legacy environment
-	PaperChannel     string `json:"paper_channel"`
-	ImageTag         string `json:"image_tag"`
-	ImageDigest      string `json:"image_digest,omitempty"`
-	StartOnBoot      bool   `json:"start_on_boot"`
-	EULAAccepted     bool   `json:"eula_accepted"`
-	UID              uint32 `json:"uid"`
-	GID              uint32 `json:"gid"`
-	Timezone         string `json:"timezone,omitempty"` // Decode deployed records only; new runtimes inherit /etc/localtime.
-	GameMode         string `json:"game_mode"`
-	Difficulty       string `json:"difficulty"`
-	MaxPlayers       int    `json:"max_players"`
-	Whitelist        bool   `json:"whitelist"`
-	EnforceWhitelist bool   `json:"enforce_whitelist"`
-	MOTD             string `json:"motd"`
-	RCONPassword     string `json:"rcon_password"`
+	PreserveContent bool `json:"preserve_content,omitempty"`
+	// Only a reviewed Bedrock game update enables direct publisher downloads.
+	BedrockOfficialDownload bool `json:"bedrock_official_download,omitempty"`
+	// A reviewed Clone exclusion also suppresses automatic content after later Version updates.
+	SwitchCloneExclusions bool   `json:"switch_clone_exclusions,omitempty"`
+	ID                    string `json:"id"`
+	JavaPort              int    `json:"java_port"`
+	BedrockEnabled        bool   `json:"bedrock_enabled"`
+	BedrockPort           int    `json:"bedrock_port"`
+	BedrockTCPPort        int    `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart       int    `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd         int    `json:"bedrock_udp_end,omitempty"`
+	JavaMemory            string `json:"java_memory"`
+	ContainerMemory       string `json:"container_memory"`
+	Software              string `json:"software"`
+	LoaderVersion         string `json:"loader_version,omitempty"`
+	PufferfishBuild       int    `json:"pufferfish_build,omitempty"`
+	VersionPolicy         string `json:"version_policy,omitempty"`
+	Version               string `json:"version"` // resolved pin or LATEST, as in the legacy environment
+	PaperChannel          string `json:"paper_channel"`
+	ImageTag              string `json:"image_tag"`
+	ImageDigest           string `json:"image_digest,omitempty"`
+	StartOnBoot           bool   `json:"start_on_boot"`
+	EULAAccepted          bool   `json:"eula_accepted"`
+	UID                   uint32 `json:"uid"`
+	GID                   uint32 `json:"gid"`
+	Timezone              string `json:"timezone,omitempty"` // Decode deployed records only; new runtimes inherit /etc/localtime.
+	GameMode              string `json:"game_mode"`
+	Difficulty            string `json:"difficulty"`
+	MaxPlayers            int    `json:"max_players"`
+	Whitelist             bool   `json:"whitelist"`
+	EnforceWhitelist      bool   `json:"enforce_whitelist"`
+	MOTD                  string `json:"motd"`
+	RCONPassword          string `json:"rcon_password"`
 }
 
 type minecraftInstanceRuntimeContext struct {
@@ -242,6 +265,16 @@ func (s *minecraftInstanceStore) renderInstanceRuntimes(ctx minecraftInstanceRun
 // A single internally generated candidate may be validated before registration.
 // This never publishes files or accepts an unregistered ID from an API.
 func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, candidate string) ([]minecraftInstanceRuntimeFiles, error) {
+	ordered, err := s.validateInstanceRuntimeConfigs(ctx, configs, candidate)
+	if err != nil {
+		return nil, err
+	}
+	return renderValidatedInstanceRuntimes(ctx, ordered)
+}
+
+// Committed-file updates share identity, storage, configuration and reservation
+// validation with the renderer without depending on the installed templates.
+func (s *minecraftInstanceStore) validateInstanceRuntimeConfigs(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, candidate string) ([]minecraftInstanceRuntimeConfig, error) {
 	dir, err := s.openDirectory(false)
 	if err != nil {
 		return nil, err
@@ -395,14 +428,40 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 		if limit > ctx.TotalMemoryMiB-1024 {
 			return nil, errors.New("container memory must leave at least 1 GiB for the appliance")
 		}
+		// A committed legacy peer may participate in shared reservation checks.
+		// The backend verifies its original environment after the network overlay.
+		legacyPeer := c.Software == "pufferfish" && c.PufferfishBuild == 0 && c.ID != candidate && ctx.Placements[c.ID].EnvironmentSHA256 != ""
+		if !legacyPeer && !validPufferfishBuild(c.Software, c.PufferfishBuild) {
+			err := errors.New("invalid Pufferfish build")
+			if c.MatrixFixture {
+				err = wrapSwitchMatrixFixtureError(matrixFixtureSoftware, err)
+			}
+			return nil, err
+		}
 		if (c.ImageDigest != "" && !operationFingerprintPattern.MatchString(c.ImageDigest)) || (c.VersionPolicy != "" && c.VersionPolicy != "pinned" && c.VersionPolicy != "recommended" && c.VersionPolicy != "latest") || !validSetupServerType(c.Software) || !(instanceRuntimeVersionPattern.MatchString(c.Version) || c.Software == "bedrock" && bedrockVersionPattern.MatchString(c.Version)) || !imageTagInputPattern.MatchString(c.ImageTag) {
 			return nil, errors.New("invalid Minecraft software, version, or image tag")
 		}
 		if err := validateJavaServerSelection(c.Software, c.VersionPolicy, c.Version, c.LoaderVersion, c.ImageTag, c.BedrockEnabled); err != nil {
+			if c.MatrixFixture {
+				err = wrapSwitchMatrixFixtureError(matrixFixtureSoftware, err)
+			}
 			return nil, err
 		}
 		if c.PaperChannel != "default" && c.PaperChannel != "experimental" {
 			return nil, errors.New("invalid Paper channel")
+		}
+		if c.MatrixFixture && (c.StartOnBoot || c.Software == "bedrock" || ctx.Placements[c.ID].NetworkMember ||
+			c.JavaMemory != switchMatrixHeap || c.ContainerMemory != switchMatrixMemory ||
+			(c.Software == "leaf" && !switchMatrixBuildPattern.MatchString(c.MatrixLeafBuild))) ||
+			c.MatrixLeafBuild != "" && (!c.MatrixFixture || c.Software != "leaf") {
+			return nil, errInstanceRecovery
+		}
+		if c.SwitchLeafBuild != "" && (c.MatrixFixture || c.Software != "leaf" || !switchMatrixBuildPattern.MatchString(c.SwitchLeafBuild)) {
+			return nil, errInstanceRecovery
+		}
+		if c.SwitchPublisherBuild != "" && (c.Software != "paper" && c.Software != "purpur" ||
+			!switchMatrixBuildPattern.MatchString(c.SwitchPublisherBuild) || c.Version == "LATEST" || c.VersionPolicy != "pinned") {
+			return nil, errInstanceRecovery
 		}
 		if c.Software == "paper" && c.Version == "LATEST" && c.PaperChannel != "experimental" {
 			return nil, errors.New("latest Paper requires the experimental channel")
@@ -416,12 +475,19 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 		if c.Difficulty != "peaceful" && c.Difficulty != "easy" && c.Difficulty != "normal" && c.Difficulty != "hard" {
 			return nil, errors.New("invalid difficulty")
 		}
-		if c.MaxPlayers < 1 || c.MaxPlayers > 1000 || !instanceRuntimeText(c.MOTD, 1024) || !instanceRuntimeSecretPattern.MatchString(c.RCONPassword) {
+		if !instanceRuntimeSecretPattern.MatchString(c.RCONPassword) {
+			return nil, errInstanceRuntimeCredential
+		}
+		if c.MaxPlayers < 1 || c.MaxPlayers > 1000 || !instanceRuntimeText(c.MOTD, 1024) {
 			return nil, errors.New("invalid startup configuration")
 		}
 
 	}
 
+	return ordered, nil
+}
+
+func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordered []minecraftInstanceRuntimeConfig) ([]minecraftInstanceRuntimeFiles, error) {
 	envTemplate, err := os.ReadFile(filepath.Join(ctx.TemplateRoot, "config", "minecraft.env.in"))
 	if err != nil {
 		return nil, err
@@ -456,8 +522,15 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 		}
 		if c.Software == "spigot" {
 			f.Environment = append(f.Environment, []byte("BUILD_FROM_SOURCE=TRUE\n")...)
+		} else if c.Software == "pufferfish" && c.PufferfishBuild > 0 {
+			f.Environment = append(f.Environment, []byte("PUFFERFISH_BUILD="+strconv.Itoa(c.PufferfishBuild)+"\nPUFFERFISH_CONFIG_REPO=\n")...)
 		} else if capabilities.ModLoader {
 			f.Environment = append(f.Environment, []byte(capabilities.LoaderEnvironment+"="+c.LoaderVersion+"\n")...)
+		}
+		// Switch may need to answer Leaf's pre-RCON startup migration prompt.
+		// The local pipe is passive on ordinary starts.
+		if c.PreserveContent && switchLeafStartupMigration(c.Software, c.Version) {
+			f.Environment = append(f.Environment, []byte("CREATE_CONSOLE_IN_PIPE=true\n")...)
 		}
 		if c.Software == "bedrock" {
 			f.Environment = bedrockEnvironment(c)
@@ -479,6 +552,22 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 		if err != nil {
 			return nil, err
 		}
+		if c.MatrixFixture {
+			f.Quadlet = bytes.ReplaceAll(f.Quadlet, []byte("PublishPort="), []byte("PublishPort=127.0.0.1:"))
+			f.Quadlet = bytes.Replace(f.Quadlet, []byte("[Container]\n"),
+				[]byte("[Container]\nPodmanArgs=--cpus=2 --pids-limit=256 --ulimit=fsize=536870912:536870912\n"), 1)
+			f.Quadlet = bytes.Replace(f.Quadlet, []byte("Restart=always\n"), []byte("Restart=no\n"), 1)
+			f.Environment = append(f.Environment, []byte("VIEW_DISTANCE=4\nSIMULATION_DISTANCE=4\nSPAWN_CHUNK_RADIUS=0\nMAX_WORLD_SIZE=64\nSEED=642021\n")...)
+			if c.MatrixLeafBuild != "" {
+				f.Environment = append(f.Environment, []byte("LEAF_BUILD="+c.MatrixLeafBuild+"\n")...)
+			}
+		}
+		if c.SwitchPublisherBuild != "" {
+			f.Environment = append(f.Environment, []byte(strings.ToUpper(c.Software)+"_BUILD="+c.SwitchPublisherBuild+"\n")...)
+		}
+		if c.SwitchLeafBuild != "" {
+			f.Environment = append(f.Environment, []byte("LEAF_BUILD="+c.SwitchLeafBuild+"\n")...)
+		}
 		if c.Software != "vanilla" && !capabilities.ManagedCrossplay {
 			f.Quadlet = bytes.Replace(f.Quadlet, []byte("/instance-crossplay-start "), []byte("/validate-instance-start-memory "), 1)
 		}
@@ -498,6 +587,14 @@ func (s *minecraftInstanceStore) renderInstanceRuntimesCandidate(ctx minecraftIn
 // Caller owns a private staging parent (root:root in production). Re-render
 // under the activation lock with fresh reservations before any future apply.
 func (s *minecraftInstanceStore) stageInstanceRuntimes(ctx minecraftInstanceRuntimeContext, configs []minecraftInstanceRuntimeConfig, parent, name string) error {
+	files, err := s.renderInstanceRuntimes(ctx, configs)
+	if err != nil {
+		return err
+	}
+	return s.stageInstanceRuntimeFiles(ctx, files, parent, name)
+}
+
+func (s *minecraftInstanceStore) stageInstanceRuntimeFiles(ctx minecraftInstanceRuntimeContext, files []minecraftInstanceRuntimeFiles, parent, name string) error {
 	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`).MatchString(name) {
 		return errors.New("invalid runtime bundle name")
 	}
@@ -511,10 +608,6 @@ func (s *minecraftInstanceStore) stageInstanceRuntimes(ctx minecraftInstanceRunt
 		if instanceRuntimeInside(parent, active) {
 			return errors.New("staging must be outside active configuration and Minecraft storage")
 		}
-	}
-	files, err := s.renderInstanceRuntimes(ctx, configs)
-	if err != nil {
-		return err
 	}
 	dir, err := os.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {

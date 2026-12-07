@@ -25,7 +25,19 @@ type factoryResetFixture struct {
 
 func newFactoryResetFixture(t *testing.T, n int) *factoryResetFixture {
 	t.Helper()
-	x := physicalMigrationTestFixture(t, n)
+	seedCount := min(n, 2)
+	x := physicalMigrationTestFixture(t, seedCount)
+	for i := seedCount; i < n; i++ {
+		id := registerLogicalForTest(t, x.b.identities(), fmt.Sprintf("server%02d", i), "paper", fmt.Sprintf("Server %d", i)).ID
+		record := x.records[0]
+		record.Runtime.ID = id
+		record.Runtime.JavaPort = 25566 + i
+		record.Storage = instanceStorageFor(x.snapshot, id)
+		publishResetFixtureRecord(t, x, &record, false)
+		x.records = append(x.records, record)
+		x.states[id] = "stopped"
+	}
+	x.b.networkRoot = filepath.Join(t.TempDir(), "minecraft-network")
 	f := &factoryResetFixture{x: x, removed: map[string]bool{}, removals: map[string]int{}, scope: "internal"}
 	oldUnits, oldLock, oldExclusion := instanceBackupUnits, pluginRuntimeLockPath, instanceRestoreExclusionPath
 	instanceBackupUnits = t.TempDir()
@@ -53,7 +65,7 @@ func newFactoryResetFixture(t *testing.T, n int) *factoryResetFixture {
 		if command == "systemctl" && args[0] == "disable" {
 			return handled("")
 		}
-		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState" {
+		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState,Job" {
 			id := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], "minecraft-"), ".service")
 			_, _, q := x.b.paths(id)
 			if _, e := os.Stat(q); errors.Is(e, os.ErrNotExist) {
@@ -88,13 +100,28 @@ func newFactoryResetFixture(t *testing.T, n int) *factoryResetFixture {
 		}
 		if command == "nsenter" && len(args) > 4 && args[2] == instanceDeleteHelper {
 			id := args[4]
-			if args[3] == "inspect" {
+			data := args[6]
+			switch args[3] {
+			case "inspect":
+				if _, err := os.Stat(data); err != nil {
+					return nil, err
+				}
 				return handled("{\"identity\":\"1:2\"}")
+			case "absent":
+				if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("retired data still exists", data, err)
+				}
+				return handled("")
+			case "remove":
+				if f.scope != "internal" {
+					t.Fatal("attempted removal of preserved data", data)
+				}
+			default:
+				t.Fatal("unexpected storage action", args)
 			}
 			if f.failRemove == id {
 				return nil, errors.New("simulated storage failure")
 			}
-			data := args[6]
 			if _, err := os.Stat(data); err == nil {
 				f.removals[id]++
 			}
@@ -121,6 +148,27 @@ func factoryFixtureServer(t *testing.T) *server {
 	attachTestOperationStore(t, s, openTestOperationStore(t))
 	return s
 }
+
+func assertResetParticipantRetired(t *testing.T, f *factoryResetFixture, id string) {
+	t.Helper()
+	b := f.x.b
+	dir, _, quadlet := b.paths(id)
+	for _, path := range []string{
+		dir, quadlet, b.deletePath(id),
+		filepath.Join(b.identities().directory, id+".json"),
+		filepath.Join(b.identities().directory, "names", id+".json"),
+		filepath.Join(instanceBackupUnits, instanceBackupUnit(id, "service")),
+		filepath.Join(instanceBackupUnits, instanceBackupUnit(id, "timer")),
+	} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s retained runtime or identity state at %s: %v", id, path, err)
+		}
+	}
+	if !f.removed[id] {
+		t.Fatalf("%s retained its container", id)
+	}
+}
+
 func TestFactoryResetAllManagedInstances(t *testing.T) {
 	for _, states := range [][]string{{}, {"stopped"}, {"running"}, {"running", "stopped"}, {"running", "running"}} {
 		t.Run(strings.Join(states, "-"), func(t *testing.T) {
@@ -150,7 +198,7 @@ func TestFactoryResetAllManagedInstances(t *testing.T) {
 			if err = os.WriteFile(backup, []byte("keep until appliance cleanup"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err != nil {
+			if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err != nil {
 				t.Fatal(err)
 			}
 			for i, r := range x.records {
@@ -190,7 +238,7 @@ func TestFactoryResetAllManagedInstances(t *testing.T) {
 					t.Fatal("fixed lifecycle target", call)
 				}
 			}
-			if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err != nil {
+			if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err != nil {
 				t.Fatal("idempotent completion", err)
 			}
 		})
@@ -205,7 +253,7 @@ func TestFactoryResetPreservesExternalInstanceWorlds(t *testing.T) {
 	}
 	s := factoryFixtureServer(t)
 	op, _, _ := s.operations.beginFactoryReset(testFactoryResetFingerprint)
-	if err = s.retireFactoryResetInstances(context.Background(), op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err != nil {
+	if err = s.retireFactoryResetInstances(context.Background(), op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range f.x.records {
@@ -290,7 +338,7 @@ func TestFactoryResetInterruptedParticipantCleanupRetriesExactSet(t *testing.T) 
 	s := factoryFixtureServer(t)
 	op, _, _ := s.operations.beginFactoryReset(testFactoryResetFingerprint)
 	f.failRemove = entries[1].Retirement.ID
-	if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err == nil {
+	if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err == nil {
 		t.Fatal("injected failure ignored")
 	}
 	evidence, err := loadFactoryResetEvidence(s, op.OperationID)
@@ -304,7 +352,7 @@ func TestFactoryResetInterruptedParticipantCleanupRetriesExactSet(t *testing.T) 
 		t.Fatal("safe interrupted state stranded", err)
 	}
 	f.failRemove = ""
-	if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err != nil {
+	if err = s.retireFactoryResetInstances(ctx, op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
@@ -429,7 +477,7 @@ func TestFactoryResetPlayerAwareShutdownAndDurableGates(t *testing.T) {
 	}
 	s := factoryFixtureServer(t)
 	op, _, _ := s.operations.beginFactoryReset(testFactoryResetFingerprint)
-	if err = s.retireFactoryResetInstances(context.Background(), op.OperationID, adminFactoryResetPlanResponse{Instances: entries}); err != nil {
+	if err = s.retireFactoryResetInstances(context.Background(), op.OperationID, adminFactoryResetPlanResponse{Instances: entries}, true); err != nil {
 		t.Fatal(err)
 	}
 	if !warned {
@@ -512,5 +560,50 @@ func TestFactoryResetResolvePreservesUsableRecovery(t *testing.T) {
 				t.Fatal("intact server remains gated")
 			}
 		})
+	}
+}
+
+func TestFactoryResetReviewRefusesMixedManagedStorageScopes(t *testing.T) {
+	f := newFactoryResetFixture(t, 2)
+	s := factoryFixtureServer(t)
+	b := f.x.b
+	oldHelper := runAdminFactoryResetHelper
+	t.Cleanup(func() { runAdminFactoryResetHelper = oldHelper })
+	runAdminFactoryResetHelper = func(_ context.Context, args ...string) ([]byte, error) {
+		if !reflect.DeepEqual(args, []string{"plan"}) {
+			t.Fatal("unexpected Factory Reset helper call", args)
+		}
+		return []byte(validFactoryResetPlanHelper), nil
+	}
+	external := f.x.records[1]
+	base := b.command
+	b.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+		if cmd == "nsenter" && len(args) > 3 && args[2] == "bash" && args[len(args)-1] == external.Storage.DataPath {
+			return []byte("external"), nil
+		}
+		return base(ctx, cmd, args...)
+	}
+	plan, status := s.factoryResetPlan(context.Background())
+	if status != 409 || plan.OK || plan.Error != resetVerification(resetMixedStorage, external.Runtime.ID).Error() ||
+		len(startOverMutations(f.x.calls)) != 0 {
+		t.Fatal(status, plan.Error, f.x.calls)
+	}
+}
+
+func TestFactoryResetBedrockPlayerStatusUnavailableIsSafeRefusal(t *testing.T) {
+	f := newFactoryResetFixture(t, 1)
+	b := f.x.b
+	r := &f.x.records[0]
+	r.Runtime = nativeBedrockFixture(r.Runtime)
+	publishResetFixtureRecord(t, f.x, r, true)
+	id := r.Runtime.ID
+	f.x.states[id] = "running"
+	response := "private-console-output"
+	mockResetBedrockPlayers(t, b, id, &response)
+	if _, _, err := b.factoryResetParticipants(context.Background()); resetDiagnostic(err, "") != resetVerification(resetPlayers, id).Error() {
+		t.Fatal(err)
+	}
+	if len(startOverMutations(f.x.calls)) != 0 {
+		t.Fatal("unverified players allowed runtime mutation", f.x.calls)
 	}
 }

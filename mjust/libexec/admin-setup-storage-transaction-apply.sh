@@ -136,12 +136,16 @@ _a53_append_fstab_resource() {
 }
 
 _a53_write_local_fstab() {
-    local uuid="$1" mountpoint="$2" fstype="$3" line
-    if [[ -n $(_a53_fstab_lines "${A53_FSTAB}" "${mountpoint}") ]]; then
-        awk -v mp="${mountpoint}" -v src="UUID=${uuid}" -v fs="${fstype}" '$0 !~ /^[[:space:]]*#/ && $2==mp {n++; if ($1!=src || $3!=fs) bad=1} END {exit (n!=1 || bad)}' "${A53_FSTAB}"
-        return $?
+    local uuid="$1" mountpoint="$2" fstype="$3" line existing
+    existing="$(_a53_fstab_lines "${A53_FSTAB}" "${mountpoint}")" || return 1
+    if [[ -n ${existing} ]]; then
+        if awk -v src="UUID=${uuid}" -v fs="${fstype}" 'NF >= 4 && $1==src && $3==fs {matched++} END {exit (NR!=1 || matched!=1)}' <<< "${existing}"; then
+            return 0
+        fi
+        _a53_evidence_set fstab_update conflicting_fstab
+        return 1
     fi
-    printf -v line 'UUID=%s %s %s noatime,nofail,x-systemd.device-timeout=10s 0 2' "${uuid}" "${mountpoint}" "${fstype}"
+    line="$(_a53_local_fstab_line "${uuid}" "${mountpoint}" "${fstype}")" || return 1
     _a53_append_fstab_resource "${mountpoint}" "UUID=${uuid}" "${uuid}" "${fstype}" "${line}" || return 1
     _a53_evidence_set fstab_update ok
 }
@@ -247,7 +251,7 @@ _a54_mount_network_target() {
 }
 
 _a53_mount_target() {
-    local target_json="$1" role="${2:-local}" type mountpoint expected_uuid filesystem device actual_uuid actual_source mounted output rc
+    local target_json="$1" role="${2:-local}" type mountpoint expected_uuid expected_source filesystem device actual_uuid actual_source mounted output rc
     type="$(jq -r '.type' <<< "${target_json}")"
     if [[ ${type} != partition ]]; then
         _a53_evidence_set "${role}_mount_result" not_applicable
@@ -255,6 +259,7 @@ _a53_mount_target() {
     fi
     mountpoint="$(_a53_normalize_path "$(jq -r '.mount_point' <<< "${target_json}")")"
     expected_uuid="$(jq -r '.expected_uuid' <<< "${target_json}")"
+    expected_source="$(jq -r '.expected_source // ""' <<< "${target_json}")"
     filesystem="$(jq -r '.filesystem' <<< "${target_json}")"
     device="$(jq -r '.device' <<< "${target_json}")"
     mounted="$(lsblk -nro MOUNTPOINT "${device}" 2>/dev/null | sed '/^$/d' | head -n1)"
@@ -288,12 +293,18 @@ _a53_mount_target() {
     actual_uuid="$(jv_exact_mount_identity UUID "${mountpoint}" 2>/dev/null || true)"
     actual_source="$(jv_exact_mount_identity SOURCE "${mountpoint}" 2>/dev/null || true)"
     A53_MOUNTS_BY_US+=("$(jq -cn --arg mountpoint "${mountpoint}" --arg uuid "${actual_uuid}" --arg source "${actual_source}" '{mountpoint:$mountpoint,uuid:$uuid,source:$source}')")
-    if [[ ${actual_uuid} == "${expected_uuid}" ]]; then
-        _a53_evidence_set "${role}_uuid_match" yes
-        return 0
+    if [[ ${actual_uuid} != "${expected_uuid}" ]]; then
+        _a53_evidence_set "${role}_uuid_match" no
+        return 1
     fi
-    _a53_evidence_set "${role}_uuid_match" no
-    return 1
+    _a53_evidence_set "${role}_uuid_match" yes
+    # findmnt includes the mounted subvolume after the device on Btrfs.
+    if [[ -n ${expected_source} && ${actual_source} != "${expected_source}" ]] ||
+       [[ ${actual_source} != "${device}" && ! ( ${filesystem} == btrfs && ${actual_source} == "${device}["*']' ) ]]; then
+        _a53_evidence_set "${role}_source_match" no
+        return 1
+    fi
+    _a53_evidence_set "${role}_source_match" yes
 }
 
 _a53_write_probe() {
@@ -461,7 +472,7 @@ _a53_rollback() {
                 _a53_preserve_mount "${point}" "${A53_REFERENCE_REASON}" || failure=1
                 continue
             fi
-            jv_trace_run umount -- "${point}" >/dev/null 2>&1 || { failure=1; continue; }
+            jv_trace_run umount -- "${point}" >&2 || { failure=1; continue; }
             ! mountpoint -q -- "${point}" || failure=1
         fi
     done < <(jq -c '.mounts_by_transaction | reverse[]' "${A53_MANIFEST}")
@@ -546,7 +557,7 @@ _a53_restore_retired_mounts() {
                 filesystem="$(jq -r '.filesystem' <<< "${entry}")"
                 [[ $(jv_trace_run blkid -s TYPE -o value "${device}") == "${filesystem}" ]] || return 1
             fi
-            jv_trace_run mount "${point}" >/dev/null 2>&1 || return 1
+            jv_trace_run mount "${point}" >&2 || return 1
             jv_storage_identity_matches "${point}" "${source}" "${uuid}" || return 1
         fi
     done < <(jq -c '.legacy_retired_resources[]? | select(.was_mounted == true)' "${A53_MANIFEST}")

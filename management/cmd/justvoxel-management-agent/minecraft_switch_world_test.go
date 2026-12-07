@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -80,7 +81,7 @@ func TestSwitchWorldRelocations(t *testing.T) {
 						}
 					}
 				}
-				if err = transformSwitchWorld(data, version); err != nil {
+				if err = transformSwitchWorld(data, version, switchWorldLayoutFingerprint(moves)); err != nil {
 					t.Fatal(err)
 				}
 				if got := switchWorldSnapshot(t, data); !reflect.DeepEqual(got, expected) {
@@ -98,11 +99,92 @@ func TestSwitchWorldRelocations(t *testing.T) {
 	}
 }
 
+func TestSwitchWorldLateTraderMetadata(t *testing.T) {
+	const version, level = "26.3", "Family"
+	source := t.TempDir()
+	switchWorldFixture(t, source, version, level)
+	trader := filepath.Join(level, "dimensions", "minecraft", "overworld", "data", "minecraft", "wandering_trader.dat")
+	destination := filepath.Join(level, "data", "minecraft", "wandering_trader.dat")
+	if err := os.Remove(filepath.Join(source, trader)); err != nil {
+		t.Fatal(err)
+	}
+	reviewed, err := inspectSwitchWorld(source, version)
+	if err != nil || len(reviewed) != 4 {
+		t.Fatalf("optional trader metadata blocked review: %v, %v", reviewed, err)
+	}
+	approved := switchWorldLayoutFingerprint(reviewed)
+	copyWithout := t.TempDir()
+	if err := os.CopyFS(copyWithout, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := transformSwitchWorld(copyWithout, version, approved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(copyWithout, destination)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("absent trader metadata was manufactured: %v", err)
+	}
+
+	const saved = "trader metadata saved by source on shutdown"
+	if err := os.WriteFile(filepath.Join(source, trader), []byte(saved), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := inspectSwitchWorld(source, version)
+	if err != nil || len(stopped) != 5 || !switchWorldLayoutMatches(approved, stopped) {
+		t.Fatalf("legitimate trader data addition invalidated the stopped review: %v, %v", stopped, err)
+	}
+	if switchWorldLayoutMatches(switchWorldLayoutFingerprint(stopped), reviewed) {
+		t.Fatal("a previously reviewed file was allowed to disappear")
+	}
+	cold, target := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(cold, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(target, os.DirFS(cold)); err != nil {
+		t.Fatal(err)
+	}
+	if err := transformSwitchWorld(target, version, approved); switchRuntimeDiagnostic(err) != "review_world_evidence_changed" {
+		t.Fatalf("destination did not require the stopped layout fingerprint: %v", err)
+	}
+	if err := transformSwitchWorld(target, version, switchWorldLayoutFingerprint(stopped)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(source, trader), filepath.Join(cold, trader), filepath.Join(target, destination)} {
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != saved {
+			t.Fatalf("trader bytes were lost at %s: %v", path, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(source, trader)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(source, destination)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, destination), []byte("conflicting saved data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspectSwitchWorld(source, version); switchRuntimeDiagnostic(err) != "world_layout_destination_conflict_wandering_trader" {
+		t.Fatalf("optional metadata destination conflict was ignored: %v", err)
+	}
+	if err := os.Remove(filepath.Join(source, destination)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", filepath.Join(source, trader)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspectSwitchWorld(source, version); switchRuntimeDiagnostic(err) != "world_layout_source_unverified" {
+		t.Fatalf("dangling optional metadata symlink was treated as absent: %v", err)
+	}
+}
+
 func TestSwitchWorldRefusesMissingAmbiguousAndUnsafeLayouts(t *testing.T) {
 	for _, kind := range []string{"missing", "destination", "mixed", "duplicate level", "escaped level", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			data := t.TempDir()
 			switchWorldFixture(t, data, "26.1", "Family")
+			moves, err := inspectSwitchWorld(data, "26.1")
+			if err != nil {
+				t.Fatal(err)
+			}
 			src := filepath.Join(data, "Family", "dimensions", "minecraft", "overworld", "data", "minecraft", "weather.dat")
 			switch kind {
 			case "missing":
@@ -138,7 +220,7 @@ func TestSwitchWorldRefusesMissingAmbiguousAndUnsafeLayouts(t *testing.T) {
 				}
 			}
 			before := switchWorldSnapshot(t, data)
-			if err := transformSwitchWorld(data, "26.1"); err == nil {
+			if err := transformSwitchWorld(data, "26.1", switchWorldLayoutFingerprint(moves)); err == nil {
 				t.Fatal("unsafe layout accepted")
 			}
 			if !reflect.DeepEqual(before, switchWorldSnapshot(t, data)) {
@@ -151,10 +233,14 @@ func TestSwitchWorldRefusesMissingAmbiguousAndUnsafeLayouts(t *testing.T) {
 func TestSwitchFailedCloneTransformationPreservesOriginal(t *testing.T) {
 	source, clone := t.TempDir(), filepath.Join(t.TempDir(), "clone")
 	original := switchWorldFixture(t, source, "26.1", "Family")
+	moves, err := inspectSwitchWorld(source, "26.1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.CopyFS(clone, os.DirFS(source)); err != nil {
 		t.Fatal(err)
 	}
-	if err := transformSwitchWorld(clone, "26.1"); err != nil {
+	if err := transformSwitchWorld(clone, "26.1", switchWorldLayoutFingerprint(moves)); err != nil {
 		t.Fatal(err)
 	}
 	// A target can modify the transformed copy and then fail readiness.
@@ -177,12 +263,16 @@ func TestSwitchWorldRollbackRestoresColdBackupAfterFailedConversion(t *testing.T
 	}
 	data := source.Storage.DataPath
 	switchWorldFixture(t, data, "1.21.4", "Family")
+	moves, err := inspectSwitchWorld(data, "1.21.4")
+	if err != nil {
+		t.Fatal(err)
+	}
 	before := switchWorldSnapshot(t, data)
 	cold := filepath.Join(t.TempDir(), "cold")
 	if err = os.CopyFS(cold, os.DirFS(data)); err != nil {
 		t.Fatal(err)
 	}
-	if err = transformSwitchWorld(data, "1.21.4"); err != nil {
+	if err = transformSwitchWorld(data, "1.21.4", switchWorldLayoutFingerprint(moves)); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(filepath.Join(data, "Family", "DIM-1", "region", "r.0.0.mca"), []byte("failed runtime wrote chunks"), 0644); err != nil {
@@ -385,7 +475,7 @@ func TestSwitchInPlaceRuntimeFailureRollsBackWorldAndSoftware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := s.convertMinecraftSwitch(context.Background(), &e, plan, lock)
+	result := s.convertMinecraftSwitch(context.Background(), &e, plan, lock, minecraftSwitchRequest{})
 	if closeErr := lock.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
@@ -401,5 +491,26 @@ func TestSwitchInPlaceRuntimeFailureRollsBackWorldAndSoftware(t *testing.T) {
 	}
 	if !reflect.DeepEqual(original, switchWorldSnapshot(t, source.Storage.DataPath)) {
 		t.Fatal("failed in-place conversion changed original world paths or bytes")
+	}
+}
+
+func TestSwitchLeafRejectsLinearCustomDimension(t *testing.T) {
+	data := t.TempDir()
+	switchWorldFixture(t, data, "26.3", "Family")
+	dir := filepath.Join(data, "Family", "dimensions", "example", "moon", "region")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "r.0.0.mca"), []byte("Anvil marker"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySwitchLeafWorld(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "r.0.1.linear"), []byte("Linear marker"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySwitchLeafWorld(data); err == nil {
+		t.Fatal("Linear region in a custom dimension was accepted")
 	}
 }

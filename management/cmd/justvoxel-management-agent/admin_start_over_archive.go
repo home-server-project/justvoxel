@@ -18,7 +18,15 @@ import (
 // every component. Worlds, backup archives, WebUI state and Podman never enter
 // this inventory. The same bytes form review evidence and the optional archive.
 func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDeleteJournal) (map[string][]byte, error) {
+	return b.readStartOverConfiguration(entries, nil, false)
+}
+
+func (b *instanceRuntimeBackend) readStartOverConfiguration(entries []instanceDeleteJournal, manifestOnly map[string]string, resetAll bool) (map[string][]byte, error) {
 	roots := []string{startOverPolicyRoot}
+	network := b.networkDirectory()
+	if resetAll && !instanceRuntimeInside(network, startOverPolicyRoot) {
+		roots = append(roots, network)
+	}
 	for _, j := range entries {
 		dir, _, q := b.paths(j.ID)
 		roots = append(roots, dir, q, filepath.Join(instanceBackupUnits, instanceBackupUnit(j.ID, "service")), filepath.Join(instanceBackupUnits, instanceBackupUnit(j.ID, "timer")), b.deletePath(j.ID))
@@ -26,7 +34,32 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 	files := map[string][]byte{}
 	total := 0
 	var visit func(string) error
-	visit = func(path string) error {
+	visit = func(path string) (err error) {
+		if resetAll {
+			if filepath.Dir(path) == network {
+				if _, ok := resetNetworkRuntimeOwner(filepath.Base(path)); ok {
+					return nil // Verified separately as a preserved directory.
+				}
+			}
+			defer func() {
+				var detail *resetVerificationError
+				if err != nil && !errors.As(err, &detail) {
+					category := resetConfiguration
+					if instanceRuntimeInside(path, network) {
+						category = resetNetworkPreservation
+					}
+					err = resetVerification(category, "")
+				}
+			}()
+		}
+		if manifest, ok := manifestOnly[path]; ok {
+			if manifest == "" {
+				return nil
+			}
+			// The Network verifier has checked every artifact against this
+			// private manifest. Bind the same bytes without archiving jars.
+			path = manifest
+		}
 		f, err := instanceOpen(path, syscall.O_RDONLY|syscall.O_NONBLOCK)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -56,6 +89,9 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 			}
 			return nil
 		}
+		if _, seen := files[path]; seen && manifestOnly != nil {
+			return nil
+		}
 		if !st.Mode().IsRegular() || st.Size() > 8<<20 || len(files) >= 16384 {
 			return errInstanceRecovery
 		}
@@ -77,8 +113,21 @@ func (b *instanceRuntimeBackend) startOverConfiguration(entries []instanceDelete
 	}
 	return files, nil
 }
-func (b *instanceRuntimeBackend) startOverConfigurationEvidence(entries []instanceDeleteJournal) (map[string]string, error) {
-	files, err := b.startOverConfiguration(entries)
+func (b *instanceRuntimeBackend) startOverConfigurationEvidence(entries []instanceDeleteJournal, resetAll bool) (map[string]string, error) {
+	var manifestOnly map[string]string
+	for _, j := range entries {
+		if resetAll {
+			if manifestOnly == nil {
+				manifestOnly = make(map[string]string, len(entries)*2)
+			}
+			dir, _, _ := b.paths(j.ID)
+			for _, name := range []string{"network-staging", "network-retiring"} {
+				stage := filepath.Join(dir, name)
+				manifestOnly[stage] = filepath.Join(stage, "manifest.json")
+			}
+		}
+	}
+	files, err := b.readStartOverConfiguration(entries, manifestOnly, resetAll)
 	if err != nil {
 		return nil, err
 	}
@@ -188,17 +237,74 @@ func (b *instanceRuntimeBackend) archiveStartOverConfiguration(entries []instanc
 	return final, nil
 }
 
+// These are the directory owners used by the Network runtime publisher.
+func resetNetworkRuntimeOwner(name string) (uint32, bool) {
+	switch name {
+	case "velocity":
+		return 1000, true
+	case "picolobby":
+		return 65532, true
+	case "artifacts":
+		return 0, true
+	default:
+		return 0, false
+	}
+}
+
+func (b *instanceRuntimeBackend) resetNetworkDirectoryEvidence(out map[string]string) error {
+	rootUID, rootGID := uint32(b.identities().uid), uint32(b.identities().gid)
+	for _, name := range []string{"velocity", "picolobby", "artifacts"} {
+		path := filepath.Join(b.networkDirectory(), name)
+		f, err := instanceOpen(path, syscall.O_RDONLY|syscall.O_DIRECTORY)
+		if errors.Is(err, os.ErrNotExist) {
+			out[path] = "absent"
+			continue
+		}
+		if err != nil {
+			return resetVerification(resetNetworkPreservation, "")
+		}
+		st, err := f.Stat()
+		f.Close()
+		if err != nil {
+			return resetVerification(resetNetworkPreservation, "")
+		}
+		owner, ok := st.Sys().(*syscall.Stat_t)
+		uid, _ := resetNetworkRuntimeOwner(name)
+		if !ok || st.Mode().Perm()&0022 != 0 ||
+			((owner.Uid != rootUID || owner.Gid != rootGID) && (uid == 0 || owner.Uid != uid || owner.Gid != uid)) {
+			return resetVerification(resetNetworkPreservation, "")
+		}
+		out[path] = fmt.Sprintf("%d:%d:%d:%d", owner.Dev, owner.Ino, owner.Uid, owner.Gid)
+	}
+	return nil
+}
+
 var startOverFstabPath = "/etc/fstab"
 
 // Pin preserved policy contents plus mount/data/backup directory identities.
 // This is verification only: no mount, credential, backup or fstab writer exists
 // in Start Over. The active policy pair is deliberately excluded.
-func (b *instanceRuntimeBackend) startOverPreservationEvidence(entries []instanceDeleteJournal, legacyBackupPath string) (map[string]string, error) {
-	files, err := b.startOverConfiguration(nil)
+func (b *instanceRuntimeBackend) startOverPreservationEvidence(entries []instanceDeleteJournal, legacyBackupPath string, reset ...bool) (_ map[string]string, err error) {
+	var exclude map[string]string
+	resetAll := len(reset) > 0 && reset[0]
+	if resetAll {
+		exclude = map[string]string{b.root: ""}
+	}
+	files, err := b.readStartOverConfiguration(nil, exclude, resetAll)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
+	if resetAll {
+		if err := b.resetNetworkDirectoryEvidence(out); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				err = resetVerification(resetPreservedStorage, "")
+			}
+		}()
+	}
 	for path, raw := range files {
 		if path == filepath.Join(startOverPolicyRoot, "justvoxel.conf") || path == filepath.Join(startOverPolicyRoot, "minecraft-backup.env") || instanceRuntimeInside(path, b.root) {
 			continue

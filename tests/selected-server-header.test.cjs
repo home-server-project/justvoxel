@@ -183,6 +183,17 @@ test('selection helper never navigates the document or touches wallpaper', () =>
 });
 
 const versionSource = readFileSync(`${__dirname}/../webui/internal/server/static/version-workspace.js`, 'utf8');
+const migrationBusyStart = source.indexOf('  const setMigrationBusy =');
+const clearMigrationBusyStart = source.indexOf('  const clearMigrationBusy =', migrationBusyStart);
+const migrationBusySource = source.slice(migrationBusyStart, source.indexOf('\n  };', clearMigrationBusyStart) + '\n  };'.length);
+function migrationPresentation(dialog) {
+  const classes = new Set();
+  dialog.classList = {
+    toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name),
+    contains: name => classes.has(name),
+  };
+  return {migrationBusyOwner:null, state:{dataset:{}}};
+}
 function selectionHandler(script, anchor) {
   const start = script.indexOf('  window.addEventListener("justvoxel:server-selection-changed", (event) => {', script.indexOf(anchor));
   assert.ok(start >= 0);
@@ -191,7 +202,7 @@ function selectionHandler(script, anchor) {
 for (const [workspace, refresh, ticket] of [
   ['minecraft', 'loadCurrentTab', 'loadSequence'], ['version', 'render', 'sequence'],
   ['plugins', 'load', 'generation'], ['backups', 'loadBackups', 'loadSequence'],
-  ['migration', 'loadMigration', 'loadSequence'],
+  ['migration', 'loadMigration', null],
 ]) {
   test(`${workspace} detaches pending local state, refreshes open views, and leaves submitted operations alive`, () => {
     const script = workspace === 'version' ? versionSource : source;
@@ -209,8 +220,16 @@ for (const [workspace, refresh, ticket] of [
         form:{elements:Object.fromEntries(['modrinth', 'hangar', 'curseforge'].map(name => [name, {checked:true,disabled:false}]))},
         providerServerKey:'old',acceptedServer:{instance_id:'jv-first01'},
       } : {}),
-      [ticket]:0, currentTab:'export', tabURLs:{export:'/workspace/migration/export'},
+      ...(ticket ? {[ticket]:0} : {}),
+      currentTab:'export', tabURLs:{export:'/workspace/migration/export'},
       currentURL:'/old?server=jv-first01', updateOperation:'old', completedOperation:{}, operationKinds:new Map([['old',{}]]),
+      ...(workspace === 'migration' ? {
+        ...migrationPresentation(dialog),
+        justVoxelSelectionGeneration:{migration:0},
+        migrationRootSelection:{root:{parentElement:content,dataset:{serverId:'jv-first01'}},generation:0},
+        validServerID:id=>/^jv-[a-z0-9]{6,12}$/.test(id),
+        refreshButton:{disabled:true},
+      } : {}),
       migrationLoadController:{abort() { calls.push('detach-read'); }},
       migrationSubmitController:{abort() { assert.fail('submitted migration must not be aborted'); }},
       installController:{abort() { assert.fail('submitted plugin action must not be aborted'); }},
@@ -219,17 +238,39 @@ for (const [workspace, refresh, ticket] of [
       capacityTimer:1,searchTimer:2,clearTimeout() {},clearInventoryTimer() {},
       closePanel() { assert.equal(context.installController, null); calls.push('clear'); },
       resetCursors() {},operationIdentity:{},discoverServerKey:'old',
-      setMigrationBusy() {},resumePluginInstall() {},
+      resumePluginInstall() {},
       [refresh]: () => { calls.push('refresh'); },
     });
-    vm.runInContext(handler, context);
+    vm.runInContext((workspace === 'migration' ? migrationBusySource + '\n' : '') + handler, context);
+    if (workspace === 'migration') vm.runInContext('setMigrationBusy("Loading", "busy", migrationLoadController);', context);
     calls.length = 0;
     context.change({detail:{workspace:workspace === 'minecraft' ? 'plugins' : 'minecraft'}});
     assert.deepEqual(calls, [], 'unrelated workspace must not detach or refresh');
-    context.change({detail:{workspace}});
+    if (workspace === 'migration') {
+      const selection = context.migrationRootSelection;
+      const owner = context.migrationBusyOwner;
+      context.justVoxelSelectionGeneration.migration++;
+      context.change({detail:{workspace,serverId:'jv-first01'}});
+      assert.deepEqual(calls, [], 'the same server keeps its current presentation');
+      assert.equal(context.migrationRootSelection, selection);
+      assert.equal(selection.generation, context.justVoxelSelectionGeneration.migration);
+      assert.equal(context.migrationBusyOwner, owner);
+      context.justVoxelSelectionGeneration.migration++;
+    }
+    context.change({detail:{workspace,serverId:'jv-second1'}});
     assert.ok(calls.includes('clear'));
     assert.ok(calls.includes('refresh'));
-    assert.ok(context[ticket] > 0);
+    if (ticket) assert.ok(context[ticket] > 0);
+    if (workspace === 'migration') {
+      assert.ok(calls.includes('detach-read'));
+      assert.equal(context.migrationRootSelection, null);
+      assert.equal(context.migrationLoadController, null);
+      assert.equal(context.migrationSubmitController, null);
+      assert.equal(context.migrationBusyOwner, null);
+      assert.equal(context.state.dataset.notification, undefined);
+      assert.equal(dialog.classList.contains('is-busy'), false);
+      assert.equal(context.refreshButton.disabled, false);
+    }
     if (workspace === 'plugins') {
       assert.equal(context.providerServerKey, null);
       assert.equal(context.acceptedServer, null);
@@ -293,11 +334,12 @@ for (const workspace of ['backups', 'migration']) {
       location, window:{location,addEventListener:(_, callback)=>{changeSelection=callback;}},
       [`${workspace}Dialog`]:dialog,
       state:{}, refreshButton:{}, content:{replaceChildren:()=>renders.push('clear')},
+      ...(workspace === 'migration' ? migrationPresentation(dialog) : {}),
       currentTab:'export', tabURLs:{export:'/workspace/migration/export'},
-      migrationLoadController:null, migrationSubmitController:null,
+      migrationLoadController:null, migrationSubmitController:null, migrationRootSelection:null,
       migrationSourceSMBPassword:'', migrationExportSMBPassword:'',
       ensureBackupsAssets:async()=>{},ensureMigrationAssets:async()=>{},
-      setMigrationBusy:()=>{},handleMigrationAuth:async()=>false,
+      handleMigrationAuth:async()=>false,
       justVoxelSelectedURL:url=>url+'?server='+new URLSearchParams(location.search).get('server'),
       renderBackupsMarkup:markup=>renders.push(markup),renderMigrationMarkup:markup=>renders.push(markup),
       // Keep aborted reads resolvable to exercise the sequence guard even when
@@ -305,7 +347,7 @@ for (const workspace of ['backups', 'migration']) {
       fetch:(url, options)=>new Promise(resolve=>{pendingRequests.push({url,options,resolve});}),
     });
     const handler = selectionHandler(source, `if (${workspace}Open && ${workspace}Dialog)`);
-    vm.runInContext(block + '\n' + handler + `\nglobalThis.loadUnderTest = ${name};`, context);
+    vm.runInContext((workspace === 'migration' ? migrationBusySource + '\n' : '') + block + '\n' + handler + `\nglobalThis.loadUnderTest = ${name};`, context);
     const pending = context.loadUnderTest();
     // Asset loading crosses the VM's promise realm. Wait an event-loop turn
     // so its continuation reaches fetch before resolving either response.
@@ -326,6 +368,12 @@ for (const workspace of ['backups', 'migration']) {
     assert.equal(pendingRequests.length, 2, 'selection handler must refetch the open workspace');
     const newRequest = pendingRequests[1];
     assert.match(newRequest.url, /server=jv-second1/);
+    if (workspace === 'migration') {
+      assert.equal(oldRequest.options.signal.aborted, true);
+      assert.equal(newRequest.options.signal.aborted, false);
+      assert.equal(context.migrationBusyOwner.signal, newRequest.options.signal);
+      assert.equal(context.state.dataset.notification, 'busy');
+    }
     const response = (request, markup) => ({ok:true,status:200,url:new URL(request.url,location.origin).href,text:async()=>markup});
     newRequest.resolve(response(newRequest, '<new-server-content>'));
     await new Promise(resolve=>setImmediate(resolve));
@@ -334,6 +382,11 @@ for (const workspace of ['backups', 'migration']) {
     oldRequest.resolve(response(oldRequest, '<old-server-review>'));
     await pending;
     assert.deepEqual(renders, ['clear', '<new-server-content>'], 'late old response must not replace the selected server');
+    if (workspace === 'migration') {
+      assert.equal(context.migrationBusyOwner, null);
+      assert.equal(context.state.dataset.notification, undefined);
+      assert.equal(dialog.classList.contains('is-busy'), false);
+    }
   });
 }
 
@@ -393,30 +446,51 @@ for (const workspace of workspaces) {
       const script = workspace === 'version' ? versionSource : source;
       const dialogName = `${workspace}Dialog`;
       const definitionName = workspace === 'migration' ? 'refreshSelection' : 'refreshWorkspace';
-      const anchor = script.indexOf(`  const ${definitionName} = () => globalThis.justVoxelServerSelection(${dialogName}`);
-      assert.ok(anchor >= 0, 'workspace uses shared selector refresh');
+      const selectorRefresh = `globalThis.justVoxelServerSelection(${dialogName}.querySelector("[data-server-selector-slot]"), true)`;
+      const selectorStart = script.indexOf(selectorRefresh);
+      assert.ok(selectorStart >= 0, 'workspace uses shared selector refresh');
+      const anchor = script.lastIndexOf(`  const ${definitionName} =`, selectorStart);
+      assert.ok(anchor >= 0, 'workspace defines the shared refresh callback');
       const setupEnd = workspace === 'migration' ? script.indexOf('\n  });', anchor) + 6 : script.indexOf('\n', script.indexOf('setupWorkspaceWindow(', anchor));
       const refreshLine = script.split('\n').find(line => line.includes('addEventListener("click"') && (workspace === 'version' || workspace === 'plugins' ? line.includes(`[data-${workspace}-refresh]`) : line === script.slice(script.indexOf('  refreshButton?.addEventListener("click",', setupEnd)).split('\n')[0]));
       assert.ok(refreshLine);
       const calls = [], servers = [...oldServers];
       const p = page({servers}); await p.init(); p.change(workspace, 'jv-spigot1');
       servers.splice(0, servers.length, ...newServers);
-      let opened, clicked;
+      let opened, clicked, changeSelection;
       const button = {addEventListener: (_, callback) => { clicked = callback; }};
-      const dialog = {querySelector: selector => selector === '[data-server-selector-slot]' ? p.slots[workspace] : button};
+      const dialog = {open:true,querySelector: selector => selector === '[data-server-selector-slot]' ? p.slots[workspace] : button};
       const load = () => {
         assert.doesNotMatch(p.context.justVoxelSelectedURL('/api/content', workspace), /jv-spigot1/);
         assert.deepEqual(p.options(workspace).map(o=>o.textContent), ['Paper1','Vanilla']);
         calls.push('content');
       };
       const ctx = vm.createContext({
-        URLSearchParams, window:{location:{search:''}}, state:{}, [dialogName]:dialog, refreshButton:button,
+        URLSearchParams, window:{
+          location:{search:''},
+          addEventListener: (_, callback) => { changeSelection = callback; },
+        }, state:{}, [dialogName]:dialog, refreshButton:button,
+        ...(workspace === 'plugins' ? {
+          systemWorkspaceDialog:new Element('dialog'),
+          resumePluginDiagnostic() {},
+        } : {}),
+        ...(workspace === 'migration' ? {
+          ...migrationPresentation(dialog),
+          justVoxelSelectionGeneration:p.context.justVoxelSelectionGeneration,
+          migrationRootSelection:null, migrationLoadController:null, migrationSubmitController:null,
+          migrationSourceSMBPassword:'', migrationExportSMBPassword:'', content:new Element('div'),
+        } : {}),
         setupWorkspaceWindow: (_, options) => { opened = options.onOpen; },
         justVoxelServerSelection: (slot, refresh) => { assert.equal(refresh,true); return p.context.justVoxelServerSelection(slot,refresh); },
-        currentURL:'/content',tabURLs:{}, currentTab:'export',
+        currentURL:'/content',tabURLs:{export:'/content'}, currentTab:'export',
         loadCurrentTab:load,loadBackups:load,loadMigration:load,loadMigrationEntry:load,render:load,load,
         refreshCurseForgeStatus() {},resetCursors() {},updateCapacity() {},resumePluginInstall() {},
       });
+      if (workspace === 'migration') {
+        const handler = selectionHandler(script, 'if (migrationOpen && migrationDialog)');
+        vm.runInContext(migrationBusySource + '\n' + handler, ctx);
+        p.context.window.dispatchEvent = event => changeSelection(event);
+      }
       vm.runInContext(script.slice(anchor, setupEnd) + '\n' + refreshLine, ctx);
       const count = p.requests.length;
       await (trigger === 'open' ? opened() : clicked());

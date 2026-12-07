@@ -120,8 +120,11 @@ func TestNetworkRouterCatalogReferences(t *testing.T) {
 		t.Fatal("Router catalog references missing")
 	}
 	examplePhrases := map[string]string{
-		"en": "for example", "fr-CA": "par exemple", "de": "zum Beispiel", "pl": "na przykład",
-		"pt-BR": "por exemplo", "es-419": "por ejemplo", "uk": "наприклад", "ru": "например", "zh-Hans": "例如",
+		"en": "for example", "fr-CA": "par exemple", "fr-FR": "par exemple", "de": "zum Beispiel",
+		"pl": "na przykład", "pt-BR": "por exemplo", "es-419": "por ejemplo", "es-ES": "por ejemplo",
+		"it": "ad esempio", "nl": "bijvoorbeeld", "sv": "exempelvis", "nb": "for eksempel",
+		"da": "f.eks.", "tr": "Örneğin", "id": "misalnya", "uk": "наприклад", "ru": "например",
+		"zh-Hans": "例如", "zh-Hant": "例如", "ja": "例：", "ko": "예를 들어",
 	}
 	if len(examplePhrases) != len(supportedLocales) {
 		t.Fatal("Router guide example wording must cover every supported locale")
@@ -141,10 +144,14 @@ func TestNetworkRouterCatalogReferences(t *testing.T) {
 			t.Errorf("%s router user help missing allowed address placeholder", locale)
 		}
 		phrase := examplePhrases[locale]
-		if phrase == "" || !strings.Contains(catalogs[locale]["network.router.group_help"], phrase+" jv") {
+		separator := " "
+		if locale == "ja" {
+			separator = "" // The Japanese catalog places the name directly after the full-width colon.
+		}
+		if phrase == "" || !strings.Contains(catalogs[locale]["network.router.group_help"], phrase+separator+"jv") {
 			t.Errorf("%s router group help must present jv as an example", locale)
 		}
-		if phrase == "" || !strings.Contains(catalogs[locale]["network.router.user_help"], phrase+" justvoxel") {
+		if phrase == "" || !strings.Contains(catalogs[locale]["network.router.user_help"], phrase+separator+"justvoxel") {
 			t.Errorf("%s router user help must present justvoxel as an example", locale)
 		}
 	}
@@ -306,7 +313,7 @@ const row = (name, value) => { const e = new Element("row"); e.textContent = nam
 const sectionHeading = () => new Element("heading");
 const actionButton = (text, key, value, kind = "secondary") => { const e = new Element("button"); e.textContent = text; e.dataset[key] = value; e.className = kind + " nav-admin-only network-action-button"; return e; };
 const label = (value) => String(value || "unknown");
-let remoteBusy = false, remoteError = "", remoteProviders = [], playitSetup = { state: "idle" };
+let remoteBusy = false, remoteError = "", remoteTabRefresh = null, remoteProviders = [], playitSetup = { state: "idle" };
 const providerProgress = new Map();
 let playitPopup = null, playitClaimOpened = false, netbirdLoginURL = "", tailscaleLoginURL = "";
 const validTailscaleLoginURL = (value) => typeof value === "string" && value.startsWith("https://login.tailscale.com/a/");
@@ -608,8 +615,20 @@ assert.equal(missing.children[2].textContent, "Ethernet: Unavailable");
 	if strings.Contains(script[strings.Index(script, "  const renderOverview ="):strings.Index(script, "  const renderCheckpoint =")], "claim_url") {
 		t.Fatal("overview reads administrator setup data")
 	}
-	if !strings.Contains(script, `if (isAdministrator() && selectedTab === "Remote Access")`) || !strings.Contains(script, `if (selectedTab === "Remote Access") playitSetup = await requestJSON`) {
-		t.Fatal("overview setup fetch guard missing")
+	guardedSetupFetch := regexp.MustCompile(`if \(isAdministrator\(\) && selectedTab === "Remote Access"\) \{\s+playitSetup = await requestJSON\("/api/network/remote-access/playit/setup"\)`)
+	if !guardedSetupFetch.MatchString(script) {
+		t.Fatal("Network overview load must fetch Playit setup only for administrators on Remote Access")
+	}
+	guardedSetupPublish := regexp.MustCompile(`if \(selectedTab === "Remote Access"\) \{\s+` +
+		`const setup = await requestJSON\("/api/network/remote-access/playit/setup"\);\s+` +
+		`if \(!isCurrent\(\)\) return;\s+playitSetup = setup`)
+	guardedProviderPublish := regexp.MustCompile(`const remote = await requestJSON\("/api/network/remote-access"\);\s+` +
+		`if \(!isCurrent\(\)\) return;\s+remoteProviders =`)
+	replaceTabRefresh := regexp.MustCompile(`const refresh = name === "Remote Access" && !remoteBusy \? \{\} : null;\s+remoteTabRefresh = refresh;`)
+	guardedTabRefresh := regexp.MustCompile(`const isCurrent = \(\) => remoteTabRefresh === refresh;\s+refreshRemoteAccess\(isCurrent\)`)
+	if !guardedSetupPublish.MatchString(script) || !guardedProviderPublish.MatchString(script) ||
+		!replaceTabRefresh.MatchString(script) || !guardedTabRefresh.MatchString(script) {
+		t.Fatal("Remote Access tab refresh must reject stale responses before publishing setup or provider state")
 	}
 }
 
@@ -733,6 +752,7 @@ for (const state of ["disconnected", "unavailable"]) {
 assert.deepEqual(effectiveTabs({ workspace_tabs: ["Overview", "Troubleshoot"], devices: [{ kind: "wifi" }] }), ["Overview", "Troubleshoot"]);
 let selectedTab = "Wi-Fi", connectionDraft = null;
 let routerSubview = "", routerConnectionView = null;
+let remoteTabRefresh = null, remoteBusy = false, remoteError = "";
 const renderNetwork = () => {
 ` + validation + `
 };
@@ -920,7 +940,7 @@ const window = { open(url, target) {
   };
   return popup;
 } };
-let remotePollSequence = 0;
+let remotePollSequence = 0, remoteTabRefresh = null;
 const state = { textContent: "" };
 const renderNetwork = () => {}, refreshRemoteAccess = async () => {}, pollRemoteAccess = () => {};
 ` + strings.Replace(script[actionStart:actionEnd], "const runRemoteAction =", "const executeRemoteAction =", 1) + `
@@ -1319,13 +1339,20 @@ func TestRemoteAccessFailuresRenderOnlyInSectionHint(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ""; }
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.textContent = "";
+    this.dataset = {};
+    const classes = new Set();
+    this.classList = {add: name => classes.add(name), contains: name => classes.has(name)};
+  }
   appendChild(node) { this.children.push(node); return node; }
 }
 const document = { createElement: (tag) => new Element(tag) };
 const sectionHeading = () => new Element("heading");
 const flatten = (node) => [node, ...node.children.flatMap(flatten)];
-let remoteBusy = false, remoteError = "", remotePollSequence = 0, remoteProviders = [];
+let remoteBusy = false, remoteError = "", remotePollSequence = 0, remoteProviders = [], remoteTabRefresh = null;
 const state = { get textContent() { return "Existing network state"; }, set textContent(_) { assert.fail("Remote Access changed outer workspace state"); } };
 const pendingDashboards = new Set(), providerProgress = new Map();
 const dialog = { open: true }, isAdministrator = () => true;
@@ -1343,10 +1370,18 @@ const renderNetwork = () => { nodes = flatten(renderRemoteAccess()); };
     "NordVPN Meshnet could not be activated. Use Token to reconnect with a current access token, or open Troubleshoot for diagnostics.",
     "<img src=x onerror=alert(1)>"
   ]) {
-    await runRemoteAction(async () => { throw new Error(message); });
+    await runRemoteAction(async () => {
+      const processing = nodes.filter(n => n.textContent === "Applying…");
+      assert.equal(processing.length, 1);
+      assert.equal(processing[0].dataset.notification, "busy");
+      assert.equal(state.textContent, "Existing network state");
+      throw new Error(message);
+    });
     assert.equal(remoteError, message);
     assert.equal(nodes.filter((n) => n.textContent === message).length, 1);
-    assert.equal(nodes.find((n) => n.textContent === message).tag, "p");
+    const notice = nodes.find((n) => n.textContent === message);
+    assert.equal(notice.tag, "p");
+    assert.equal(notice.dataset.notification, "error");
     assert.equal(state.textContent, "Existing network state");
     assert.equal(remoteBusy, false);
   }
@@ -1379,7 +1414,7 @@ func TestPlayitAccountConfirmationAndSharedSetup(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.textContent = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.textContent = ""; this.dataset = {}; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.append(node); return node; }
   setAttribute() {}
@@ -1389,6 +1424,7 @@ class Element {
   remove() {}
 }
 const document = { createElement: tag => new Element(tag), body: new Element("body") };
+globalThis.document = document;
 const window = { open() { throw new Error("account flow automatically opened browser"); } };
 let remoteBusy = false, playitClaimOpened = true, playitSetup = { state: "idle" };
 const setupRunning = () => ["starting", "waiting"].includes(playitSetup.state);
@@ -1501,7 +1537,6 @@ const find = (root, predicate) => flatten(root).find(predicate);
 const hasClass = (name) => (node) => node.className.split(" ").includes(name);
 const isAdministrator = () => true;
 const remoteProviders = [];
-const remoteError = "";
 const content = new Element("div"), state = new Element("p");
 const routerActions = { "[data-router-open-guide]": "routerOpenGuide", "[data-router-open-connection]": "routerOpenConnection", "[data-router-heading]": "routerHeading" };
 content.querySelector = (selector) => find(content, (node) => selector === '[aria-selected="true"]'
@@ -1509,6 +1544,7 @@ content.querySelector = (selector) => find(content, (node) => selector === '[ari
 let selectedTab = "Overview", currentCheckpoint = null, connectionDraft = null;
 let routerSubview = "", routerStatus = { status: "not_configured", can_configure: true };
 let routerSequence = 0, routerConnectionView = null;
+let remoteTabRefresh = null, remoteBusy = false, remoteError = "";
 const routerPath = "/api/network/router/mikrotik";
 const csrf = "test-csrf";
 let testResult, testFailure, previewResult;

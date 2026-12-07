@@ -1,5 +1,5 @@
 {{define "migration_workspace_import_review.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}">
-{{if .Error}}<div class="notice error"><strong>{{t "ui.7623c72221c7"}}</strong><br>{{ts .Error}}</div>{{end}}
+{{if .Error}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.7623c72221c7"}}</strong><br>{{ts .Error}}</div>{{end}}
   {{if .Prompt}}<div class="notice"><strong>{{t "ui.22c35a4ebc41"}}</strong><br>{{.Prompt}}</div>{{end}}
 
   {{if and (not .Plan.OK) (not .Incompatible)}}
@@ -107,7 +107,7 @@
   {{end}}
 
   {{if .Incompatible}}
-  <section class="panel notice error">
+  <section class="panel notice error workspace-notification" data-notification="error">
     <p class="eyebrow">{{t "ui.96027dd86d73"}}</p>
     <h2>{{t "ui.e9850a87194b"}}</h2>
     {{if and (or (eq .SourceSoftware "Paper") (eq .SourceSoftware "Purpur")) (eq .DestinationSoftware "Vanilla")}}

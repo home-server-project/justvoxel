@@ -134,3 +134,13 @@ func (b *instanceRuntimeBackend) networkCompatibility(ctx context.Context, recor
 	cache.mu.Unlock()
 	return result
 }
+
+type networkParticipantNeedsStop struct{ id string }
+
+func (e *networkParticipantNeedsStop) Error() string {
+	return fmt.Sprintf("Player presence cannot be verified for server %s. Use Stop for that server, then retry Apply.", e.id)
+}
+
+func networkParticipantUnavailable(id string) error {
+	return instanceRuntimeFailure(fmt.Sprintf("Minecraft Network could not verify the runtime of server %s. Check server status and retry Apply.", id))
+}

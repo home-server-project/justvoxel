@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -38,17 +37,20 @@ var instanceRestorePermitRoot = "/run/justvoxel"
 // Private evidence includes directory inode identities, never API-supplied paths.
 // Data-engine schema is versioned independently from runtime activation journals.
 type instanceRestoreJournal struct {
-	Schema            int      `json:"schema"`
-	ID                string   `json:"id"`
-	Transaction       string   `json:"transaction"`
-	ConfigSHA256      string   `json:"config_sha256"`
-	Parent            []uint64 `json:"parent"`
-	Original          []uint64 `json:"original"`
-	Replacement       []uint64 `json:"replacement,omitempty"`
-	OriginallyRunning bool     `json:"originally_running"`
-	Stage             string   `json:"stage"`
-	Archive           string   `json:"archive"`
-	Fingerprint       string   `json:"fingerprint"`
+	Schema               int      `json:"schema"`
+	ID                   string   `json:"id"`
+	Transaction          string   `json:"transaction"`
+	ConfigSHA256         string   `json:"config_sha256"`
+	Parent               []uint64 `json:"parent"`
+	Original             []uint64 `json:"original"`
+	Replacement          []uint64 `json:"replacement,omitempty"`
+	OriginallyRunning    bool     `json:"originally_running"`
+	Stage                string   `json:"stage"`
+	Archive              string   `json:"archive"`
+	Fingerprint          string   `json:"fingerprint"`
+	UpdateOperation      string   `json:"update_operation,omitempty"`
+	UpdateTargetConfig   string   `json:"update_target_config,omitempty"`
+	UpdateOriginalConfig string   `json:"update_original_config,omitempty"`
 }
 type instanceRestoreInspection struct {
 	Metadata                        instanceBackupMetadata `json:"metadata"`
@@ -65,7 +67,8 @@ type instanceRestoreInspection struct {
 	Fingerprint                     string                 `json:"fingerprint"`
 }
 type instanceRestorePlan struct {
-	CloneSourceID string `json:"-"`
+	CloneSourceID       string `json:"-"`
+	CloneInitialization string `json:"-"`
 	instanceRestoreInspection
 	PlanID                      string          `json:"plan_id"`
 	RuntimeState                string          `json:"runtime_state"`
@@ -116,16 +119,56 @@ func (b *instanceRuntimeBackend) requireNoInstanceRestore() error {
 	}
 	return nil
 }
-func (b *instanceRuntimeBackend) restoreStorage(ctx context.Context, action, id, archive, fingerprint string, running bool) ([]byte, error) {
+
+type instanceRestoreValidationError struct {
+	code  string
+	cause error
+}
+
+func (e *instanceRestoreValidationError) Error() string { return e.cause.Error() }
+func (e *instanceRestoreValidationError) Unwrap() error { return e.cause }
+
+func restoreValidationMessage(code string) string {
+	switch code {
+	case "invalid_archive_ownership":
+		return "The archive contains unexpected user or group ownership."
+	case "invalid_archive_mode":
+		return "The archive contains unsafe file permissions."
+	case "invalid_archive_checksum":
+		return "The archive size or checksum does not match the backup metadata."
+	case "invalid_archive_entries":
+		return "The archive contains invalid or unreadable entries."
+	case "invalid_archive_world":
+		return "The archive has missing or invalid world metadata."
+	case "invalid_initialization_evidence":
+		return "The archive or source no longer matches the reviewed initial server data."
+	}
+	return ""
+}
+
+func restoreValidationCode(err error) string {
+	var validation *instanceRestoreValidationError
+	if errors.As(err, &validation) {
+		return validation.code
+	}
+	return ""
+}
+
+func (b *instanceRuntimeBackend) restoreStorage(ctx context.Context, action, id, archive, fingerprint string, running bool, updateBinding ...string) ([]byte, error) {
 	if !instanceIDPattern.MatchString(id) {
 		return nil, errInstanceID
 	}
-	out, err := instanceBackupStorageCommand(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", instanceRestoreHelper, action, id, archive, fingerprint, strconv.FormatBool(running))
+	args := []string{"--mount=/proc/1/ns/mnt", "--", instanceRestoreHelper, action, id, archive, fingerprint, strconv.FormatBool(running)}
+	args = append(args, updateBinding...)
+	out, err := instanceBackupStorageCommand(ctx, "nsenter", args...)
 	if err != nil {
 		var refusal struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(out, &refusal) == nil {
+		if len(out) <= 256 && instanceDecode(out, &refusal) == nil {
+			if message := restoreValidationMessage(refusal.Error); message != "" && refusal.Error != "invalid_initialization_evidence" {
+				return nil, &instanceRestoreValidationError{code: refusal.Error, cause: instanceRuntimeFailure(message)}
+			}
 			switch refusal.Error {
 			case "incompatible_software_version":
 				return nil, instanceRuntimeFailure("Restore requires the same software and exact pinned Minecraft version. Version conversion and downgrade are unsupported.")
@@ -226,28 +269,41 @@ func (s *server) instanceRestoreStatus(w http.ResponseWriter, r *http.Request) {
 	j, err := instanceRuntimes.restoreJournal(id)
 	activeID := instanceRestoreActiveID.Load()
 	active := activeID != nil && *activeID == id
+	var result struct {
+		State   string `json:"state"`
+		Message string `json:"message"`
+		Reason  string `json:"reason,omitempty"`
+	}
+	var resultErr error
+	if !active {
+		var raw []byte
+		raw, resultErr = instanceRuntimes.readPrivate(instanceRuntimes.backupPath(id, "restore-result"))
+		if resultErr == nil && instanceDecode(raw, &result) != nil {
+			resultErr = errInstanceRecovery
+		}
+	}
+	reason := ""
+	if resultErr == nil && result.State == "failed" && restoreValidationMessage(result.Reason) != "" {
+		reason = result.Reason
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		state := "idle"
 		if active {
 			state = "validating"
-		} else if raw, e := instanceRuntimes.readPrivate(instanceRuntimes.backupPath(id, "restore-result")); e == nil {
-			var result struct {
-				State   string `json:"state"`
-				Message string `json:"message"`
-			}
-			if instanceDecode(raw, &result) != nil {
-				instanceRuntimeError(w, errInstanceRecovery, id)
-				return
-			}
+		} else if resultErr == nil {
 			state = result.State
 			if state == "preparing" {
 				state = "interrupted"
 			}
-		} else if !errors.Is(e, os.ErrNotExist) {
-			instanceRuntimeError(w, e, id)
+		} else if !errors.Is(resultErr, os.ErrNotExist) {
+			instanceRuntimeError(w, resultErr, id)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"id": id, "state": state})
+		response := map[string]any{"id": id, "state": state}
+		if reason != "" {
+			response["reason"] = reason
+		}
+		writeJSON(w, 200, response)
 		return
 	}
 	if err != nil {
@@ -262,7 +318,11 @@ func (s *server) instanceRestoreStatus(w http.ResponseWriter, r *http.Request) {
 	if required {
 		state = "recovery_required"
 	}
-	writeJSON(w, 200, map[string]any{"id": id, "state": state, "stage": j.Stage, "archive": j.Archive, "originally_running": j.OriginallyRunning, "recovery_required": required})
+	response := map[string]any{"id": id, "state": state, "stage": j.Stage, "archive": j.Archive, "originally_running": j.OriginallyRunning, "recovery_required": required}
+	if reason != "" {
+		response["reason"] = reason
+	}
+	writeJSON(w, 200, response)
 }
 
 // The fixed root-private exclusion is shared with the legacy worker. Never
@@ -344,6 +404,22 @@ func (c *instanceRestoreClaim) close() error {
 	c.s.operations.mu.Unlock()
 	return err
 }
+func (b *instanceRuntimeBackend) allowInstanceRestoreStart(id, transaction string) (func() error, error) {
+	proc, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(string(proc)[strings.LastIndex(string(proc), ")")+1:])
+	if len(fields) < 20 {
+		return nil, errInstanceRecovery
+	}
+	permit := filepath.Join(instanceRestorePermitRoot, "instance-restore-start-"+id+".json")
+	if err = b.writeJSON(permit, map[string]any{"id": id, "transaction": transaction, "agent_pid": os.Getpid(), "agent_start": fields[19]}, true); err != nil {
+		return nil, err
+	}
+	return func() error { return b.removePrivate(permit) }, nil
+}
+
 func (c *instanceRestoreClaim) verifyIntent(ctx context.Context, id string, running bool) (result error) {
 	b := instanceRuntimes
 	record, err := b.readRecord(id)
@@ -361,19 +437,11 @@ func (c *instanceRestoreClaim) verifyIntent(ctx context.Context, id string, runn
 		if e != nil {
 			return e
 		}
-		proc, e := os.ReadFile("/proc/self/stat")
+		revoke, e := b.allowInstanceRestoreStart(id, j.Transaction)
 		if e != nil {
 			return e
 		}
-		fields := strings.Fields(string(proc)[strings.LastIndex(string(proc), ")")+1:])
-		if len(fields) < 20 {
-			return errInstanceRecovery
-		}
-		permit := filepath.Join(instanceRestorePermitRoot, "instance-restore-start-"+id+".json")
-		if e = b.writeJSON(permit, map[string]any{"id": id, "transaction": j.Transaction, "agent_pid": os.Getpid(), "agent_start": fields[19]}, true); e != nil {
-			return e
-		}
-		defer func() { result = errors.Join(result, b.removePrivate(permit)) }()
+		defer func() { result = errors.Join(result, revoke()) }()
 		if c.maintenance != nil {
 			if err = c.maintenance.Close(); err != nil {
 				return err
@@ -481,7 +549,7 @@ func (s *server) runInstanceRestore(ctx context.Context, id string, plan instanc
 	step := func(action string) error {
 		var e error
 		if action == "prepare" && plan.CloneSourceID != "" {
-			_, e = b.switchCloneRestoreStorage(ctx, action, id, plan.CloneSourceID, plan.Metadata.Archive, plan.Fingerprint)
+			_, e = b.switchCloneRestoreStorage(ctx, action, id, plan.CloneSourceID, plan.Metadata.Archive, plan.Fingerprint, plan.CloneInitialization)
 		} else {
 			_, e = b.restoreStorage(ctx, action, id, plan.Metadata.Archive, plan.Fingerprint, running)
 		}
@@ -529,7 +597,11 @@ func (s *server) saveInstanceRestoreResult(id string, result error) {
 		state = "failed"
 		message = "Restore did not complete. Check recovery_required and retry Restore Recovery when required."
 	}
-	if err := instanceRuntimes.writeJSON(instanceRuntimes.backupPath(id, "restore-result"), map[string]any{"state": state, "message": message}, true); err != nil {
+	diagnostic := map[string]any{"state": state, "message": message}
+	if reason := restoreValidationCode(result); reason != "" {
+		diagnostic["reason"] = reason
+	}
+	if err := instanceRuntimes.writeJSON(instanceRuntimes.backupPath(id, "restore-result"), diagnostic, true); err != nil {
 		// Journals remain authoritative if the separate diagnostic cannot be saved.
 		log.Print("Independent restore result could not be persisted")
 	}
@@ -540,6 +612,9 @@ func (c *instanceRestoreClaim) recover(ctx context.Context, id string) (result e
 	j, err := b.restoreJournal(id)
 	if err != nil {
 		return err
+	}
+	if j.UpdateOperation != "" && !restoreTerminal(j.Stage) {
+		return errInstanceRecovery
 	}
 	if restoreTerminal(j.Stage) {
 		return nil

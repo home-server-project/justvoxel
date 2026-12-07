@@ -23,6 +23,58 @@ type instanceTestExit struct{}
 func (instanceTestExit) Error() string { return "mock exit 1" }
 func (instanceTestExit) ExitCode() int { return 1 }
 
+func TestActivationPreservesUnchangedEmptyFirewallEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rules []instanceFirewallRule
+	}{
+		{"empty array", []instanceFirewallRule{}},
+		{"null", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstanceActivationFixture(t)
+			f.activateBoth()
+			b, id := f.backend, f.configs[0].ID
+			ctx := context.Background()
+			record, err := b.readRecord(id)
+			if err != nil || len(record.Firewall) == 0 {
+				t.Fatal("test runtime must have actual firewall rules", err)
+			}
+			// The rules remain present in firewalld and are externally owned.
+			record.Firewall = tc.rules
+			dir, _, _ := b.paths(id)
+			path := filepath.Join(dir, "config.json")
+			if err = b.writeJSON(path, record, true); err != nil {
+				t.Fatal(err)
+			}
+			original, err := b.readPrivate(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := record
+			for _, temporary := range []bool{!record.Runtime.PreserveContent, record.Runtime.PreserveContent} {
+				next := current
+				next.Runtime.PreserveContent = temporary
+				records, err := b.records()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = b.applyVersion(ctx, current, instanceReplaceRecord(records, next), f.snapshot, true); err != nil {
+					t.Fatal(err)
+				}
+				current, err = b.readRecord(id)
+				if err != nil || !reflect.DeepEqual(current.Firewall, tc.rules) {
+					t.Fatal("activation changed exact empty firewall ownership", err)
+				}
+			}
+			restored, err := b.readPrivate(path)
+			if err != nil || instanceHash(restored) != instanceHash(original) {
+				t.Fatal("temporary activation did not restore the exact committed hash", err)
+			}
+		})
+	}
+}
+
 type instanceActivationFixture struct {
 	t           *testing.T
 	backend     *instanceRuntimeBackend
@@ -60,6 +112,9 @@ func newInstanceActivationFixtureFor(t *testing.T, software, version string) *in
 	store, snapshot, configs := instanceRuntimeFixture(t)
 	if software != "" {
 		configs[0].Software = software
+	}
+	if software == "pufferfish" {
+		configs[0].PufferfishBuild = 39
 	}
 	if version != "" {
 		configs[0].Version = version
@@ -236,6 +291,13 @@ func (f *instanceActivationFixture) command(ctx context.Context, command string,
 			f.containers[id] = "exited"
 			return nil, nil
 		}
+		if reflect.DeepEqual(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}) {
+			if f.states[id] != "failed" || f.containers[id] == "running" {
+				f.t.Fatal("reset-failed without quiescent failed service", id)
+			}
+			f.states[id] = "inactive"
+			return nil, nil
+		}
 		if reflect.DeepEqual(args, []string{"--no-block", "start", "--", "minecraft-" + id + ".service"}) {
 			record, err := f.backend.readRecord(id)
 			if errors.Is(err, errInstanceNotFound) {
@@ -398,7 +460,10 @@ func TestInstanceActivationIndependentAndPersistent(t *testing.T) {
 			t.Fatal("unsafe runtime guard")
 		}
 	}
-	restarted := *f.backend
+	restarted := instanceRuntimeBackend{
+		root: f.backend.root, quadlets: f.backend.quadlets, staging: f.backend.staging,
+		store: f.backend.store, command: f.backend.command, snapshot: f.backend.snapshot, pause: f.backend.pause,
+	}
 	records, err := restarted.records()
 	if err != nil || len(records) != 2 {
 		t.Fatal("persistent configured set lost", err)

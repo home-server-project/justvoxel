@@ -8,6 +8,40 @@ reject() {
     if "$@"; then echo 'Unsupported Java server selection was accepted' >&2; exit 1; fi
 }
 
+# Unlisted URLs and unavailable fixtures fail without reaching the network.
+curl() {
+    [[ ${offline:-no} != yes ]] || return 22
+    case "${*: -1}" in
+        https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)
+            printf '%s' '{"latest":{"release":"26.2"},"versions":[{"id":"26.3","type":"snapshot"},{"id":"26.2","type":"release"},{"id":"26.1.1","type":"release"},{"id":"26.1","type":"release"},{"id":"1.21.2","type":"release"},{"id":"1.21.1","type":"release"}]}' ;;
+        https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json)
+            printf '%s' '{"promos":{"1.21.1-recommended":"52.0.28"}}' ;;
+        https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml)
+            printf '%s' '<metadata><versioning><versions><version>21.1.172</version></versions></versioning></metadata>' ;;
+        https://meta.fabricmc.net/v2/versions/loader/1.21.1)
+            printf '%s' '[{"loader":{"version":"0.16.10","stable":true}}]' ;;
+        https://meta.quiltmc.org/v3/versions/loader/1.21.1)
+            printf '%s' '[{"loader":{"version":"0.26.0"}}]' ;;
+        "${expected_url:-}")
+            [[ ${missing_pair:-no} != yes ]] || return 22
+            printf '%s' "${fixture_metadata}" ;;
+        *) return 22 ;;
+    esac
+}
+
+assert_version_discovery() {
+    local MINECRAFT_SERVER_TYPE="$1" expected_version="$2" missing_pair=no
+
+    [[ $(resolve_recommended_server_version) == "${expected_version}" ]]
+    [[ $(resolve_latest_server_version) == "${expected_version}" ]]
+
+    # Keep the release and loader catalogs available while withdrawing the
+    # publisher evidence for the exact game/loader selection.
+    missing_pair=yes
+    reject resolve_recommended_server_version
+    reject resolve_latest_server_version
+}
+
 for software in spigot forge neoforge fabric quilt; do
     validate_server_type "${software}"
     reject server_supports_plugins "${software}"
@@ -40,8 +74,6 @@ for software in spigot forge neoforge fabric quilt; do
     reject validate_java_server_selection "${software}" pinned 1.20.1 "${loader}" "${image}"
     reject validate_java_server_selection "${software}" pinned 26.1 "${loader}" "${image}"
     reject validate_java_server_selection "${software}" pinned 1.21.1 "${loader}" stable
-    reject resolve_latest_server_version
-    reject resolve_recommended_server_version
 done
 server_supports_bukkit_plugins spigot
 reject server_is_mod_loader spigot
@@ -60,31 +92,20 @@ server_allows_in_place_switch paper purpur
 server_allows_in_place_switch purpur paper
 reject server_allows_in_place_switch paper vanilla
 
-# Curl can only return a fixture for the exact reviewed upstream URL. Any
-# fallback request fails. The actual parsers and compatibility checks run here.
-curl() {
-    if [[ ${*: -1} == https://piston-meta.mojang.com/mc/game/version_manifest_v2.json ]]; then
-        [[ ${offline:-no} != yes ]] || return 22
-        printf '%s' '{"versions":[{"id":"1.21.1","type":"release"},{"id":"1.21.2","type":"release"},{"id":"26.1","type":"release"},{"id":"26.1.1","type":"release"},{"id":"26.2","type":"release"},{"id":"26.3","type":"snapshot"}]}'
-        return
-    fi
-    [[ ${*: -1} == "${expected_url}" ]] || { echo 'Unexpected upstream URL' >&2; return 1; }
-    [[ ${offline:-no} != yes && ${missing_pair:-no} != yes ]] || return 22
-    printf '%s' "${metadata}"
-}
 hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 for version in 1.21.1 26.1; do
     expected_url="https://hub.spigotmc.org/versions/${version}.json"
     java_class=65 wrong_class=69
     [[ ${version} != 26.* ]] || { java_class=69 wrong_class=65; }
-    metadata="{\"javaVersions\":[${java_class}],\"refs\":{\"BuildData\":\"${hash}\",\"Bukkit\":\"${hash}\",\"CraftBukkit\":\"${hash}\",\"Spigot\":\"${hash}\"}}"
+    fixture_metadata="{\"javaVersions\":[${java_class}],\"refs\":{\"BuildData\":\"${hash}\",\"Bukkit\":\"${hash}\",\"CraftBukkit\":\"${hash}\",\"Spigot\":\"${hash}\"}}"
     java_server_version_available spigot "${version}" ''
+    if [[ ${version} == 1.21.1 ]]; then assert_version_discovery spigot "${version}"; fi
     missing_pair=yes
     reject java_server_version_available spigot "${version}" ''
     missing_pair=no
-    metadata=${metadata/"[${java_class}]"/"[${wrong_class}]"}
+    fixture_metadata=${fixture_metadata/"[${java_class}]"/"[${wrong_class}]"}
     reject java_server_version_available spigot "${version}" ''
-    metadata='{"refs":{"Spigot":"unverified"}}'
+    fixture_metadata='{"refs":{"Spigot":"unverified"}}'
     reject java_server_version_available spigot "${version}" ''
 done
 
@@ -92,8 +113,9 @@ for version in 1.21.1 26.1; do
     loader=52.0.28
     [[ ${version} != 26.* ]] || loader=62.0.1
     expected_url="https://maven.minecraftforge.net/net/minecraftforge/forge/${version}-${loader}/forge-${version}-${loader}-installer.jar.sha1"
-    metadata=${hash}
+    fixture_metadata=${hash}
     java_server_version_available forge "${version}" "${loader}"
+    if [[ ${version} == 1.21.1 ]]; then assert_version_discovery forge "${version}"; fi
     reject java_server_version_available forge "${version}" "${loader}.999"
     reject java_server_version_available forge 26.2 "${loader}"
     missing_pair=yes
@@ -107,19 +129,20 @@ for version in 1.21.1 26.1 26.1.1; do
         26.1.1) loader=26.1.1.5-beta ;;
     esac
     expected_url="https://maven.neoforged.net/releases/net/neoforged/neoforge/${loader}/neoforge-${loader}-installer.jar.sha1"
-    metadata=${hash}
+    fixture_metadata=${hash}
     java_server_version_available neoforge "${version}" "${loader}"
+    if [[ ${version} == 1.21.1 ]]; then assert_version_discovery neoforge "${version}"; fi
     missing_pair=yes
     reject java_server_version_available neoforge "${version}" "${loader}"
     missing_pair=no
     reject java_server_version_available neoforge 1.21.2 "${loader}"
     reject java_server_version_available neoforge 26.2 "${loader}"
     reject java_server_version_available neoforge "${version}" "${loader}.999"
-    metadata=$'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ninvalid'
+    fixture_metadata=$'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ninvalid'
     reject java_server_version_available neoforge "${version}" "${loader}"
 done
 # A matching artifact checksum cannot override a mismatched game prefix.
-metadata=${hash}
+fixture_metadata=${hash}
 for pair in '26.1 26.1.1.5-beta' '26.1.1 26.1.0.5-beta' '26.1 26.1.5-beta' '26.1 21.1.172'; do
     read -r version loader <<< "${pair}"
     expected_url="https://maven.neoforged.net/releases/net/neoforged/neoforge/${loader}/neoforge-${loader}-installer.jar.sha1"
@@ -138,8 +161,9 @@ for software in fabric quilt; do
             main_class=org.quiltmc.loader.impl.launch.knot.KnotServer
         fi
         loader=${coordinate##*:}
-        metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
+        fixture_metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
         java_server_version_available "${software}" "${version}" "${loader}"
+        if [[ ${version} == 1.21.1 ]]; then assert_version_discovery "${software}" "${version}"; fi
         missing_pair=yes
         reject java_server_version_available "${software}" "${version}" "${loader}"
         missing_pair=no
@@ -147,23 +171,23 @@ for software in fabric quilt; do
         offline=yes
         reject java_server_version_available "${software}" "${version}" "${loader}"
         offline=no
-        metadata="{\"inheritsFrom\":\"1.21.2\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
+        fixture_metadata="{\"inheritsFrom\":\"1.21.2\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
         reject java_server_version_available "${software}" "${version}" "${loader}"
-        metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"another:loader:${loader}\"}]}"
+        fixture_metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"${main_class}\",\"libraries\":[{\"name\":\"another:loader:${loader}\"}]}"
         reject java_server_version_available "${software}" "${version}" "${loader}"
-        metadata='{}'
+        fixture_metadata='{}'
         reject java_server_version_available "${software}" "${version}" "${loader}"
     done
 done
 # Even valid project metadata cannot authorize a missing/non-release game.
 for version in 26.3 26.99; do
     for software in spigot forge neoforge fabric quilt; do
-        loader=0.16.10 metadata=${hash}
+        loader=0.16.10 fixture_metadata=${hash}
         case ${software} in
             spigot)
                 loader=''
                 expected_url="https://hub.spigotmc.org/versions/${version}.json"
-                metadata="{\"javaVersions\":[69],\"refs\":{\"BuildData\":\"${hash}\",\"Bukkit\":\"${hash}\",\"CraftBukkit\":\"${hash}\",\"Spigot\":\"${hash}\"}}"
+                fixture_metadata="{\"javaVersions\":[69],\"refs\":{\"BuildData\":\"${hash}\",\"Bukkit\":\"${hash}\",\"CraftBukkit\":\"${hash}\",\"Spigot\":\"${hash}\"}}"
                 ;;
             forge)
                 expected_url="https://maven.minecraftforge.net/net/minecraftforge/forge/${version}-${loader}/forge-${version}-${loader}-installer.jar.sha1"
@@ -180,10 +204,10 @@ for version in 26.3 26.99; do
                     expected_url="https://meta.quiltmc.org/v3/versions/loader/${version}/${loader}/server/json"
                     coordinate=org.quiltmc:quilt-loader:${loader}
                 fi
-                metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"example.KnotServer\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
+                fixture_metadata="{\"inheritsFrom\":\"${version}\",\"mainClass\":\"example.KnotServer\",\"libraries\":[{\"name\":\"${coordinate}\"}]}"
                 ;;
         esac
         reject java_server_version_available "${software}" "${version}" "${loader}"
     done
 done
-echo 'Java server capability and exact-release fixture checks passed.'
+echo 'Java server capability, version discovery, and exact-release fixture checks passed.'

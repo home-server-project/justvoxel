@@ -55,13 +55,6 @@
 .backup-file-card{grid-template-columns:42px 40px minmax(0,1fr) auto}
 .backup-delete-page-error{margin:.7rem 0 0;padding:.65rem .75rem;border:1px solid #a64c4c;border-radius:8px;background:#5b282833;color:#ffc1b8;font-size:.8rem}
 
-.backup-delete-dialog{width:min(580px,calc(100% - 1.2rem));max-height:min(86vh,760px);padding:0;border:1px solid #3b454e;border-radius:16px;background:#171d22;color:#eef1f4;box-shadow:0 30px 90px #000c}
-.backup-delete-dialog::backdrop{background:#050708b8;backdrop-filter:blur(4px)}
-.backup-delete-dialog-card{padding:1rem}
-.backup-delete-dialog-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding-bottom:.7rem;border-bottom:1px solid #2b333b}
-.backup-delete-dialog-heading h2{margin:.08rem 0 0;font-size:1.2rem}
-.backup-delete-dialog-close{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid #3a454e;border-radius:9px;background:#222a31;color:#eef1f4;font-size:1.45rem;line-height:1}
-.backup-delete-dialog-close:hover,.backup-delete-dialog-close:focus-visible{background:#313c46;border-color:#5c6b76}
 .backup-delete-review-list{display:grid;gap:.35rem;max-height:220px;overflow:auto;margin:.7rem 0;padding:.6rem;border:1px solid #303942;border-radius:9px;background:#10161a}
 .backup-delete-review-item{display:flex;justify-content:space-between;gap:.8rem;padding:.35rem 0;border-bottom:1px solid #252d34;font-size:.76rem}
 .backup-delete-review-item:last-child{border-bottom:0}
@@ -72,8 +65,6 @@
 .backup-delete-dialog label{margin:.8rem 0 0}
 .backup-delete-dialog label code{display:inline-block;margin-left:.25rem;color:#ffbd9f}
 .backup-delete-dialog-error{margin:.75rem 0 0;padding:.65rem .75rem;border:1px solid #a64c4c;border-radius:8px;background:#5b282833;color:#ffc1b8;font-size:.8rem}
-.backup-delete-dialog-actions{justify-content:flex-end}
-.backup-delete-dialog-actions button{min-width:110px}
 
 @media(max-width:700px){
   .backup-command-actions{display:grid;grid-template-columns:1fr 1fr}
@@ -84,14 +75,10 @@
   .backup-file-card{grid-template-columns:42px 36px minmax(0,1fr)}
   .backup-file-status{grid-column:3;justify-self:start}
   .backup-command-actions{grid-template-columns:1fr}
-  .backup-delete-dialog{width:calc(100% - .7rem)}
 }
 @media(prefers-color-scheme:light){
   .backup-file-selectable:hover{background:#eef6f1;border-color:#9fc9ae}
   .backup-file-selectable:has(.backup-file-checkbox:checked){background:#e3f1e8;border-color:#86b99a;box-shadow:inset 0 0 0 1px #b5d3c0}
-  .backup-delete-dialog{background:#fff;border-color:#d9dfe3;color:#1a2025;box-shadow:0 30px 90px #0003}
-  .backup-delete-dialog-heading{border-color:#e2e7ea}
-  .backup-delete-dialog-close{background:#f1f4f6;border-color:#cbd4da;color:#1a2025}
   .backup-delete-review-list{background:#f6f8f9;border-color:#d9dfe3}
   .backup-delete-review-item{border-color:#e2e7ea}
 }
@@ -180,40 +167,24 @@
 .backup-restore-player-confirm{display:flex;align-items:center;gap:.55rem}
 .backup-restore-player-confirm input{margin:0}
 
-.backup-restore-dialog{width:min(580px,calc(100% - 1.2rem));padding:0;border:1px solid #3b454e;border-radius:16px;background:#171d22;color:#eef1f4;box-shadow:0 30px 90px #000c}
-.backup-restore-dialog::backdrop{background:#050708b8;backdrop-filter:blur(4px)}
-.backup-restore-dialog-card{padding:1rem}
-.backup-restore-dialog-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding-bottom:.7rem;border-bottom:1px solid #2b333b}
-.backup-restore-dialog-heading h2{margin:.08rem 0 0;font-size:1.2rem}
-.backup-restore-dialog-close{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid #3a454e;border-radius:9px;background:#222a31;color:#eef1f4;font-size:1.45rem;line-height:1}
 .backup-restore-selected-name{overflow:hidden;margin:.7rem 0;font-size:.78rem;text-overflow:ellipsis}
 .backup-restore-mode{display:flex;align-items:flex-start;gap:.65rem;margin:.5rem 0;padding:.65rem;border:1px solid #303942;border-radius:9px;background:#10161a;cursor:pointer}
 .backup-restore-mode input{width:18px;height:18px;margin:.12rem 0 0;accent-color:#68bd8e}
 .backup-restore-mode span{display:grid;gap:.12rem}
 .backup-restore-mode small{color:#89959e}
-.backup-restore-dialog-actions{justify-content:flex-end}
 
 @media(max-width:760px){.backup-restore-summary{grid-template-columns:1fr 1fr}}
 @media(max-width:560px){.backup-restore-summary{grid-template-columns:1fr}.backup-restore-operation-details{align-items:flex-start;flex-direction:column}}
 @media(prefers-color-scheme:light){
   .backup-restore-progress,.backup-restore-review{background:#fff;border-color:#d9dfe3}
   .backup-restore-operation-details,.backup-restore-summary>div,.backup-restore-safety{background:#f6f8f9;border-color:#d9dfe3}
-  .backup-restore-dialog{background:#fff;border-color:#d9dfe3;color:#1a2025;box-shadow:0 30px 90px #0003}
-  .backup-restore-dialog-heading{border-color:#e2e7ea}
-  .backup-restore-dialog-close{background:#f1f4f6;border-color:#cbd4da;color:#1a2025}
   .backup-restore-mode{background:#f6f8f9;border-color:#d9dfe3}
 }
 
 
 /* Temporary review dialogs used by the Backups workspace. */
-.backup-workflow-review-dialog{width:min(780px,calc(100vw - 1rem));max-height:calc(100dvh - 1rem);padding:0;overflow:hidden;border:1px solid #3b454e;border-radius:16px;background:#171d22;color:#eef1f4;box-shadow:0 30px 90px #000c}
-.backup-workflow-review-dialog::backdrop{background:#050708b8;backdrop-filter:blur(4px)}
-.backup-workflow-review-card{position:relative;max-height:calc(100dvh - 1rem);overflow:auto;padding:1rem}
-.backup-workflow-review-close{position:sticky;top:0;float:right;z-index:2;display:grid;place-items:center;width:36px;height:36px;margin:0 0 .4rem .7rem;padding:0;border:1px solid #3a454e;border-radius:9px;background:#222a31;color:#eef1f4;font-size:1.45rem;line-height:1}
-.backup-workflow-review-close:hover:not(:disabled),.backup-workflow-review-close:focus-visible{background:#313c46;border-color:#5c6b76}
 .backup-workflow-review-dialog .backup-restore-review,.backup-workflow-review-dialog .backup-automatic-review,.backup-workflow-review-dialog .backup-destination-review{clear:both;margin:0;border:0;background:transparent;padding:0}
-@media(max-width:560px){.backup-workflow-review-dialog{width:calc(100vw - .5rem);max-height:calc(100dvh - .5rem);border-radius:12px}.backup-workflow-review-card{max-height:calc(100dvh - .5rem);padding:.8rem}}
-@media(prefers-color-scheme:light){.backup-workflow-review-dialog{background:#fff;border-color:#d9dfe3;color:#1a2025;box-shadow:0 30px 90px #0003}.backup-workflow-review-close{background:#f1f4f6;border-color:#cbd4da;color:#1a2025}.backup-server-filter{color:#596873}.backup-server-filter select{background:#fff;color:#1a2025;border-color:#cbd4da}}
+@media(prefers-color-scheme:light){.backup-server-filter{color:#596873}.backup-server-filter select{background:#fff;color:#1a2025;border-color:#cbd4da}}
 
 /* Compact workspace sections while keeping review and destructive controls visible. */
 .backups-workspace-content{container-type:inline-size;min-width:0;padding-top:0;display:flex;flex-direction:column;min-height:100%;box-sizing:border-box}
@@ -248,8 +219,6 @@
 .backups-workspace-content .backup-destination-form{max-height:min(50dvh,460px);overflow-y:auto;overscroll-behavior:contain}
 .backups-workspace-content .backup-restore-summary{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
 .backups-workspace-content .backup-restore-review .backup-restore-summary{max-height:35dvh;overflow-y:auto;overscroll-behavior:contain}
-.backup-restore-dialog,.backup-delete-dialog{max-height:min(86dvh,760px);overflow-y:auto}
-.backup-restore-dialog-card,.backup-delete-dialog-card{padding:.8rem}
 @container (max-width:800px){
   .backup-automatic-form{grid-template-columns:repeat(2,minmax(0,1fr))!important}
   .backup-automatic-toggle{grid-column:auto}

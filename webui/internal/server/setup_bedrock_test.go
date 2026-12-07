@@ -48,12 +48,18 @@ func TestSimpleNativeBedrockStatesAndReview(t *testing.T) {
 	}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/simple", url.Values{"display_name": {"Bedrock family"}, "game_mode": {"survival"}}))
 	draft, _ := setupDrafts.get(app, "session-token")
+	if draft.Minecraft.ContainerMemory != draft.Defaults.ContainerMemory || draft.Minecraft.JavaMemory != "" {
+		t.Fatalf("simple Bedrock recommendation: %+v", draft.Minecraft)
+	}
 	if draft.CurrentStep != setupReviewStep || draft.Minecraft.Version != "1.26.50.1" || draft.Minecraft.VersionPolicy != "pinned" || draft.Server.BedrockEnabled {
 		t.Fatal("native runtime resolution lost", draft.Minecraft)
 	}
 	request, err := setupPlanRequestFromDraft(draft)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if request.Minecraft.PreferredVersionPolicy != "" || request.Minecraft.VersionPolicy != "pinned" {
+		t.Fatal("native Bedrock acquired a user preference or lost its exact runtime pin", request.Minecraft)
 	}
 	raw, _ := json.Marshal(request)
 	if strings.Contains(string(raw), `"timezone"`) {
@@ -103,6 +109,9 @@ func TestAdvancedNativeBedrockSixStepsAndValidation(t *testing.T) {
 	}
 	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/connections", url.Values{"direction": {"next"}}))
 	resolved, _ := setupDrafts.get(app, "session-token")
+	if resolved.Minecraft.ContainerMemory != resolved.Defaults.ContainerMemory || resolved.Minecraft.JavaMemory != "" {
+		t.Fatal("native Bedrock did not use the shared container recommendation")
+	}
 	if resolved.Minecraft.VersionPolicy != "pinned" || resolved.Minecraft.Version != "1.26.50.1" || resolved.Minecraft.ResolvedVersion != "1.26.50.1" {
 		t.Fatal("native Advanced setup lost its authoritative exact release")
 	}
@@ -118,9 +127,15 @@ func TestAdvancedNativeBedrockSixStepsAndValidation(t *testing.T) {
 	if strings.Count(body, `name="container_memory"`) != 1 || strings.Contains(body, `id="java-memory"`) {
 		t.Fatal("native memory must have exactly one editable memory value")
 	}
-	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/resources", url.Values{"container_memory": {"2G"}, "direction": {"next"}}))
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/resources", url.Values{"container_memory": {"2304M"}, "direction": {"back"}}))
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/connections", url.Values{"direction": {"next"}}))
 	draft, _ := setupDrafts.get(app, "session-token")
-	if draft.CurrentStep != setupStorageStep || draft.Minecraft.JavaMemory != "" || len(setupWizardSteps) != 6 {
+	if draft.Minecraft.ContainerMemory != "2304M" || draft.Minecraft.JavaMemory != "" {
+		t.Fatal("navigation overwrote custom Bedrock memory")
+	}
+	requireAddRedirect(t, addWizardRequest(app, http.MethodPost, "/resources", url.Values{"container_memory": {"2304M"}, "direction": {"next"}}))
+	draft, _ = setupDrafts.get(app, "session-token")
+	if draft.CurrentStep != setupStorageStep || len(setupWizardSteps) != 6 {
 		t.Fatal("native Advanced step progression changed")
 	}
 }
@@ -137,7 +152,7 @@ func TestNativeBedrockContainerMemoryController(t *testing.T) {
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const source = ` + fmt.Sprintf("%q", controller) + `;
-function open(containerOnly, total, other = 0, maximum = "6G") {
+function open(containerOnly, total, maximum = "6G") {
   const input = value => ({value, events: {}, focused: false, focus() { this.focused = true; }, addEventListener(name, fn) { this.events[name] = fn; }});
   const game = containerOnly ? null : input("4G"), max = input(maximum);
   const classes = new Set();
@@ -147,7 +162,7 @@ function open(containerOnly, total, other = 0, maximum = "6G") {
     addEventListener(event, fn) { this.events[event] = fn; },
     classList: {toggle(_, selected) { buttons.find(b => b.dataset.memoryPreset === name).selected = selected; }}
   }));
-  const panel = {dataset: {memoryMode: containerOnly ? "container" : "", systemMemoryMib: String(total), minReserveMib: "1024", recommendedReserveMib: "1536", otherMemoryMib: String(other)}, querySelectorAll() { return buttons; }};
+  const panel = {dataset: {memoryMode: containerOnly ? "container" : "", systemMemoryMib: String(total), minReserveMib: "1024", recommendedReserveMib: "1536"}, querySelectorAll() { return buttons; }};
   const fields = {"java-memory": game, "container-memory": max, "memory-status": status};
   const document = {querySelector(selector) { return selector === "[data-memory-settings]" ? panel : null; }, getElementById(id) { return fields[id] || null; }};
   vm.runInNewContext(source, {document});
@@ -172,15 +187,14 @@ native.click("custom"); assert.equal(native.max.focused, true);
 assert.equal(native.selected(), "custom"); assert.equal(native.max.value, "6G");
 native.max.value = "5G"; native.max.events.input(); assert.equal(native.selected(), "custom");
 native.max.value = "6144M"; native.max.events.change(); assert.equal(native.selected(), "recommended");
-for (const [total, other, max, severity, text] of [
-  [8192, 0, "8G", "danger", "Not enough memory"],
-  [8192, 0, "7G", "warning", "Tight memory configuration"],
-  [8192, 4096, "6G", "warning", "Other configured servers"],
-  [8192, 0, "6G", "", "Memory remaining outside Minecraft"],
-  [8192, 0, "invalid", "warning", "Enter memory"],
-  [0, 0, "2G", "warning", "could not be detected"]
+for (const [total, max, severity, text] of [
+  [8192, "8G", "danger", "Not enough memory"],
+  [8192, "7G", "warning", "Tight memory configuration"],
+  [8192, "6G", "", "Memory remaining outside Minecraft"],
+  [8192, "invalid", "warning", "Enter memory"],
+  [0, "2G", "warning", "could not be detected"]
 ]) {
-  const native = open(true, total, other, max), java = open(false, total, other, max);
+  const native = open(true, total, max), java = open(false, total, max);
   assert.equal(native.status.textContent, java.status.textContent);
   assert(native.status.textContent.includes(text));
   assert.equal(severity ? native.classes.has(severity) : native.classes.size === 0, true);

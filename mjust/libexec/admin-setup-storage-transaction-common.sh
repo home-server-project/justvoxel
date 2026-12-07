@@ -390,6 +390,10 @@ _a53_fstab_lines() {
     awk -v mp="$2" '$0 !~ /^[[:space:]]*#/ && NF >= 2 && $2 == mp {print}' "$1"
 }
 
+_a53_local_fstab_line() {
+    printf 'UUID=%s %s %s noatime,nofail,x-systemd.device-timeout=10s 0 2\n' "$1" "$2" "$3"
+}
+
 _a53_preserve_mount() {
     local object
     object="$(jq -cn --arg point "$1" --arg reason "$2" '{mountpoint:$point,reason:$reason}')" || return 1
@@ -404,7 +408,7 @@ _a53_mount_preserved() {
 # Return success only on positive proof of no foreign references. Unreadable,
 # malformed, or incomplete evidence retains infrastructure, with a durable reason.
 _a53_mount_unused() {
-    local point="$1" uuid="$2" source="$3" root path json targets operation instance_id
+    local point="$1" uuid="$2" source="$3" device="${4:-}" root path json targets operation instance_id fingerprint
     A53_REFERENCE_REASON=uncertain_foreign_evidence
     for root in "${A53_INSTANCES_ROOT}" "${A53_TRANSACTION_ROOT}" "${A53_SETUP_INSTANCE_ROOT}"; do
         [[ ! -L ${root} ]] || return 1
@@ -418,25 +422,29 @@ _a53_mount_unused() {
     done
     for path in "${files[@]}"; do
         [[ -f ${path} && ! -L ${path} && -r ${path} ]] || return 1
-        json="$(cat -- "${path}")" || return 1
+        json="$(_a53_read_foreign_record "${path}")" || return 1
         instance_id="${path%/config.json}"; instance_id="${instance_id##*/}"
         jq -e --arg id "${instance_id}" '.schema_version == 1 and .runtime.id == $id and
           (.storage.root|type == "string") and (.storage.data_path|type == "string")' <<< "${json}" >/dev/null || return 1
-        # Legacy records without backup placement cannot prove backup non-use.
-        targets="$(jq -ce '[.storage,.backups] | if all(.[]; type == "object") then . else error("missing placement") end' <<< "${json}")" || return 1
-        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" || return 1
+        targets="$(jq -c '[.storage]' <<< "${json}")" || return 1
+        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" "${device}" || return 1
+        # Legacy records can identify a data reference even when their backup
+        # placement is inherited. Missing backup evidence still prevents cleanup.
+        targets="$(jq -ce '[.backups | select(type == "object")] | select(length == 1)' <<< "${json}")" || return 1
+        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" "${device}" || return 1
     done
     for path in "${A53_TRANSACTION_ROOT}"/*; do
         [[ -e ${path} || -L ${path} ]] || continue
         [[ ${path} != "${A53_TX_DIR}" ]] || continue
         [[ -d ${path} && ! -L ${path} && -r ${path} && -x ${path} ]] || return 1
         [[ -f ${path}/manifest.json && ! -L ${path}/manifest.json && -r ${path}/manifest.json ]] || return 1
-        json="$(cat -- "${path}/manifest.json")" || return 1
+        json="$(_a53_read_foreign_record "${path}/manifest.json")" || return 1
         operation="${path##*/}"
         jq -e --arg operation "${operation}" '(.schema_version == "v1" or .schema_version == "v2") and .operation_id == $operation and (.phase|type == "string") and (.rollback.state|type == "string")' <<< "${json}" >/dev/null || return 1
         if jq -e '.phase == "storage_rolled_back" and .rollback.state == "succeeded" and .rollback.result == "rolled_back"' <<< "${json}" >/dev/null; then continue; fi
+        if [[ -n ${device} ]] && _a53_storage_setup_completed "${operation}" "${json}"; then continue; fi
         targets="$(jq -ce '[.storage_request.storage,.storage_request.backups] | if all(.[]; type == "object") then . else error("missing request") end' <<< "${json}")" || return 1
-        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" || return 1
+        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" "${device}" || return 1
     done
     # Phase-1 operation-bound provisional evidence is authoritative before its
     # instance config is published. Never interpret friendly names as identity.
@@ -444,41 +452,79 @@ _a53_mount_unused() {
         [[ -e ${path} || -L ${path} ]] || continue
         [[ ${path##*/} != "setup-${A53_OPERATION_ID}.json" ]] || continue
         [[ -f ${path} && ! -L ${path} && -r ${path} ]] || return 1
-        json="$(cat -- "${path}")" || return 1
+        json="$(_a53_read_foreign_record "${path}")" || return 1
         operation="${path##*/setup-}"; operation="${operation%.json}"
         jq -e --arg operation "${operation}" '(.schema == 1 or .schema == 2) and .request.operation_id == $operation and (.rolled_back|type == "boolean")' <<< "${json}" >/dev/null || return 1
         if jq -e '.rolled_back == true' <<< "${json}" >/dev/null; then continue; fi
+        if [[ -n ${device} ]] && fingerprint="$(jq -er 'select(.schema == 1 or .publication.stage == "finalized") |
+            .request.plan_fingerprint' <<< "${json}")" && _a53_setup_succeeded "${operation}" "${fingerprint}"; then
+            continue
+        fi
         targets="$(jq -ce '[.request.storage,.request.backups] | if all(.[]; type == "object") then . else error("missing request") end' <<< "${json}")" || return 1
-        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" || return 1
+        _a53_targets_unused "${targets}" "${point}" "${uuid}" "${source}" "${device}" || return 1
     done
     A53_REFERENCE_REASON=unused
     return 0
 }
 
+_a53_read_foreign_record() {
+    jq -ces 'if length == 1 and (.[0] | type == "object") then .[0] else error("expected one foreign record") end' "$1"
+}
+
+_a53_storage_setup_completed() {
+    local operation="$1" manifest="$2" fingerprint
+    fingerprint="$(jq -er 'select(.phase == "storage_verified" and .rollback.state == "not_started") |
+        .plan_fingerprint' <<< "${manifest}")" || return 1
+    _a53_setup_succeeded "${operation}" "${fingerprint}"
+}
+
+_a53_setup_succeeded() {
+    local operation="$1" fingerprint="$2" journal json
+    [[ ${operation} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ &&
+       ${fingerprint} =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    journal="${A53_TRANSACTION_ROOT%/*}/logs/operations/${operation}.json"
+    [[ -f ${journal} && ! -L ${journal} ]] || return 1
+    json="$(_a53_read_foreign_record "${journal}")" || return 1
+    jq -e --arg id "${operation}" --arg fingerprint "${fingerprint}" '
+        .operation_id == $id and .operation_type == "setup" and .state == "succeeded" and
+        .plan_fingerprint == $fingerprint' <<< "${json}" >/dev/null
+}
+
 _a53_targets_unused() {
-    local targets="$1" point="$2" uuid="$3" source="$4" target_point
+    local targets="$1" point="$2" uuid="$3" source="$4" device="${5:-}" path paths referenced
     jq -e 'type == "array" and all(.[];
         ((.mount_point|type == "string") or (.mount_point == null and .type == "system")) and
-        ((.uuid // "")|type == "string") and ((.source // "")|type == "string") and
-        ((.expected_uuid // "")|type == "string") and ((.expected_source // "")|type == "string") and
-        ((.device // "")|type == "string") and
+        ([.uuid,.source,.expected_uuid,.expected_source,.device,.root,.path,.data_path] |
+          all(.[]; . == null or type == "string")) and
+        ([.mount_point,.root,.path,.data_path] |
+          all(.[]; . == null or (test("[[:space:][:cntrl:]]") | not))) and
         ((.uuid // "") == "" or (.expected_uuid // "") == "" or .uuid == .expected_uuid) and
         ((.source // "") == "" or (.expected_source // "") == "" or .source == .expected_source) and
         (if (.mount_point // "") == "" then
-          ([.uuid,.source,.expected_uuid,.expected_source] | all(.[]; . == null or . == ""))
+          ([.uuid,.source,.expected_uuid,.expected_source,.device] | all(.[]; . == null or . == ""))
         else ((.mount_point|startswith("/")) and
           ([.uuid,.source,.expected_uuid,.expected_source] | any(.[]; type == "string" and length > 0))) end))' <<< "${targets}" >/dev/null || return 1
-    while IFS= read -r target_point; do
-        [[ -z ${target_point} ]] || _a53_resource_path_safe "${target_point}" || return 1
-    done < <(jq -r '.[].mount_point // ""' <<< "${targets}")
-    if jq -e --arg mp "${point}" --arg uuid "${uuid}" --arg source "${source}" 'any(.[];
-        .mount_point == $mp or
+    # Foreign records describe what they use, including system mount points
+    # and paths underneath a mount. Those paths grant no rollback ownership.
+    paths="$(jq -r '[.[] | .mount_point,.root,.path,.data_path] | .[] | select(. != null and . != "")' <<< "${targets}")" || return 1
+    while IFS= read -r path; do
+        [[ -n ${path} ]] || continue
+        [[ ${path} != *[[:space:]]* && $(_a53_normalize_path "${path}") == "${path}" ]] &&
+            { [[ ${path} == / ]] || validate_storage_path "${path}"; } || return 1
+        if [[ -n ${point} ]] && _a53_path_within "${path}" "${point}"; then
+            A53_REFERENCE_REASON=foreign_storage_or_backup_reference
+            return 1
+        fi
+    done <<< "${paths}"
+    referenced="$(jq -r --arg uuid "${uuid}" --arg source "${source}" --arg device "${device}" 'any(.[];
         ($uuid != "" and (.uuid == $uuid or .expected_uuid == $uuid)) or
-        ($source != "" and (.source == $source or .expected_source == $source or .device == $source)))' <<< "${targets}" >/dev/null; then
+        ($source != "" and (.source == $source or .expected_source == $source or .device == $source)) or
+        ($device != "" and (.source == $device or .expected_source == $device or .device == $device)))' <<< "${targets}")" || return 1
+    if [[ ${referenced} == true ]]; then
         A53_REFERENCE_REASON=foreign_storage_or_backup_reference
         return 1
     fi
-    return 0
+    [[ ${referenced} == false ]]
 }
 
 _a53_snapshot_valid() {
@@ -612,7 +658,7 @@ _a53_rollback_fstab_resources() {
         if mountpoint -q -- "${point}"; then failure=1; continue; fi
         jv_storage_remove_entry "${A53_FSTAB}" "${point}" || failure=1
     done < <(jq -c '(if .schema_version == "v2" then .fstab_resources else .legacy_fstab_resources end)[] | select(.action == "created")' "${A53_MANIFEST}")
-    jv_trace_run systemctl daemon-reload >/dev/null 2>&1 || failure=1
+    jv_trace_run systemctl daemon-reload >&2 || failure=1
     (( failure == 0 ))
 }
 
@@ -636,7 +682,7 @@ _a53_restore_retired_entries() {
             return 1
         fi
     done < <(jq -c '.legacy_retired_resources[]?' "${A53_MANIFEST}")
-    jv_trace_run systemctl daemon-reload >/dev/null 2>&1
+    jv_trace_run systemctl daemon-reload >&2
 }
 
 # Revalidate derived compatibility resources on every retry against immutable

@@ -12,6 +12,7 @@ import (
 
 // This capability is bound to one exact publication, never to a Version caller.
 type switchRuntimeApplyKey struct{}
+type switchSourcePublicationKey struct{}
 type switchRuntimeApplyAuthorization struct {
 	previous, next instanceRuntimeRecord
 }
@@ -27,7 +28,7 @@ func switchRuntimeApplyAuthorized(ctx context.Context, previous, next instanceRu
 // A nil plan authorizes restoration only to the original source runtime. Both
 // directions require the cold rollback authority already persisted by Convert.
 func (b *instanceRuntimeBackend) applySwitchRuntime(ctx context.Context, previous instanceRuntimeRecord, records []instanceRuntimeRecord, snapshot minecraftInstanceRuntimeContext, e minecraftSwitchEvidence, plan *minecraftSwitchPlan) error {
-	if b != instanceRuntimes || e.Schema != 1 || (e.OperationID == "" || filepath.Base(e.OperationID) != e.OperationID) ||
+	if b != instanceRuntimes || e.SourceRecord == nil || e.Schema != 1 || (e.OperationID == "" || filepath.Base(e.OperationID) != e.OperationID) ||
 		!switchStructuralPathFromEvidence(e) || e.Action != "convert" || !e.WorldChanged || !validInstanceRestoreArchive(e.ColdArchive) {
 		return errInstanceRecovery
 	}
@@ -50,6 +51,7 @@ func (b *instanceRuntimeBackend) applySwitchRuntime(ctx context.Context, previou
 		p := *plan
 		if !p.Convert || p.InstanceID != e.Source || p.Current != e.SourceRecord.Runtime.Software || previous.Runtime.Software != p.Current ||
 			p.Target != e.Target || next.Runtime.Software != p.Target || p.Version != e.Version || switchWorldRisk(p.Current, p.Target) ||
+			previous.Runtime.PufferfishBuild != e.SourceRecord.Runtime.PufferfishBuild || !switchTargetBuildMatches(next.Runtime, p) ||
 			previous.Runtime.LoaderVersion != e.SourceRecord.Runtime.LoaderVersion ||
 			!operationFingerprintPattern.MatchString(p.Fingerprint) || !instanceSHA256Pattern.MatchString(p.ContentFingerprint) ||
 			p.Runtime.ServerType != p.Target || p.Runtime.Installed != p.Version || p.Runtime.SelectedCandidate != p.Version || !p.Runtime.ServerSupported ||
@@ -63,6 +65,7 @@ func (b *instanceRuntimeBackend) applySwitchRuntime(ctx context.Context, previou
 				return errInstanceRecovery
 			}
 		}
+		ctx = switchTargetSoftwareContext(ctx, next.Runtime)
 	} else {
 		original := e.SourceRecord.Runtime
 		original.Version, original.PreserveContent = e.Version, true
@@ -79,10 +82,14 @@ func (b *instanceRuntimeBackend) applySwitchRuntime(ctx context.Context, previou
 
 // New Switch directions compose the same cold backup, runtime publication and
 // archive restore operations. Ordinary Version maintenance is unchanged.
-func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvidence, p minecraftSwitchPlan, lock *pluginMaintenanceLock) error {
+func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchEvidence, p minecraftSwitchPlan, lock *pluginMaintenanceLock, request minecraftSwitchRequest) error {
 	b := instanceRuntimes
-	if !p.Convert || switchWorldRisk(p.Current, p.Target) {
+	if e.SourceRecord == nil || !p.Convert || switchWorldRisk(p.Current, p.Target) {
 		return errInstanceID
+	}
+	next, snapshot, err := b.prepareSwitchTarget(ctx, *e.SourceRecord, p, false)
+	if err != nil {
+		return err
 	}
 	if _, err := b.backupStorage(ctx, "preflight", e.Source); err != nil {
 		return err
@@ -132,63 +139,84 @@ func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchE
 	if added != 1 {
 		return errInstanceRecovery
 	}
+	if _, err = b.inspectSwitchColdArchive(ctx, *e); err != nil {
+		return err
+	}
 	record, err := b.readRecord(e.Source)
 	if err != nil {
 		return err
 	}
-	content, hash, err := switchContentEvidence(ctx, record, p.Target, p.Version)
+	_, hash, err := switchContentEvidence(ctx, record, "", p.Version)
 	if err != nil || hash != p.ContentFingerprint {
-		return instanceRuntimeFailure("Plugins & Mods changed; review Switch again.")
+		return switchFailure("review_content_inventory_changed", instanceRuntimeFailure("Plugins & Mods changed; review Switch again."))
 	}
-	for _, item := range content {
-		if item.Compatibility != "verified" {
-			return errInstanceRecovery
+	if p.Current == "leaf" {
+		if err = verifySwitchLeafWorld(record.Storage.DataPath); err != nil {
+			return err
 		}
 	}
+	if p.Runtime.CrossplayEnabled {
+		if err = b.verifySwitchPaperCrossplay(ctx, record, p.ManagedArtifacts); err != nil {
+			return err
+		}
+	}
+	var stoppedWorldFingerprint string
 	if switchNeedsWorldMove(p.Current, p.Target) {
 		moves, layoutErr := inspectSwitchWorld(record.Storage.DataPath, p.Version)
-		if layoutErr != nil || instanceHash(mustSwitchJSON(moves)) != p.WorldFingerprint {
-			return errInstanceRecovery
+		if layoutErr != nil || !switchWorldLayoutMatches(p.WorldFingerprint, moves) {
+			return switchFailure("review_world_evidence_changed", layoutErr)
 		}
+		stoppedWorldFingerprint = switchWorldLayoutFingerprint(moves)
+	}
+	if p.Target == "pufferfish" {
+		if err = verifySwitchPufferfishCache(record.Storage.DataPath); err != nil {
+			return err
+		}
+	}
+	if err = verifySwitchLeafCache(record.Storage.DataPath, p); err != nil {
+		return err
 	}
 	// Persist rollback authority BEFORE any target can modify world data.
 	e.WorldChanged, e.Stage = true, "converting_world"
 	if err = saveSwitchEvidence(*e); err != nil {
 		return err
 	}
-	if switchNeedsWorldMove(p.Current, p.Target) {
-		if err = transformSwitchWorld(record.Storage.DataPath, p.Version); err != nil {
+	if stoppedWorldFingerprint != "" {
+		if err = transformSwitchWorld(record.Storage.DataPath, p.Version, stoppedWorldFingerprint); err != nil {
 			return err
 		}
-	}
-	next := record
-	next.Runtime.Software, next.Runtime.VersionPolicy, next.Runtime.Version = p.Target, "pinned", p.Version
-	next.Runtime.LoaderVersion, next.Runtime.ImageTag, next.Runtime.ImageDigest = p.Runtime.LoaderVersion, p.Runtime.ImageTag, p.RuntimeDigest
-	next.Runtime.BedrockEnabled = p.Runtime.CrossplayEnabled
-	channel, err := b.command(ctx, instanceRuntimeHelper, "channel", p.Target, p.Version, "pinned")
-	if err != nil {
-		return err
-	}
-	next.Runtime.PaperChannel = strings.TrimSpace(string(channel))
-	snapshot, _, _, err := b.snapshot(ctx)
-	if err != nil {
-		return err
 	}
 	records, err := b.records()
 	if err != nil {
 		return err
 	}
 	if err = b.applySwitchRuntime(ctx, record, instanceReplaceRecord(records, next), snapshot, *e, &p); err != nil {
-		return err
+		return switchFailure("target_runtime_publication_failed", err)
 	}
-	if err = lock.start(ctx, e.Source); err != nil {
-		return err
+	startContent := ""
+	if p.Target == "neoforge" {
+		startContent, err = currentSwitchCloneContentFingerprint(next.Storage.DataPath)
+		if err != nil {
+			return switchFailure("target_content_inventory_unverified", err)
+		}
 	}
-	if err = verifyPluginRuntime(ctx, e.Source, p.Version); err != nil {
+	session, err := s.startSwitchTarget(ctx, *e, p, lock, next, e.ColdArchive, startContent, request)
+	if err != nil {
 		return err
 	}
 	if err = b.verifySwitchTargetImage(ctx, e.Source, p); err != nil {
 		return err
+	}
+	if err = verifyReviewedSwitchLeaf(next.Storage.DataPath, p); err != nil {
+		return err
+	}
+	if err = b.verifySwitchStartupSession(ctx, next, session); err != nil {
+		return err
+	}
+	if p.Runtime.CrossplayEnabled {
+		if err = b.verifySwitchPaperCrossplay(ctx, next, p.ManagedArtifacts); err != nil {
+			return errors.Join(err, &pluginRuntimeVerificationError{switchStatus: switchVerificationCrossplay})
+		}
 	}
 	if !e.OriginallyRunning {
 		if err = b.actionWithWarnings(ctx, e.Source, "stop", true); err != nil {
@@ -211,13 +239,19 @@ func (s *server) convertMinecraftSwitch(ctx context.Context, e *minecraftSwitchE
 
 func (b *instanceRuntimeBackend) verifySwitchTargetImage(ctx context.Context, id string, p minecraftSwitchPlan) error {
 	record, err := b.readRecord(id)
-	if err != nil || record.Runtime.Software != p.Target || record.Runtime.Version != p.Version || record.Runtime.ImageDigest != p.RuntimeDigest {
-		return errInstanceRecovery
+	if err != nil || record.Runtime.Software != p.Target || record.Runtime.ID != id || record.Runtime.Version != p.Version || record.Runtime.ImageDigest != p.RuntimeDigest ||
+		record.Runtime.ImageTag != p.Runtime.ImageTag || record.Runtime.LoaderVersion != p.Runtime.LoaderVersion ||
+		!switchTargetBuildMatches(record.Runtime, p) || record.Runtime.BedrockEnabled != p.Runtime.CrossplayEnabled ||
+		!record.Runtime.PreserveContent || record.Runtime.VersionPolicy != "pinned" {
+		return errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationConfiguration})
+	}
+	if err = b.verifyLive(record); err != nil {
+		return errors.Join(err, &pluginRuntimeVerificationError{switchStatus: switchVerificationConfiguration})
 	}
 	expected, e1 := b.command(ctx, "podman", "image", "inspect", instanceRuntimeImage(record.Runtime), "--format", "{{.Id}}")
 	actual, e2 := b.command(ctx, "podman", "inspect", "minecraft-"+id, "--format", "{{.Image}}")
 	if e1 != nil || e2 != nil || strings.TrimSpace(string(expected)) == "" || strings.TrimSpace(string(expected)) != strings.TrimSpace(string(actual)) {
-		return errInstanceRecovery
+		return errors.Join(errInstanceRecovery, &pluginRuntimeVerificationError{switchStatus: switchVerificationImage})
 	}
 	return nil
 }
@@ -251,10 +285,9 @@ func (s *server) restoreSwitchWorld(ctx context.Context, e *minecraftSwitchEvide
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	out, err := b.restoreStorage(ctx, "plan", e.Source, e.ColdArchive, "", false)
-	var inspection instanceRestoreInspection
-	if err != nil || instanceDecode(out, &inspection) != nil || inspection.Metadata.ID != e.Source || inspection.Metadata.Software != e.SourceRecord.Runtime.Software || inspection.Metadata.Version != e.Version || inspection.Metadata.Archive != e.ColdArchive || inspection.Integrity != "verified" || !instanceSHA256Pattern.MatchString(inspection.Fingerprint) {
-		return errInstanceRecovery
+	inspection, err := b.inspectSwitchColdArchive(ctx, *e)
+	if err != nil {
+		return err
 	}
 	plan := instanceRestorePlan{instanceRestoreInspection: inspection, RuntimeState: "stopped"}
 	if err = s.runInstanceRestore(ctx, e.Source, plan, claim); err != nil {
@@ -262,6 +295,15 @@ func (s *server) restoreSwitchWorld(ctx context.Context, e *minecraftSwitchEvide
 	}
 	e.WorldChanged = false
 	return saveSwitchEvidence(*e)
+}
+
+func (b *instanceRuntimeBackend) inspectSwitchColdArchive(ctx context.Context, e minecraftSwitchEvidence) (instanceRestoreInspection, error) {
+	out, err := b.restoreStorage(ctx, "plan", e.Source, e.ColdArchive, "", false)
+	var inspection instanceRestoreInspection
+	if err != nil || instanceDecode(out, &inspection) != nil || inspection.Metadata.ID != e.Source || inspection.Metadata.Software != e.SourceRecord.Runtime.Software || inspection.Metadata.Version != e.Version || inspection.Metadata.Archive != e.ColdArchive || inspection.Integrity != "verified" || !instanceSHA256Pattern.MatchString(inspection.Fingerprint) {
+		return inspection, instanceRuntimeFailure("The exact-version cold rollback archive could not be verified.")
+	}
+	return inspection, nil
 }
 
 // Only terminal evidence belonging to the journal captured before this Switch,

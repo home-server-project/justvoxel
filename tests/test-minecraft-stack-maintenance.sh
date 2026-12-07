@@ -45,6 +45,25 @@ install() {
 minecraft_image_ref() { printf 'docker.io/itzg/minecraft-server:%s' "${MINECRAFT_IMAGE_TAG}"; }
 jv_remote_platform_digest() { printf 'sha256:%064d' 1; }
 podman() {
+    if [[ ${VERIFY_LEAF:-no} == yes && $* == 'exec minecraft-jv-fixture1 rcon-cli '* ]]; then
+        [[ $(cat "${FIXTURE}/service") == active ]] || return 1
+        case "$4" in
+            version)
+                if [[ -e ${FIXTURE}/rollback-started ]]; then
+                    printf 'rollback\n' >> "${FIXTURE}/leaf-probes"
+                else
+                    printf 'candidate\n' >> "${FIXTURE}/leaf-probes"
+                    if [[ ${WRONG_LEAF_CANDIDATE:-no} == yes ]]; then
+                        printf '%s\n' 'This server is running Leaf version 26.30-39-ver/26.30@dde98e9 (Implementing API version 26.3.build.39-alpha)'
+                        return
+                    fi
+                fi
+                cat "${FIXTURE}/leaf-banner"
+                return ;;
+            plugins) printf '%s\n' 'Plugins (3): Geyser-Spigot, floodgate, ViaVersion'; return ;;
+            'geyser version') printf '%s\n' 'This server is running Geyser version 2.12.1-b1318'; return ;;
+        esac
+    fi
     if [[ ${IMAGE_CHANGE:-no} == yes ]]; then
         case "$1 $2" in
             'pull docker.io/itzg/minecraft-server@sha256:'*) : > "${FIXTURE}/pulled"; printf '%s\n' "$*" >> "${FIXTURE}/podman-actions"; return ;;
@@ -72,7 +91,27 @@ podman() {
 systemctl() {
     if [[ $1 == is-active ]]; then [[ $(cat "${FIXTURE}/service") == active ]]; return; fi
     if [[ $1 == stop ]]; then printf stopped > "${FIXTURE}/service"; printf stop >> "${FIXTURE}/actions"; return 0; fi
-    if [[ $1 == start ]]; then printf active > "${FIXTURE}/service"; printf start >> "${FIXTURE}/actions";
+    if [[ $1 == start ]]; then
+        if [[ ${CHECK_HANDOFF:-no} == yes ]]; then
+            local phase=candidate lock rc
+            [[ ! -e ${FIXTURE}/rollback-started ]] || phase=rollback
+            # Model ExecStartPre with its own open description of the real lock.
+            flock -w 1 "${FIXTURE}/lock" true || return 90
+            for lock in setup restore data-migration server-migration; do
+                rc=0
+                flock -n -E 42 "${FIXTURE}/${lock}.lock" true || rc=$?
+                [[ ${rc} == 42 ]] || return 91
+            done
+            printf '%s\n' "${phase}" >> "${FIXTURE}/startup-handoffs"
+            if [[ ${BLOCK_REACQUIRE:-} == "${phase}" ]]; then
+                # A separate open description holds the lock past the worker's
+                # reacquire deadline and is closed when the fixture worker exits.
+                exec {fixture_blocker}>>"${FIXTURE}/lock"
+                flock -n "${fixture_blocker}" || return 92
+            fi
+            if [[ ${FAIL_CANDIDATE_START:-no} == yes && ${phase} == candidate ]]; then return 23; fi
+        fi
+        printf active > "${FIXTURE}/service"; printf start >> "${FIXTURE}/actions"
         if [[ ${IMAGE_CHANGE:-no} == yes ]]; then
             # Start the published digest, independently of its channel alias.
             podman image inspect "$(cat "${FIXTURE}/published-image-ref")" --format '{{.Id}}' > "${FIXTURE}/running-image" || return 1
@@ -140,8 +179,14 @@ STUB
 cat > "${fixture_dir}/verify" <<'STUB'
 #!/usr/bin/bash
 [[ $# == 3 && $1 == --instance && $2 == jv-fixture1 ]] || exit 1
+if [[ ${VERIFY_LEAF:-no} == yes ]]; then exec bash "${FIXTURE}/verify-real" "$@"; fi
 shift 2
 [[ $1 == 26.2 && $(cat "${FIXTURE}/service") == active ]] || exit 1
+if [[ ${CHECK_HANDOFF:-no} == yes ]]; then
+    rc=0
+    flock -n -E 42 "${FIXTURE}/lock" true || rc=$?
+    [[ ${rc} == 42 ]] || exit 93
+fi
 if [[ ${IMAGE_CHANGE:-no} == yes && $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == old-geyser && $(cat "${DATA_PATH}/plugins/floodgate-spigot.jar") == old-floodgate ]]; then
     # Verify the restored runtime separately from an injected new-runtime failure.
     [[ $(cat "${FIXTURE}/running-image") == old-image && $(cat "${FIXTURE}/software") == paper ]] || exit 1
@@ -168,6 +213,10 @@ jv_load_instance() {
     BEDROCK_ENABLED="${BEDROCK_ENABLED-yes}"
     BEDROCK_MANAGED_PLUGINS="${BEDROCK_MANAGED_PLUGINS-yes}"
     DATA_PATH="${DATA_PATH-${FIXTURE}/data}"
+    if [[ ${VERIFY_LEAF:-no} == yes && -f ${FIXTURE}/version ]]; then
+        MINECRAFT_SERVER_TYPE="$(cat "${FIXTURE}/software")"
+        MINECRAFT_VERSION="$(cat "${FIXTURE}/version")"
+    fi
     JV_INSTANCE_IMAGE_DIGEST="$(printf 'sha256:%064d' 1)"
     # IMAGE_CHANGE proposes digest 1 against the still-committed digest 2.
     # Target software/channel arguments must never change this loaded identity.
@@ -190,12 +239,20 @@ case "$1" in
         [[ $# == 7 && $7 =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
         MINECRAFT_SERVER_TYPE=$3 MINECRAFT_IMAGE_TAG=$4 MINECRAFT_VERSION=$5 MINECRAFT_VERSION_MODE=$6
         JV_UPDATE_IMAGE_DIGEST=$7
+        printf '%s' "$6" > "${FIXTURE}/published-policy"
         fixture_publish ;;
+    instance-version-preference-publish)
+        [[ $# == 6 && $4 == 26.2 && $5 == pinned ]] || exit 1
+        case "$6:$3" in stable:latest|java25-jdk:recommended|java25-jdk:latest|java25-jdk:pinned) ;; *) exit 1 ;; esac
+        printf '%s' "$3" > "${FIXTURE}/saved-preference" ;;
     *) exit 1 ;;
 esac
 STUB
 chmod +x "${fixture_dir}/agent"
 sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
+sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|^    source /usr/libexec/justvoxel/mjust/instance-context.sh$|    source ${fixture_dir}/context.sh|" \
+    "${repo_root}/mjust/libexec/verify-minecraft-stack" > "${fixture_dir}/verify-real"
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     -e "s|^source /usr/libexec/justvoxel/mjust/instance-context.sh$|source ${fixture_dir}/context.sh|" \
@@ -239,10 +296,66 @@ reset_runtime() {
     rm -f -- "${fixture_dir}/actions" "${fixture_dir}/podman-actions" "${fixture_dir}/config-actions" "${fixture_dir}/version" "${fixture_dir}/downloads" "${fixture_dir}/rollback-started" "${fixture_dir}/status-read" "${fixture_dir}/image-tag" "${fixture_dir}/pulled" "${fixture_dir}/render-failed"
     printf old-image > "${fixture_dir}/running-image"
     rm -f -- "${fixture_dir}/state-install" "${fixture_dir}/image-removed"
+    rm -f -- "${fixture_dir}/startup-handoffs"
 }
 assert_preserved() {
     [[ $(sha256sum "${DATA_PATH}/plugins/KeepMe.jar" "${DATA_PATH}/plugins/Geyser-Spigot/config.yml" "${DATA_PATH}/plugins/floodgate/config.yml" "${DATA_PATH}/plugins/floodgate/key.pem" "${DATA_PATH}/plugins/ViaVersion/config.yml") == "${preserved}" ]]
 }
+# Candidate verification runs with the runtime lock, and a stopped server
+# returns to stopped after the temporary verification startup.
+for initial in active stopped; do
+    reset_runtime "${initial}"
+    CHECK_HANDOFF=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+    [[ $(cat "${fixture_dir}/service") == "${initial}" ]]
+    [[ $(cat "${fixture_dir}/actions") == *startverified* ]]
+done
+# Model the Agent's four retained locks and their inherited descriptors.
+reset_runtime active
+(
+    exec 10>>"${fixture_dir}/setup.lock" 11>>"${fixture_dir}/restore.lock" \
+        12>>"${fixture_dir}/data-migration.lock" 13>>"${fixture_dir}/server-migration.lock"
+    flock -n 10 && flock -n 11 && flock -n 12 && flock -n 13
+    if bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"; then
+        echo 'A direct update bypassed the Agent operation reservation' >&2; exit 1
+    fi
+    [[ ! -e ${fixture_dir}/status-read && ! -e ${fixture_dir}/actions ]]
+    CHECK_HANDOFF=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" 3>&10 4>&11 5>&12 6>&13
+    [[ $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+    [[ $(cat "${fixture_dir}/actions") == *startverified* ]]
+    rc=0
+    flock -n -E 42 "${fixture_dir}/setup.lock" true || rc=$?
+    [[ ${rc} == 42 ]]
+)
+# Keep the original systemctl status after a separately verified rollback.
+reset_runtime active
+rc=0
+IMAGE_CHANGE=yes CHECK_HANDOFF=yes FAIL_CANDIDATE_START=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+[[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == $'candidate\nrollback' ]]
+[[ $(cat "${fixture_dir}/actions") == *startrollback-verified && $(cat "${fixture_dir}/service") == active ]]
+[[ $(cat "${fixture_dir}/running-image") == old-image ]]
+grep -Fq 'Minecraft candidate startup failed (exit 23).' "${fixture_dir}/output"
+! grep -q 'operation requires attention' "${fixture_dir}/output"
+assert_preserved
+
+for phase in candidate rollback; do
+    reset_runtime active
+    rc=0
+    IMAGE_CHANGE=yes CHECK_HANDOFF=yes FAIL_CANDIDATE_START=yes BLOCK_REACQUIRE="${phase}" bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+    grep -Fq 'Unable to reacquire maintenance lock; operation requires attention.' "${fixture_dir}/output"
+    if [[ ${phase} == candidate ]]; then
+        [[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == candidate ]]
+        [[ $(cat "${fixture_dir}/actions") == backuprender && ! -e ${fixture_dir}/rollback-started ]]
+        [[ $(cat "${fixture_dir}/config-actions") == config ]]
+    else
+        [[ ${rc} == 23 && $(cat "${fixture_dir}/startup-handoffs") == $'candidate\nrollback' ]]
+        [[ $(cat "${fixture_dir}/actions") == backuprenderstoprenderstart ]]
+        [[ $(cat "${fixture_dir}/config-actions") == configconfig ]]
+    fi
+    ! grep -q 'maintenance completed' "${fixture_dir}/output"
+    flock -n "${fixture_dir}/lock" true
+    assert_preserved
+done
 for initial in active stopped; do
     reset_runtime "${initial}"
     bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}"
@@ -348,8 +461,48 @@ for initial in active stopped; do
     grep -q 'operation requires attention' "${fixture_dir}/output"
     ! grep -q 'maintenance completed' "${fixture_dir}/output"
 done
+# A reviewed preference is committed only after successful runtime verification.
+for outcome in success cancelled failed; do
+    reset_runtime active
+    printf recommended > "${fixture_dir}/saved-preference"
+    case "${outcome}" in
+        success) MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"
+            [[ $(cat "${fixture_dir}/saved-preference") == latest ]] ;;
+        cancelled|failed)
+            if [[ ${outcome} == cancelled ]]; then scenario='PLAYERS=There are 2 of a max of 10 players online'; else scenario=FAIL_VERIFY=yes; fi
+            if env "${scenario}" MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"; then exit 1; fi
+            [[ $(cat "${fixture_dir}/saved-preference") == recommended ]] ;;
+    esac
+done
 # Verified identical-image channel changes never back up, stop, start, or pull.
 jq '.runtime_update_required=false | .geyser_state="up_to_date" | .floodgate_state="up_to_date"' "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+reset_runtime stopped
+MINECRAFT_VERSION_MODE=pinned bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy latest --reviewed-stack "${fingerprint}"
+[[ $(cat "${fixture_dir}/saved-preference") == latest && ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/actions ]]
+for preference in recommended latest pinned; do
+    reset_runtime stopped
+    MINECRAFT_SERVER_TYPE=spigot MINECRAFT_IMAGE_TAG=java25-jdk MINECRAFT_VERSION_MODE=pinned \
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy "${preference}" --version 26.2 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/saved-preference") == "${preference}" && $(cat "${fixture_dir}/service") == stopped ]]
+    [[ ! -e ${fixture_dir}/actions && ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/downloads ]]
+    assert_preserved
+done
+cp "${fixture_dir}/plan.json" "${fixture_dir}/preference-only-plan"
+for preference in recommended latest pinned; do
+    reset_runtime active
+    jq '.runtime_update_required=true | .geyser_state="updates_available" | .floodgate_state="up_to_date"' "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+    cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+    floodgate_hash="$(sha256sum "${DATA_PATH}/plugins/floodgate-spigot.jar")"
+    MINECRAFT_SERVER_TYPE=spigot MINECRAFT_IMAGE_TAG=java25-jdk MINECRAFT_VERSION_MODE=pinned \
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --save-version-preference --policy "${preference}" --version 26.2 --reviewed-stack "${fingerprint}"
+    [[ $(cat "${fixture_dir}/saved-preference") == "${preference}" && $(cat "${fixture_dir}/service") == active ]]
+    [[ $(cat "${fixture_dir}/published-policy") == pinned && $(cat "${fixture_dir}/version") == 26.2 ]]
+    [[ $(cat "${fixture_dir}/image-tag") == java25-jdk && $(cat "${fixture_dir}/published-image-ref") == "docker.io/itzg/minecraft-server@${digest}" ]]
+    [[ $(cat "${fixture_dir}/actions") == backuprenderstartverified && $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == geyser ]]
+    [[ $(sha256sum "${DATA_PATH}/plugins/floodgate-spigot.jar") == "${floodgate_hash}" ]]
+    assert_preserved
+done
+mv "${fixture_dir}/preference-only-plan" "${fixture_dir}/plan.json"
 for initial in active stopped; do
     reset_runtime "${initial}"
     # The current managed pair is already verified in this scenario.
@@ -388,7 +541,7 @@ if bash "${fixture_dir}/backend" --instance jv-fixture1 --image-tag '../bad' --r
 )
 
 # Per-instance rollback records preserve shared images, including stopped siblings.
-sed -n "/^candidate_previous_id=''/,/^rm -rf --/p" "${repo_root}/mjust/libexec/update-minecraft-backend" | sed '$d' > "${fixture_dir}/image-policy"
+sed -n "/^candidate_previous_id=''/,/^if \[\[ .*save_version_preference/p" "${repo_root}/mjust/libexec/update-minecraft-backend" | sed '$d' > "${fixture_dir}/image-policy"
 for older in older-image previous-image new-image; do
     for used in no yes; do
         (
@@ -525,3 +678,43 @@ if PLAYERS='There are 2 of a max of 10 players online' bash "${fixture_dir}/back
 [[ ! -e ${fixture_dir}/config-actions && ! -e ${fixture_dir}/actions ]]
 bash "${fixture_dir}/backend" --instance jv-fixture1 --image-tag latest --reviewed-stack "${fingerprint}" --confirm-players
 [[ $(cat "${fixture_dir}/image-tag") == latest ]]
+
+# Exercise the real verifier for a Leaf Geyser update on the same Minecraft version.
+(
+    export VERIFY_LEAF=yes MINECRAFT_SERVER_TYPE=leaf MINECRAFT_VERSION=26.3
+    leaf_banner='This server is running Leaf version 26.3-39-ver/26.3@dde98e9 (2026-11-27T21:38:20Z) (Implementing API version 26.3.build.39-alpha)'
+    printf '%s\n' "${leaf_banner}" > "${fixture_dir}/leaf-banner"
+    printf 'auth-type: floodgate\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
+    jq '.installed="26.3" | .selected_candidate="26.3" | .image_tag="stable" | .floodgate_state="up_to_date"' \
+        "${fixture_dir}/actionable.json" > "${fixture_dir}/plan.json"
+
+    for initial in active stopped; do
+        reset_runtime "${initial}"
+        cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+        rm -f "${fixture_dir}/leaf-probes"
+        bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1
+        [[ $(cat "${fixture_dir}/leaf-probes") == candidate && $(cat "${fixture_dir}/service") == "${initial}" ]]
+        grep -Fxq "Minecraft version: ${leaf_banner}" "${fixture_dir}/output"
+        grep -q 'maintenance completed and runtime verified' "${fixture_dir}/output"
+        [[ $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == geyser ]]
+
+        reset_runtime "${initial}"
+        cp "${fixture_dir}/floodgate.jar" "${DATA_PATH}/plugins/floodgate-spigot.jar"
+        rm -f "${fixture_dir}/leaf-probes"
+        rc=0
+        WRONG_LEAF_CANDIDATE=yes bash "${fixture_dir}/backend" --instance jv-fixture1 --reviewed-stack "${fingerprint}" > "${fixture_dir}/output" 2>&1 || rc=$?
+        [[ ${rc} == 1 && $(cat "${fixture_dir}/service") == "${initial}" ]]
+        grep -Fxq 'ERROR: Minecraft is not running the selected game version.' "${fixture_dir}/output"
+        grep -Fxq 'ERROR: Candidate Minecraft runtime verification failed.' "${fixture_dir}/output"
+        grep -Fxq 'Starting previous Minecraft runtime recovery.' "${fixture_dir}/output"
+        ! grep -Eq 'operation requires attention|maintenance completed' "${fixture_dir}/output"
+        if [[ ${initial} == active ]]; then
+            [[ $(cat "${fixture_dir}/leaf-probes") == $'candidate\nrollback' ]]
+            grep -Fxq "Minecraft version: ${leaf_banner}" "${fixture_dir}/output"
+        else
+            [[ $(cat "${fixture_dir}/leaf-probes") == candidate ]]
+        fi
+        [[ $(cat "${DATA_PATH}/plugins/Geyser-Spigot.jar") == old-geyser ]]
+        cmp -s "${DATA_PATH}/plugins/floodgate-spigot.jar" "${fixture_dir}/floodgate.jar"
+    done
+)

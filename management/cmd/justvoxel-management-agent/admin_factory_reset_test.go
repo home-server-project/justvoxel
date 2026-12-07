@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -160,7 +163,7 @@ func TestAdminFactoryResetApplySystemModeDoesNotRequireDuplicatePassword(t *test
 
 	oldWorker := startFactoryResetWorker
 	defer func() { startFactoryResetWorker = oldWorker }()
-	startFactoryResetWorker = func(_ *server, _ string, _ string) {}
+	startFactoryResetWorker = func(_ *server, _ string, _ string, _ bool) {}
 
 	s := surfaceTestServer(t, roleAdministrator)
 	store := openTestOperationStore(t)
@@ -193,7 +196,7 @@ func TestAdminFactoryResetApplyCreatesQueuedOperationFromExactPlan(t *testing.T)
 	oldWorker := startFactoryResetWorker
 	defer func() { startFactoryResetWorker = oldWorker }()
 	workerCalls := 0
-	startFactoryResetWorker = func(_ *server, _ string, fingerprint string) {
+	startFactoryResetWorker = func(_ *server, _ string, fingerprint string, _ bool) {
 		workerCalls++
 		if fingerprint != exactFactoryResetFingerprint(t) {
 			t.Fatalf("worker fingerprint = %q", fingerprint)
@@ -319,7 +322,23 @@ func TestAdminFactoryResetApplySameFingerprintReconnectsWithoutPasswordOrPlannin
 }
 
 func TestExecuteFactoryResetReturnsToFreshFirstUseState(t *testing.T) {
-	useEmptyFactoryResetRuntime(t)
+	f := newFactoryResetFixture(t, 2)
+	b := f.x.b
+	r := &f.x.records[0]
+	r.Runtime = nativeBedrockFixture(r.Runtime)
+	publishResetFixtureRecord(t, f.x, r, true)
+	f.x.states[r.Runtime.ID] = "running"
+	response := "There are 0/20 players online"
+	mockResetBedrockPlayers(t, b, r.Runtime.ID, &response)
+	// Model configuration removal by the shared helper inside the fixture only.
+	network := filepath.Join(t.TempDir(), "minecraft-network")
+	if err := os.MkdirAll(filepath.Join(network, "velocity"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.networkRoot = network
+	if err := b.writeJSON(filepath.Join(network, "state.json"), networkDefaultState(), false); err != nil {
+		t.Fatal(err)
+	}
 	useTestMinecraftInstances(t)
 	oldHelper := runAdminFactoryResetHelper
 	defer func() { runAdminFactoryResetHelper = oldHelper }()
@@ -328,6 +347,9 @@ func TestExecuteFactoryResetReturnsToFreshFirstUseState(t *testing.T) {
 			return []byte(validFactoryResetPlanHelper), nil
 		}
 		if len(args) == 2 && args[0] == "apply" && args[1] == "--confirm-players" {
+			if err := os.RemoveAll(network); err != nil {
+				t.Fatal(err)
+			}
 			return []byte(`{"ok":true,"schema_version":"v1","mode":"factory","minecraft_was_configured":true,"data_path":"/var/lib/justvoxel/minecraft","data_scope":"internal","data_action":"delete","backup_path":"/var/lib/justvoxel/backups","backup_scope":"internal","backup_action":"delete","config_backups_action":"delete","storage_layout_action":"preserve","external_storage_action":"preserve","network_storage_action":"preserve","message":"Local JustVoxel runtime state was cleared."}`), nil
 		}
 		t.Fatalf("unexpected helper args: %#v", args)
@@ -379,13 +401,41 @@ func TestExecuteFactoryResetReturnsToFreshFirstUseState(t *testing.T) {
 	s.failures = []time.Time{time.Now()}
 	s.lockTill = time.Now().Add(time.Minute)
 
-	fingerprint := exactFactoryResetFingerprint(t)
+	ctx := context.Background()
+	reviewed, status := s.factoryResetPlan(ctx)
+	if status != 0 || reviewed.PlayersOnline != 0 || len(reviewed.Players) != 0 ||
+		len(reviewed.Instances) != 2 || reviewed.DataAction != "delete" {
+		t.Fatal(status, reviewed)
+	}
+	fingerprint := reviewed.PlanFingerprint
 	operation, _, err := store.beginFactoryReset(fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint); err != nil {
+	response = "There are 2/20 players online" // Players join after Apply reviewed an empty server.
+	if err := executeFactoryReset(ctx, s, operation.OperationID, fingerprint, false); resetDiagnostic(err, "") != resetPlayersConfirmation {
+		t.Fatal("unconfirmed Bedrock players did not stop execution", err)
+	}
+	if len(startOverMutations(f.x.calls)) != 0 || len(order) != 0 {
+		t.Fatal("unconfirmed Bedrock players allowed reset changes", f.x.calls, order)
+	}
+	reviewed, status = s.factoryResetPlan(ctx)
+	if status != 0 || reviewed.PlanFingerprint != fingerprint || reviewed.PlayersOnline != 2 || len(reviewed.Players) != 0 {
+		t.Fatal("early player refusal prevented another review", status, reviewed.Error)
+	}
+	if _, err := store.retryFactoryReset(operation.OperationID, fingerprint); err != nil {
 		t.Fatal(err)
+	}
+	if err := executeFactoryReset(ctx, s, operation.OperationID, fingerprint, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range f.x.records {
+		if _, err := os.Stat(r.Storage.DataPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("internal data survived Factory Reset", err)
+		}
+	}
+	if _, err := os.Stat(network); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Network data survived Full Factory Reset shared cleanup", err)
 	}
 	finished, err := store.get(operation.OperationID)
 	if err != nil {
@@ -416,6 +466,128 @@ func TestExecuteFactoryResetReturnsToFreshFirstUseState(t *testing.T) {
 	}
 	if len(s.sessions) != 0 || len(s.failures) != 0 || !s.lockTill.IsZero() {
 		t.Fatalf("factory reset did not invalidate login state: sessions=%d failures=%d lock=%v", len(s.sessions), len(s.failures), s.lockTill)
+	}
+}
+
+func TestFactoryResetInstanceCountsPlanApplyAndEmptyState(t *testing.T) {
+	for _, count := range []int{0, 1, 2, 3, 5, 11, 25, 35, 99} {
+		for _, policy := range []struct{ scope, action string }{
+			{"internal", "delete"}, {"external", "preserve"},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", count, policy.scope), func(t *testing.T) {
+				f := newFactoryResetFixture(t, count)
+				f.scope = policy.scope
+				b := f.x.b
+				s := factoryFixtureServer(t)
+				ctx := context.Background()
+				for _, r := range f.x.records {
+					if err := os.WriteFile(filepath.Join(r.Storage.DataPath, "world"), []byte(r.Runtime.ID), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				unrelated := filepath.Join(f.x.snapshot.StorageRoot, "unrelated.txt")
+				if err := os.WriteFile(unrelated, []byte("unrelated storage"), 0600); err != nil {
+					t.Fatal(err)
+				}
+
+				oldHelper, oldDiscovery := runAdminFactoryResetHelper, runAdminDiscoveryHelper
+				oldResetAuth, oldRestore := resetFactoryAuthenticationState, restoreSystemAdministratorFactoryCredential
+				oldMode, oldInstances := readAuthMode, minecraftInstances
+				t.Cleanup(func() {
+					runAdminFactoryResetHelper, runAdminDiscoveryHelper = oldHelper, oldDiscovery
+					resetFactoryAuthenticationState, restoreSystemAdministratorFactoryCredential = oldResetAuth, oldRestore
+					readAuthMode, minecraftInstances = oldMode, oldInstances
+				})
+				minecraftInstances = b.identities()
+				resetFactoryAuthenticationState = func() error { return nil }
+				restoreSystemAdministratorFactoryCredential = func(context.Context) error { return nil }
+				readAuthMode = func() (authMode, error) { return authModeSystem, nil }
+				runAdminDiscoveryHelper = func(_ context.Context, kind string) ([]byte, error) {
+					if kind != "configuration" {
+						t.Fatalf("unexpected discovery kind %q", kind)
+					}
+					return []byte(`{"configured":false}`), nil
+				}
+				// The shared helper has no legacy Minecraft configuration to remove.
+				// Managed worlds and their runtimes are handled by the real Agent.
+				runAdminFactoryResetHelper = func(_ context.Context, args ...string) ([]byte, error) {
+					switch strings.Join(args, " ") {
+					case "plan":
+						return []byte(`{"ok":true,"schema_version":"v1","mode":"factory","minecraft_configured":false,"data_scope":"none","data_action":"none","backup_scope":"none","backup_action":"none","config_backups_action":"delete","storage_layout_action":"preserve","external_storage_action":"preserve","network_storage_action":"preserve","authentication_action":"reset_to_system","webui_users_action":"delete","password_action":"restore_default_and_expire","sessions_action":"invalidate"}`), nil
+					case "apply --confirm-players":
+						return []byte(`{"ok":true,"schema_version":"v1","mode":"factory","minecraft_was_configured":false,"data_scope":"none","data_action":"none","backup_scope":"none","backup_action":"none","config_backups_action":"delete","storage_layout_action":"preserve","external_storage_action":"preserve","network_storage_action":"preserve"}`), nil
+					default:
+						t.Fatalf("unexpected Factory Reset helper arguments: %v", args)
+						return nil, nil
+					}
+				}
+
+				p, status := s.factoryResetPlan(ctx)
+				expectedScope, expectedAction := "none", "none"
+				if count > 0 {
+					expectedScope, expectedAction = policy.scope, policy.action
+				}
+				if status != 0 || !p.OK || p.PlanFingerprint == "" || len(p.Instances) != count ||
+					p.MinecraftConfigured != (count > 0) || p.DataScope != expectedScope || p.DataAction != expectedAction ||
+					p.PlayersOnline != 0 || p.StorageLayoutAction != "preserve" ||
+					p.ExternalStorageAction != "preserve" || p.NetworkStorageAction != "preserve" {
+					t.Fatalf("unexpected Factory Reset review: status=%d error=%q instances=%d scope=%q action=%q", status, p.Error, len(p.Instances), p.DataScope, p.DataAction)
+				}
+				reviewed := make(map[string]factoryResetInstance, count)
+				for _, entry := range p.Instances {
+					reviewed[entry.Retirement.ID] = entry
+				}
+				for _, r := range f.x.records {
+					id := r.Runtime.ID
+					entry, ok := reviewed[id]
+					if !ok || entry.State != f.x.states[id] || entry.Scope != policy.scope || entry.Retirement.ResetPolicy != policy.action ||
+						entry.Retirement.Record.Storage.DataPath != r.Storage.DataPath {
+						t.Fatalf("unexpected reviewed participant %s: present=%t state=%q scope=%q action=%q", id, ok, entry.State, entry.Scope, entry.Retirement.ResetPolicy)
+					}
+				}
+				if mutations := startOverMutations(f.x.calls); len(mutations) != 0 {
+					t.Fatal("review mutated runtime", mutations)
+				}
+				op, _, err := s.operations.beginFactoryReset(p.PlanFingerprint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = executeFactoryReset(ctx, s, op.OperationID, p.PlanFingerprint, false); err != nil {
+					t.Fatal(err)
+				}
+				finished, err := s.operations.get(op.OperationID)
+				if err != nil || finished.State != operationSucceeded || finished.Stage != "complete" {
+					t.Fatal(finished, err)
+				}
+				evidence, err := loadFactoryResetEvidence(s, op.OperationID)
+				if err != nil || len(evidence.Entries) != count {
+					t.Fatalf("final evidence contains %d participants: %v", len(evidence.Entries), err)
+				}
+				for _, entry := range evidence.Entries {
+					if _, ok := reviewed[entry.Retirement.ID]; !ok || entry.Retirement.Stage != "identity_retired" {
+						t.Fatalf("unexpected final stage for %s: %s", entry.Retirement.ID, entry.Retirement.Stage)
+					}
+				}
+				for _, r := range f.x.records {
+					id := r.Runtime.ID
+					assertResetParticipantRetired(t, f, id)
+					if policy.action == "delete" {
+						if _, err := os.Lstat(r.Storage.DataPath); !errors.Is(err, os.ErrNotExist) || f.removals[id] != 1 {
+							t.Fatalf("%s data removal count = %d, stat error = %v", id, f.removals[id], err)
+						}
+					} else if world, err := os.ReadFile(filepath.Join(r.Storage.DataPath, "world")); err != nil || string(world) != id || f.removals[id] != 0 {
+						t.Fatalf("%s preserved world changed: %q, %v", id, world, err)
+					}
+				}
+				if data, err := os.ReadFile(unrelated); err != nil || string(data) != "unrelated storage" {
+					t.Fatalf("unrelated storage changed: %q, %v", data, err)
+				}
+				empty, status := s.factoryResetPlan(ctx)
+				if status != 0 || !empty.OK || empty.MinecraftConfigured || len(empty.Instances) != 0 {
+					t.Fatalf("final inventory not empty: status=%d error=%q instances=%d", status, empty.Error, len(empty.Instances))
+				}
+			})
+		}
 	}
 }
 
@@ -511,7 +683,7 @@ func TestExecuteFactoryResetCredentialFailureKeepsSessions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint); err == nil {
+			if err := executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint, false); err == nil {
 				t.Fatal("factory reset succeeded after credential failure")
 			}
 			finished, err := store.get(operation.OperationID)
@@ -613,7 +785,7 @@ func TestWebUIAdminFactoryResetRequiresOwnPassword(t *testing.T) {
 	oldHelper, oldWorker := runAdminFactoryResetHelper, startFactoryResetWorker
 	t.Cleanup(func() { runAdminFactoryResetHelper, startFactoryResetWorker = oldHelper, oldWorker })
 	runAdminFactoryResetHelper = func(context.Context, ...string) ([]byte, error) { return []byte(validFactoryResetPlanHelper), nil }
-	startFactoryResetWorker = func(*server, string, string) {}
+	startFactoryResetWorker = func(*server, string, string, bool) {}
 	for _, tc := range []struct {
 		password string
 		status   int

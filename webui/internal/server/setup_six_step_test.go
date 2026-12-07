@@ -164,6 +164,40 @@ func TestVersionValidationPreservesDraftOnRefresh(t *testing.T) {
 	}
 }
 
+func TestCrossplayKeepsVerifiedReleaseForReview(t *testing.T) {
+	const game = "47.4.2"
+	for _, policy := range []string{"recommended", "latest"} {
+		t.Run(policy, func(t *testing.T) {
+			client := &setupPreviewClient{fakeDiscoveryAPI: setupWizardClient(), status: api.AdminVersionStatus{
+				SelectedCandidate: game, ManagedCrossplayAvailable: true, CrossplayCompatible: true,
+			}}
+			app, err := New(client, Config{Version: "test", ManagementAPI: "v1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer setupDrafts.delete(app, "session-token")
+			startSetup(t, app)
+			_ = saveServerStep(t, app, validServerValues())
+			values := validConnectionValues()
+			values.Set("version_policy", policy)
+			values.Set("version", "")
+			values.Set("bedrock_enabled", "on")
+			rr := saveConnectionsStep(t, app, values)
+			if rr.Code != http.StatusSeeOther {
+				t.Fatalf("connections: %d %s", rr.Code, rr.Body.String())
+			}
+			draft, _ := setupDrafts.get(app, "session-token")
+			request, err := setupPlanRequestFromDraft(draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !request.Server.BedrockEnabled || request.Minecraft.VersionPolicy != policy || request.Minecraft.Version != game {
+				t.Fatalf("Review lost the checked selection: %+v", request.Minecraft)
+			}
+		})
+	}
+}
+
 func TestVersionPreviewUsesCurrentCrossplayWithoutChangingDraft(t *testing.T) {
 	client := &setupPreviewClient{fakeDiscoveryAPI: setupWizardClient(), status: api.AdminVersionStatus{SelectedCandidate: "1.21.8", CrossplayCompatible: true}}
 	app, err := New(client, Config{Version: "test", ManagementAPI: "v1"})
@@ -387,6 +421,8 @@ func TestSixStepBackRoutesPreserveMemoryStorageAndBackups(t *testing.T) {
 	memory := validResourceValues()
 	memory.Set("java_memory", "5G")
 	memory.Set("container_memory", "7G")
+	memory.Set("startup_preferences", "1")
+	memory.Set("start_on_boot", "on")
 	memory.Set("direction", "back")
 	if rr := saveResourcesStep(t, app, memory); rr.Code != http.StatusSeeOther {
 		t.Fatal(rr.Code)
@@ -396,6 +432,12 @@ func TestSixStepBackRoutesPreserveMemoryStorageAndBackups(t *testing.T) {
 		t.Fatal("Memory Back lost values or skipped Cross-play")
 	}
 	_ = saveConnectionsStep(t, app, validConnectionValues())
+	for range 2 {
+		body := httptestResponse(app, authenticatedAdminRequest(http.MethodGet, "http://example/setup", "")).Body.String()
+		if !strings.Contains(body, `name="start_after_setup_preference" value="off"`) || !strings.Contains(body, `name="start_on_boot_preference" value="on"`) {
+			t.Fatal("Back or refresh lost explicit startup preferences")
+		}
+	}
 	memory.Set("direction", "next")
 	_ = saveResourcesStep(t, app, memory)
 	rr := httptestResponse(app, authenticatedAdminRequest(http.MethodPost, "http://example/setup/storage", "csrf=csrf-token&storage_type=system&direction=back"))

@@ -35,6 +35,7 @@
 
   {{if .Message}}<div class="notice success">{{ts .Message}}</div>{{end}}
   {{if .Error}}<div class="notice error">{{ts .Error}}</div>{{end}}
+  <p class="notice error" data-stop-recovery-status role="status" hidden></p>
   <div class="notice error dashboard-attention" id="dashboard-attention" {{if not .Attention}}hidden{{end}}>
     <strong id="dashboard-attention-title">{{if .Attention}}{{ts .Attention.Title}}{{end}}</strong>
     <span id="dashboard-attention-status">{{if .Attention}}{{ts .Attention.Status}}{{end}}</span>

@@ -1,16 +1,73 @@
-# 🎮 JustVoxel
+<p align="center">
+  <img src="docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+</p>
 
-**Your Minecraft servers. Your own hardware, rented dedicated server, or hosted VM. One Control Center.**
+<p align="center">
+  <a href="README.md">English</a> •
+  <a href="readme_i18n/README_fr-CA.md">Français (Canada)</a> •
+  <a href="readme_i18n/README_fr-FR.md">Français (France)</a> •
+  <a href="readme_i18n/README_de.md">Deutsch</a> •
+  <a href="readme_i18n/README_pl.md">Polski</a> •
+  <a href="readme_i18n/README_pt-BR.md">Português (Brasil)</a> •
+  <a href="readme_i18n/README_es-419.md">Español (Latinoamérica)</a> •
+  <a href="readme_i18n/README_es-ES.md">Español (España)</a> •
+  <a href="readme_i18n/README_it.md">Italiano</a> •
+  <a href="readme_i18n/README_nl.md">Nederlands</a> •
+  <a href="readme_i18n/README_sv.md">Svenska</a> •
+  <a href="readme_i18n/README_nb.md">Norsk Bokmål</a> •
+  <a href="readme_i18n/README_da.md">Dansk</a> •
+  <a href="readme_i18n/README_tr.md">Türkçe</a> •
+  <a href="readme_i18n/README_id.md">Bahasa Indonesia</a> •
+  <a href="readme_i18n/README_uk.md">Українська</a> •
+  <a href="readme_i18n/README_ru.md">Русский</a> •
+  <a href="readme_i18n/README_zh-Hans.md">简体中文</a> •
+  <a href="readme_i18n/README_zh-Hant.md">繁體中文</a> •
+  <a href="readme_i18n/README_ja.md">日本語</a> •
+  <a href="readme_i18n/README_ko.md">한국어</a>
+</p>
 
-Run your own Minecraft servers without becoming a Linux administrator.
+<!-- justvoxel-translation-notice -->
+
+> **Translation notice:** Localized JustVoxel documentation is translated from the canonical English text with AI assistance. If you find an inaccurate, unclear, or unnatural translation, please submit a [GitHub issue](https://github.com/home-server-project/justvoxel/issues) or [pull request](https://github.com/home-server-project/justvoxel/pulls) with the correction.
+
+<p align="center">
+  <strong>Your Minecraft servers. Your own hardware, rented dedicated server, or hosted VM. One Control Center.</strong>
+</p>
+
+<p align="center">
+  A self-hosted Minecraft server appliance for people who want to run the server.
+</p>
+
+<p align="center">
+  <a href="https://github.com/home-server-project/justvoxel/actions/workflows/build.yml">
+    <img src="https://github.com/home-server-project/justvoxel/actions/workflows/build.yml/badge.svg?branch=main" alt="Stable">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml">
+    <img src="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml/badge.svg?branch=testing" alt="Testing">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/home-server-project/justvoxel" alt="Apache 2.0">
+  </a>
+  <a href="https://github.com/home-server-project/justvoxel">
+    <img src="https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&amp;logoColor=black" alt="Linux">
+  </a>
+</p>
+
+<p align="center">
+  <a href="#-install-justvoxel">Install</a> •
+  <a href="#-minecraft-hosting-made-simpler">Features</a> •
+  <a href="docs/INSTALLER.md">Documentation</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Control Center overview"><img src="docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+</p>
 
 JustVoxel is a dedicated, self-hosted Minecraft server appliance. Install it on a compatible PC, laptop, physical server, virtual machine, or hosting service that lets you run your own OS image, then manage Minecraft from a browser.
 
 No collection of scripts to maintain. No separate Minecraft management panel to install.
 
 Have an old laptop or PC? **JustVoxel HWS can turn it into a dedicated Minecraft appliance instead of leaving useful hardware in a drawer.** On supported laptops, JustVoxel includes controls to ignore lid-close sleep so the server keeps running with the lid closed, plus local console display controls that can turn the screen off immediately or after a short delay.
-
-> 🚧 **Pre-release:** JustVoxel is being prepared for its first public release. The current installation ISO is available for testing and early use while final release validation continues.
 
 ## ✨ Minecraft hosting, made simpler
 
@@ -63,6 +120,8 @@ Both editions use the same JustVoxel Control Center, Management API, Minecraft w
 One installer ISO supports both JustVoxel editions.
 
 [⬇️ Download JustVoxel x86_64 ISO](https://sourceforge.net/projects/justvoxel/files/JustVoxel-x86_64.iso/download)
+
+**Create a bootable USB:** Write the ISO to a USB drive using [balenaEtcher](https://etcher.balena.io/), [Rufus](https://rufus.ie/en/), [Ventoy](https://www.ventoy.net/en/index.html), [Fedora Media Writer](https://fedoraproject.org/workstation/download/), or another raw-image writing tool. On Linux and other Unix-like systems, the traditional `dd` method also works. Writing an image directly to a USB drive erases the drive.
 
 Choose the edition that matches where you are installing:
 
@@ -324,34 +383,40 @@ That means updating the appliance does not silently mean changing your Minecraft
 
 ## 📊 How does JustVoxel compare?
 
-JustVoxel is a different type of project from a traditional Minecraft control panel: the **operating system and the Minecraft management layer are one appliance**.
+JustVoxel integrates the operating system and Minecraft management layer into one image-managed appliance. MineOS Node also offers a conventional Debian-based TurnKey appliance. The deployment options below include both appliance and application installations.
 
-| Capability | **JustVoxel** | **MineOS SvelteKit** | **Crafty Controller** | **MineOS Node** |
+| Capability | JustVoxel | MineOS SvelteKit | Crafty Controller | MineOS Node |
 | --- | :---: | :---: | :---: | :---: |
-| Complete Minecraft appliance OS | ⭐ | — | — | — |
+| Deployment model | ⭐ Immutable appliance OS | Docker / Compose | Docker, Linux, Windows, macOS | Node.js, Docker, TurnKey Linux |
 | Multiple Minecraft servers | ✅ | ✅ | ✅ | ✅ |
-| Java + Bedrock server support | ✅ | ✅ | ✅ | 🟡 Java + legacy PocketMine support |
+| Java and Bedrock | ✅ | ✅ | ✅ | 🟡 Java + legacy PocketMine |
 | Guided plugin/mod discovery | ✅ Modrinth, Hangar, CurseForge | ✅ Modrinth, CurseForge | — | — |
-| Host network, storage and OS management | ⭐ | — | — | — |
-| Integrated private access / game tunneling | ⭐ 4 options | — | — | — |
+| Integrated Minecraft proxy management | ✅ Velocity | ✅ Velocity, BungeeCord | — | 🟡 BungeeCord support |
+| Backups and restore | ✅ | ✅ | ✅ | ✅ |
+| General task scheduling | 🟡 Scheduled backups | ✅ | ✅ | ✅ |
+| Host network and storage administration | ⭐ | — | — | — |
+| Integrated private access and game tunneling | ⭐ 4 providers | — | — | — |
+| Router port-forwarding management | ⭐ MikroTik RouterOS | — | — | — |
+| UPS management and protection | ⭐ NUT | — | — | — |
+| Native interactive messaging bots | ⭐ Telegram, Discord | 🟡 Discord webhook notifications | 🟡 Webhook notifications | — |
 | MCP + REST AI/automation gateway | ⭐ | — | — | — |
-| Native Telegram + Discord management | ⭐ | — | — | — |
 | Laptop lid/display appliance controls | ✅ HWS | — | — | — |
-| Image-managed immutable OS updates | ✅ | — | — | — |
-| Terminal management interface | ✅ mjust | ✅ mineos CLI/TUI | — | ✅ CLI |
-| Installation model | Complete bootc appliance | Docker / Compose application | Control panel on Docker, Linux or Windows | Node.js application on Linux/BSD |
+| Immutable host OS updates | ⭐ bootc | — | — | — |
+| Terminal management interface | ✅ mjust | ✅ CLI/TUI | 🟡 Minecraft server console | ✅ CLI |
 
-⭐ standout &nbsp;•&nbsp; ✅ supported &nbsp;•&nbsp; 🟡 partial/legacy &nbsp;•&nbsp; — not part of the reviewed core project documentation
+⭐ standout capability &nbsp;•&nbsp; ✅ supported &nbsp;•&nbsp; 🟡 partial or related functionality &nbsp;•&nbsp; — not established in reviewed core project documentation
 
-**Comparison last reviewed: November 16, 2026.** The goal is not to declare every other project “bad.” MineOS and Crafty are Minecraft management applications that can be excellent choices when you already have an operating system you want to administer yourself. JustVoxel is aimed at users who want the Minecraft panel **and the server appliance underneath it** managed as one product.
+**Comparison last reviewed on December 6, 2026.** This comparison is based on official project documentation and repositories. It does not include hands-on benchmarks. External tools may provide additional functionality beyond what the table covers.
 
-The comparison uses the current project documentation and repositories:
+MineOS SvelteKit, Crafty Controller, and MineOS Node offer general task scheduling. JustVoxel currently supports scheduled backups and lists broader scheduling on its [roadmap](docs/ROADMAP.md#scheduling).
 
-- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit)
-- [Crafty Controller](https://craftycontrol.com/) · [source](https://gitlab.com/crafty-controller/crafty-4)
-- [MineOS Node](https://github.com/hexparrot/mineos-node)
+Official sources reviewed
 
-If a comparison entry is outdated or unfair, please open an issue. Corrections that make JustVoxel look worse are welcome too.
+- [MineOS SvelteKit](https://github.com/freeman412/mineos-sveltekit) · [Releases](https://github.com/freeman412/mineos-sveltekit/releases)
+- [Crafty Controller](https://craftycontrol.com/) · [Source code](https://gitlab.com/crafty-controller/crafty-4) · [Task scheduler](https://docs.craftycontrol.com/pages/user-guide/task-scheduler/) · [Backup manager](https://docs.craftycontrol.com/pages/user-guide/backup-manager/) · [Webhooks](https://docs.craftycontrol.com/pages/user-guide/webhooks/) · [macOS installation](https://docs.craftycontrol.com/pages/getting-started/installation/macos/) · [Minecraft server creation](https://docs.craftycontrol.com/pages/user-guide/server-creation/minecraft/)
+- [MineOS Node](https://github.com/hexparrot/mineos-node) · [Documentation](https://github.com/hexparrot/mineos-node/blob/master/docs/README.md)
+
+If a comparison entry is inaccurate, outdated, or unfair, please open an issue. Corrections that make JustVoxel look worse are welcome too.
 
 ## 📚 Documentation
 
@@ -374,7 +439,17 @@ Useful starting points:
 - [System management](docs/SYSTEM.md)
 - [mjust](docs/MJUST.md)
 
-For image development, testing, and releases, see the [developer guide](README-DEV.md).
+## 🛠️ Development & Contributions
+
+JustVoxel is an open-source project, and contributions are welcome.
+
+Whether you are an experienced developer, a Linux enthusiast, a Minecraft server administrator, or someone working with AI-assisted development tools, there are many ways to help improve JustVoxel.
+
+Bug reports, feature proposals, documentation improvements, translations, testing, and code contributions are all appreciated.
+
+Responsible AI-assisted contributions are welcome. Contributors are expected to review their changes, understand their impact, and provide appropriate verification.
+
+See the [Developer Guide](README-DEV.md) for the architecture, development workflow, contribution guidelines, and build process.
 
 ## ⛏️ Minecraft software and EULA
 

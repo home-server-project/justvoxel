@@ -154,7 +154,31 @@ PR to `testing` -> testing image -> human runtime/VM acceptance -> PR from
 
 Codex must not merge, promote, tag, publish a release, or modify a stable branch unless the human explicitly authorizes that exact action.
 
+The official Stable workflow uses one immutable
+`stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` tag for VM, HWS and the GitHub
+release. The release job runs only in `home-server-project/justvoxel` on
+`main` after both exact images have been published and verified. A maintainer
+publishes the first release manually from a verified build summary.
+Subsequent releases use the most recently published Stable release as their
+source baseline. Preserve existing release tags, image tags and channel behavior.
+Approval for this CI mechanism gives development agents no independent authority
+to create releases or tags, promote changes, or modify `main`.
+
 For a major/global change, flag when a human-created backup checkpoint such as `testing-backup` would be sensible. Do not create it automatically.
+
+## Commit messages
+
+Use `type(optional-scope): short descriptive subject` for new commits where
+practical. Scopes are optional. Supported types are `feat`, `fix`, `improve`,
+`perf`, `security`, `docs`, `i18n`, `refactor`, `deps`, `build`, `ci`,
+`test`, `chore`, and `revert`. For example,
+`fix(minecraft): resolve current container image`. Mark a breaking change
+with `!` before the colon or a `BREAKING CHANGE: description` footer.
+`BREAKING-CHANGE:` is also accepted as a footer marker.
+
+Prefer one coherent purpose per commit and describe the actual change.
+Existing descriptive subjects remain supported. Preserve historical commits.
+See the [developer guide](README-DEV.md#commit-message-conventions) for examples.
 
 ## Working model
 
@@ -177,6 +201,14 @@ If another problem is discovered:
 If a relevant test fails because of an unrelated area, do not chase the failure through other subsystems. Report the failure, likely cause, and boundary.
 
 Avoid speculative cleanup and endless test-fix-test loops.
+
+## Issue classification and triage
+
+- Follow the priority definitions in the [developer guide](README-DEV.md#issue-classification-and-triage).
+- Base classifications on verified evidence. Distinguish reported severity from confirmed priority, identify affected components, and recognize regressions in previously working functionality.
+- Distinguish completed implementation from verified resolution. Never fabricate reproduction, validation, or testing results.
+- Change GitHub issue labels, assignments, or status only with authorization covering that specific action.
+- Follow the existing workflow for issue work. Propose the scope, obtain human approval, implement, and verify.
 
 ## Skills
 

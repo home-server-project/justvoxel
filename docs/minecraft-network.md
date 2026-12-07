@@ -54,21 +54,20 @@ Forge 1.13–1.20.1 range that needs it. PCF includes its own CrossStitch suppor
 no separate CrossStitch mod is installed or configured.
 If no verified compatible artifact exists, Apply fails before downtime and leaves
 the server unchanged. Apply saves the complete network definition, starts the
-infrastructure, and requests Start for every selected member, including servers
-that were stopped before Apply. An enabled Network owns its active members'
-running and boot lifecycle: every member is expected to run. Previously running
-servers removed from Network are restarted in standalone mode; previously stopped
-unselected servers are not started, including when Network is disabled.
+infrastructure, and starts selected servers when first enabling the Network.
+Later changes start newly enrolled members and restore servers interrupted by
+Apply. A previously running server removed from the Network restarts in standalone
+mode. Servers already stopped for recovery stay stopped when removed or when the
+Network is disabled.
 
 Membership temporarily makes generated member services start at host boot without
 changing the saved standalone **Start on Boot** preference. Minecraft Servers
 shows effective boot enabled and **Managed by Network**, with that control locked.
 Removing a member or disabling Network restores its original standalone boot
 preference, publications and managed cross-play configuration. Individual Stop is
-blocked while membership is active; remove the server from Network or disable
-Network first. Start remains available for a stopped or failed member, and Restart
-remains available for maintenance. Internal maintenance can still stop members
-safely. If a member cannot start after Apply saves the configuration, the saved
+reserved for startup and unhealthy-runtime recovery while membership is active.
+Use Network Apply for healthy members. Start remains available for a stopped or
+failed member, and Restart remains available for maintenance. If a member cannot start after Apply saves the configuration, the saved
 configuration remains committed and status shows the actual stopped or failed
 state; check server status and retry Start.
 
@@ -171,6 +170,14 @@ Apply resolves and verifies infrastructure artifacts into the private cache and
 runs backend profile preflight without changing live server data before any player-aware server shutdown.
 Publication consumes those prepared artifacts without resolving or downloading
 them again. A preparation failure leaves running Minecraft servers running.
+
+Apply checks every affected server's runtime and player presence before beginning
+the shutdown wave. If a server is starting, repeatedly restarting, or has
+unknown player presence, Apply identifies it and offers **Stop** for that server.
+The administrator can review the separate interruption confirmation, wait for
+verified shutdown, and retry **Apply** with the same choices. Apply repeats player
+checks at shutdown and restores previously running servers it safely interrupted
+if the change rolls back.
 
 Publication uses the existing maintenance locks and atomic private-file writes.
 A pending network journal blocks startup until recovery restores the previous

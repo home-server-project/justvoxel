@@ -1,5 +1,5 @@
 {{define "migration_workspace_export_review.html"}}<div class="migration-workspace-content" data-migration-workspace-root data-server-id="{{.ServerID}}">
-{{if .Error}}<div class="notice error"><strong>{{t "ui.b178c9a91b73"}}</strong><br>{{ts .Error}}</div>{{end}}
+{{if .Error}}<div class="notice error workspace-notification" data-notification="error"><strong>{{t "ui.b178c9a91b73"}}</strong><br>{{ts .Error}}</div>{{end}}
 
   {{if .Plan.Normalized}}
   <section class="panel">

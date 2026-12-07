@@ -14,6 +14,8 @@ If remote access is required, place JustVoxel behind a properly secured solution
 
 In the Minecraft Servers dashboard workspace, **Add Minecraft Server** opens the maintained first-run Setup flow (`/setup`) until appliance configuration is complete. After configuration it opens Add Server (`/minecraft/servers/add`). A bookmarked Add Server GET also redirects to Setup on an unconfigured appliance; stale Add Server POST requests are refused without starting first-run mutations.
 
+An open Minecraft Servers card offers **Stop** when its server is starting, waiting to restart automatically, or unable to report player status. The card returns to its normal controls when the server is ready. If JustVoxel cannot verify player presence, confirm the Stop for the named server to continue.
+
 ## Administrator account
 
 The default authentication mode is **System account**.
@@ -82,6 +84,16 @@ native Bedrock use the exact pinned runtime described in
 compatible, Continue and setup planning are blocked without discarding the
 administrator's selections. Review shows the resolved version and policy.
 
+Advanced Step 3 Memory contains **Start after setup** and **Start on Boot**.
+For Add Server, each option has its own memory budget. Simultaneous startup
+counts running and starting servers. The boot budget counts boot-enabled
+servers and Minecraft Network members. Both budgets include the Velocity
+reservation when Minecraft Network is enabled. Review refreshes the budgets
+before showing the startup choices that will be applied. You can install a
+server with startup options off when the installed servers cannot all run
+together. First Setup starts the first server for readiness verification and
+enables it at boot.
+
 Selecting **Configure JustVoxel** requests an SMB password in a modal when the backup destination requires one, then opens the Minecraft EULA dialog if acceptance has not yet been recorded for the exact validated plan. **Accept and continue** records acceptance for that plan and starts the existing setup operation. **Decline** and **Cancel** return to Review without starting setup. A changed plan requires fresh acceptance. The SMB password remains outside the draft and operation journal.
 
 The progress page follows the persistent setup operation through Storage, Configuration, Minecraft, Verification, and Complete. During Minecraft startup it explains that downloads and initialization can take several minutes. Refreshing or reopening the page reconnects to the same operation.
@@ -91,6 +103,12 @@ First-run startup keeps its 15-minute allowance for downloads and initialization
 A failed first-run rollback uses the Reset Minecraft cleanup helpers to remove generated data only when the transaction recorded an empty appliance-owned internal data directory before runtime configuration. It rechecks directory and mount identity before cleanup. Pre-existing data, external/network/unknown storage, and backups are preserved. Symlinks, nested mounts, unsafe paths, or changed storage identity prevent deletion; an eligible cleanup that cannot complete safely requires attention.
 
 If setup needs attention during storage rollback, the Administrator can select **Retry recovery** on that operation's progress page. The Management Agent checks the preserved storage transaction before restoring any remaining changes. **Start setup over** stays disabled until recovery succeeds and the operation reaches **Rolled back**. Other attention stages do not offer this retry.
+
+When **Add Server** opened in a separate tab, **Open Dashboard** returns to
+Minecraft Servers in the original tab after setup succeeds, rolls back, or needs
+attention. After a rollback, **Start setup over** clears the failed draft before
+returning to the original tab and closing the wizard. **Return to Review** and
+**Retry recovery** continue in the wizard tab.
 
 ## Server software and container updates
 
@@ -116,9 +134,14 @@ destination and uses the existing cold-backup maintenance/rollback transaction.
 same storage root, the same backup destination and automatically allocated ports.
 It briefly stops a running original for a consistent backup/copy, then restores
 its previous state. A verified clone is left stopped, with normal rename available.
-Failed clones are never reported as successful; existing creation, restore and
-runtime recovery mechanisms clean up or retain a contextual Switch recovery action.
-No conversion is automatically retried.
+**Open cloned server** opens or brings forward Minecraft Servers and refreshes
+the list so you can find the clone. Switch keeps its original server selected.
+A Java-only clone can pass runtime verification with zero plugins. When Cross-play
+is enabled, the managed Cross-play stack must also pass verification.
+If Switch needs attention, select **Recover Switch** to restore the original
+server's previous state and finish cleaning up any failed clone. Recovery leaves
+the original server verified and removes the failed clone's name after cleanup
+is verified. No conversion is automatically retried.
 
 Switch supports Paper/Purpur/Pufferfish/Leaf in every direction with an exact
 available runtime, Vanilla to that family or a supported Java mod loader, and
@@ -133,9 +156,10 @@ Incompatible or unknown evidence blocks Convert but can leave a protected
 experimental Clone available. Removing current mods does not prove a modded world
 safe for Vanilla or Paper: that direction offers only Clone and warns about lost
 mod-added world content. Every clone must pass target runtime verification.
-Review links to the selected server's **Plugins & Mods** workspace; Switch never
-removes, replaces, disables or downloads executable content. Returning to Switch
-or refreshing rechecks inventory. Across the new conversion directions, automatic
+Select **Plugins & Mods** from the review to open that workspace for the reviewed
+server and keep the review open. Reopen or refresh Switch to recheck inventory
+after making changes. Switch never removes, replaces, disables or downloads
+executable content. Across the new conversion directions, automatic
 startup content downloads stay suppressed. Supported target cross-play settings are preserved; review warns when the
 target requires Java connections. Same-family Switch retains
 its established cross-play handling.
@@ -157,8 +181,15 @@ successful result; it does not roll back the verified runtime or report that the
 current version was kept. The operation output includes the final history stage
 and command result.
 
-The Minecraft Version tab shows the installed and available versions, configured
-policy, server software, container channel, and applicable managed component
+If a container update requires attention while a server is stuck starting, use
+**Stop** in that server's Container tab. When player presence is unknown, review
+the separate interruption warning. After shutdown is verified, **Keep current
+version** releases the update reservation and preserves the failed operation's
+trace. Review the container update again to reuse a verified downloaded image,
+then use the normal **Start** control when ready.
+
+The Minecraft Version tab shows the installed and available versions, the saved
+version preference, server software, container channel, and applicable managed component
 status. **Review changes** resolves the proposed version/channel without saving
 configuration. Applying a supported change starts one persistent update bound to
 the reviewed selections and image identity. Runtime changes use cold backup,
@@ -168,6 +199,39 @@ server's running or stopped state without downtime. Incomplete recovery requires
 attention; failed updates are never automatically retried. Availability remains
 software-specific, and newly added pinned runtimes do not gain an unsupported
 ongoing game-update path merely because they appear in Setup.
+
+Spigot saves Recommended, Latest, or Specific version as a preference while
+keeping its exact Minecraft version and container image selection. Saving a
+preference on an up-to-date server does not restart it or create a backup.
+
+After a failed Java Version update, **Keep current version** verifies the
+previous runtime. If a stopped server requires live verification, the
+administrator can confirm a temporary start of that server. Recovery verifies
+the runtime and returns the server to its stopped state before releasing the
+operation. A yellow notice reports that the update was not applied. The
+original failure and recovery outcome remain in the operation log.
+
+Recommended, Latest, and Specific version are saved separately from the exact
+runtime selected during Setup. Existing servers without a saved preference show
+their committed version policy. A successful reviewed Version Apply saves the
+preference. Exact runtimes remain pinned across restarts.
+
+For native Bedrock, Version shows the exact configured release and the installed
+release when the selected container's startup log is available. The official
+Minecraft Services Linux release supplies both Newest available and Recommended.
+If the publisher cannot be verified, any detected installed release stays visible.
+Checking status leaves stopped servers stopped. To update native Bedrock, select
+**Recommended**, **Latest**, or **Specific version**, then choose **Review changes**
+and **Apply**. Recommended and Latest select the official stable release. Specific
+version requires the exact official Linux artifact. Preview releases and downgrades
+are refused.
+
+A preference change that keeps the pinned release leaves the server running or
+stopped as it was. A game update checks for players, asks for interruption
+confirmation when needed, and makes a cold backup before starting the new game
+version. JustVoxel verifies the running version and returns an originally stopped
+server to stopped. If recovery needs attention, use the action on the update
+notice to resume recovery from the preserved server data.
 
 Minecraft memory settings retain a hard minimum of 1 GiB (1024 MiB) outside Minecraft. The recommended headroom warning appears from 1024 through 1535 MiB; at least 1.5 GiB (1536 MiB) clears that warning.
 
@@ -289,6 +353,10 @@ availability, and final host action acceptance.
 
 Desktop workspaces can be dragged by their headers and resized from the browser’s bottom corner. Window geometry is saved separately for each signed-in user. In **System → History**, drag the divider between Open notifications and Detailed history to adjust their widths. **System → Logs** has a horizontal category selector above Files and Viewer. Its divider adjusts those two columns. Both dividers can also be focused with Tab and moved with the Left and Right arrow keys.
 
+A green row with a spinner shows workspace loading or an action in progress.
+A yellow row explains a failure or refusal. Retrying replaces the warning with
+the loading row, and a successful refresh clears it.
+
 ## Plugins & Mods lifecycle and diagnostics
 
 **Minecraft → Plugins & Mods → Installed** shows Enabled or Disabled for verified
@@ -314,8 +382,9 @@ restores the original running/stopped state.
 Actions use cold backup and verified Minecraft restart, with no hot toggling.
 Successful operations refresh Installed; Done is green and View in Installed is
 dark secondary. Failures point to **System → Logs → Plugins**, with an in-workspace
-shortcut where available. Re-check recovery retains maintenance exclusion until
-an exact target or restored original state can be verified.
+shortcut where available. Close the System window after viewing the log to
+return to the same Plugins popup. Re-check recovery retains maintenance exclusion
+until an exact target or restored original state can be verified.
 
 System Logs categories appear exactly in this order: **Setup, Migration,
 Restore, Plugins, Reset, Network, Update, Support, Failed units**. Plugins supports the same
@@ -339,15 +408,22 @@ Provider cards reflow with container width from one to two (580px), three (860px
 
 In **System -> Logs -> Support**, administrators can select **Generate support report** to create a bounded, redacted local appliance snapshot. The new report opens in the existing Viewer; **Download log** saves it locally. Reports remain in private appliance storage until normal log/state cleanup removes them. There is no external transmission or automatic upload.
 
-**System → Factory Reset → Reset Minecraft** review states that Plugins-managed
-JARs installed through JustVoxel will be removed. When Minecraft data outside
-internal storage is preserved, manual plugins and plugin configuration/data
-folders are preserved too. Managed mod JARs installed through Plugins & Mods are
-also removed from preserved data; unmanaged mods and the `mods` directory remain.
-Reset stages exact verified managed plugin and mod JARs before its
-helper and retains recovery evidence through failure/retry. Internal-data reset
-continues to delete the whole Minecraft data tree. Full Factory Reset policy is
-unchanged.
+**System → Factory Reset → Reset Minecraft** removes every registered server
+and its verified internal Minecraft data. Backups, authentication, WebUI users,
+mount configuration, and data on external and network storage are preserved.
+When Minecraft Network is disabled, Reset Minecraft also keeps its
+configuration, downloaded artifacts, and existing Velocity and legacy PicoLobby
+runtime directories.
+Full Factory Reset also clears appliance-owned local configuration and restores
+password onboarding. Both resets verify private instance metadata before
+removal. Completed transaction history remains available, and an unfinished or
+unverifiable transaction blocks removal with its verification reason and an
+instance or transaction ID when available. If Minecraft Network is enabled,
+turn it off in the Minecraft Network workspace before resetting. If the Network
+workspace requires recovery, complete its existing recovery flow first. Both
+resets require explicit confirmation when players are online, including native
+Bedrock players. Full Factory Reset requires the same storage scope across all
+managed servers.
 
 ## Local behavior
 
@@ -363,6 +439,8 @@ The WebUI keeps session expiration, login throttling, logout, CSRF protection, t
 Only the primary `voxel` account with the `administrator` role can open **Control Center → Storage & Data → Files** to manage files on actual mounted non-system local filesystems and mounted NFS/SMB filesystems, alongside configured Minecraft data and available backups. Files does not guess mount locations or expose system disk filesystems as general sources. Minecraft and Backup folders remain dedicated sources only when they are not already reachable through an exposed filesystem. Mount/unmount and filesystem capacity/usage remain Storage’s responsibility. FileBrowser is embedded at `/files/` through the authenticated JustVoxel proxy, with no second login or FileBrowser administration screen. Sources are private, exclude symlink traversal, and permit file operations within those sources. Read-only filesystems permit viewing and downloading only. Source usage bars are hidden; use Storage for filesystem usage.
 
 **Settings → File Browser → Availability** selects one mode. **On demand** is the fresh-install default: opening Files starts FileBrowser, waits for `/files/health`, and offers Retry if startup fails; closing the window stops it. **Always available** enables boot startup and starts it immediately; closing Files leaves it running. Switching to On demand leaves an open Files window running until it closes. Refresh rescans current mounts by restarting the managed FileBrowser service, then reconnects when it is ready. This works in both modes.
+
+**Settings → File Browser → Container updates** shows the observed running version and the `stable-slim` channel. When the service is stopped, the cached image version appears separately when available. Each opening makes one bounded, read-only availability check. The Management Agent compares the running image, or the cached image when stopped, with the upstream Linux image for the appliance architecture. It reports an unavailable check when it cannot establish comparable image identities. Checking leaves the image cache and service untouched. Normal readiness requests stay local, and an unavailable or failed check still allows a manual update. **Update now** downloads the latest stable image. If the running service needs to restart, active file transfers may be interrupted. Files reconnects after the update is ready. An on-demand service that was stopped uses the downloaded image when it next starts.
 
 
 ## Terminal
@@ -501,3 +579,24 @@ serve as internal state labels. Translate those labels only at their explicit
 presentation slot (`ts` / `jvS`); never apply source lookup to provider metadata,
 user data, logs or raw command output. Catalog compatibility and locale selection
 are covered by focused WebUI source tests.
+
+
+## Modal popups
+
+Use `jv-popup`, `jv-popup-card`, `jv-popup-heading`, `jv-popup-body`, and `jv-popup-actions` in templates. Dynamic popups use `jvPopupHeader` and `jvPopupFrame` for the same structure. Put the localized green category above the 1.1rem title. Keep account names, targets, and other context in the body. The body scrolls inside the viewport-bounded dialog, with the action row outside the scroll area. Place Cancel or Close first and the primary or destructive action at the right. Buttons are 34px minimum height, with widths sized to their labels. Use the shared theme tokens for both themes.
+
+Open with `jvOpenPopup` and mark the existing, safe Cancel or Close action with `data-popup-dismiss`. Escape and a complete click on the backdrop activate that action only for the topmost popup. Dragging out of the body leaves it open. Busy workflows disable dismissal or guard the action through their existing handler. Keep credentials and reviewed inputs subject to the same cleanup on all dismissal paths. Popups have no header close icon. Workspace windows, controls, and navigation menus keep their own behavior.
+
+| Area | Popups |
+| --- | --- |
+| System | Display power, power confirmation, UPS options, user actions, account security, two-factor enrollment and recovery codes, Terminal appearance, File Browser settings, Factory Reset recovery confirmation |
+| Minecraft | Delete Server, required identity, whitelist confirmation, container restart confirmation, player-facing invitation, port forwarding, runtime recovery |
+| Plugins & Mods | Info, install and management reviews, add-on reviews, progress, completion and recovery, CurseForge credential removal |
+| Storage | Partition and free-space details, partition creation and formatting, whole-disk review, Minecraft storage migration review and progress |
+| Backups | Restore selection, backup deletion, automatic backup review, restore review, destination review |
+| Migration | SMB credentials, recovery cleanup confirmation |
+| Network | Playit account, NordVPN account and login choice, MikroTik connection removal |
+| AI & API Connections | Level 4 confirmation, token display, connection revoke and delete confirmations |
+| Setup and shared | Setup SMB password, EULA confirmation, language selector, How to Connect invitation |
+
+Cancelling identity registration from a reviewed setup submission abandons the pending submission without replaying it. Dashboard identity is mandatory. Its dismissal action signs out through the existing session-exit form. If the form is unavailable, registration remains mandatory and Escape and backdrop clicks leave the prompt open. Cancelling the setup SMB or EULA dialog returns to Review without accepting the EULA or authorizing setup.

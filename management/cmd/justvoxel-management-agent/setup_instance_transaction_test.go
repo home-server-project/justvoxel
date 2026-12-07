@@ -18,12 +18,16 @@ func TestFreshSetupPublishesOneVerifiedProvisionalInstance(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		t.Run(fmt.Sprint("existing-policy-root=", existing), func(t *testing.T) {
 			for _, name := range []string{"", "Family Survival"} {
-				t.Run("name="+name, func(t *testing.T) { testFreshSetupCreatesOneNormalInstance(t, existing, name) })
+				t.Run("name="+name, func(t *testing.T) { testFreshSetupCreatesOneNormalInstance(t, existing, name, "paper") })
 			}
 		})
 	}
 }
-func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name string) {
+func TestFreshPufferfishPublication(t *testing.T) {
+	testFreshSetupCreatesOneNormalInstance(t, false, "Family", "pufferfish")
+}
+
+func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name, software string) {
 	f := newInstanceActivationFixture(t)
 	setupProvisionalTestHelpers(t, f)
 	// A fresh registry has no minecraft.json or pre-existing server records.
@@ -63,6 +67,9 @@ func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name st
 		Server:    setupRuntimeServer{DisplayName: name, MOTD: "Family", MaxPlayers: 20, Timezone: "UTC"},
 		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
 		Storage:   setupRuntimeStorage{Type: "system", Path: filepath.Join(f.snapshot.StorageRoot, "minecraft")}, Backups: setupRuntimeBackups{Type: "system", Path: f.snapshot.BackupPath, Keep: 7, Schedule: "*-*-* 04:30:00"}}
+	if software == "pufferfish" {
+		r.Minecraft.ServerType, r.Minecraft.Version, r.Minecraft.ImageTag, r.Minecraft.PufferfishBuild = software, "1.21.10", "java21", 39
+	}
 	for _, action := range []string{"validate", "apply"} {
 		response, err := runSetupInstanceAction(context.Background(), action, r)
 		if err != nil || !response.OK {
@@ -101,7 +108,7 @@ func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name st
 			t.Fatal(action, response, err)
 		}
 	}
-	if _, err := f.backend.readRecord(id); err != nil {
+	if published, err := f.backend.readRecord(id); err != nil || published.Runtime.PufferfishBuild != r.Minecraft.PufferfishBuild {
 		t.Fatal("exact ID not published", err)
 	}
 	expectedName := name
@@ -340,15 +347,15 @@ func TestSetupSlowStartReachesNormalCommit(t *testing.T) {
 	id := e.Record.Runtime.ID
 	oldStorage := runAdminSetupStorageTransactionHelper
 	t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 		if action == "validate" {
-			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil
+			return []byte(`{"ok":true,"applied":false,"phase":"storage_preflight","rollback_state":"not_started","rollback_result":"no_changes"}`), nil, nil
 		}
 		if action == "apply" {
-			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil
+			return []byte(`{"ok":true,"applied":true,"phase":"storage_verified","rollback_state":"not_started","rollback_result":""}`), nil, nil
 		}
 		t.Fatal(action)
-		return nil, nil
+		return nil, nil, nil
 	}
 	// Publication is covered above; run the real Verify and Commit under the
 	// actual persistent-operation orchestrator, including its action deadlines.
@@ -585,11 +592,11 @@ func TestExplicitSetupRecoveryStopsTrackedInstanceBeforeActivationRecovery(t *te
 			}
 			oldStorage := runAdminSetupStorageTransactionHelper
 			t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
-			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 				if action != "recover" || !stopped || !d.removed {
 					t.Fatal("storage recovery before runtime rollback")
 				}
-				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 			}
 			rr := httptest.NewRecorder()
 			server.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+r.OperationID+`","retry_recovery":true}`))
@@ -670,7 +677,9 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 		}
 	}
 	preserved := map[string][]byte{}
+	usedPorts := map[int]bool{}
 	for _, c := range f.configs {
+		usedPorts[c.JavaPort] = true
 		dir, env, q := b.paths(c.ID)
 		world := filepath.Join(instanceStorageFor(f.snapshot, c.ID).DataPath, "world")
 		if err := os.WriteFile(world, []byte("sibling world"), 0600); err != nil {
@@ -684,9 +693,16 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 			preserved[path] = raw
 		}
 	}
+	javaPort := instanceTestPort(t)
+	for attempt := 1; attempt < 10 && usedPorts[javaPort]; attempt++ {
+		javaPort = instanceTestPort(t)
+	}
+	if usedPorts[javaPort] {
+		t.Fatal("could not allocate a Java port distinct from sibling ports after 10 attempts")
+	}
 	r := setupRuntimeTransactionRequest{InstanceOnly: true, AddServer: true, StartOnBoot: false, SchemaVersion: "v1", OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint,
 		Server:    setupRuntimeServer{DisplayName: "New storage server", MOTD: "New server", MaxPlayers: 20, Timezone: "UTC"},
-		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
+		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: javaPort, BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
 		Storage:   setupRuntimeStorage{Type: "partition", Path: filepath.Join(dataRoot, "minecraft"), MountPoint: dataRoot, ExpectedUUID: "selected-data-uuid", ExpectedSource: "/dev/selected-data"},
 		Backups:   setupRuntimeBackups{Type: "nfs", Path: backupRoot, MountPoint: backupRoot, ExpectedSource: "nas:/selected", Keep: 7, Schedule: "*-*-* 06:00:00"}}
 	f.calls = nil

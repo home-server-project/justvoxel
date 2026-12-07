@@ -91,8 +91,15 @@ elif tool=='podman':
         else:
             assert a[-2]=='{{.State.Running}}'
             print('true' if state=='running' else 'false')
-    elif a[0]=='logs': print('[INFO] There are '+str(d.get('native_online',{}).get(a[-1][10:],0))+'/20 players online')
+    elif a[0]=='logs':
+        assert len(a)==6 and a[1]=='--since' and a[3:5]==['--tail','40']
+        print('[2026-12-06 00:04:27:055 INFO] There are '+str(d.get('native_online',{}).get(a[-1][10:],0))+'/10 players online:')
     elif a[0]=='exec':
+        if a[1]=='--user' or 'send-command' in a:
+            assert len(a)==6 and a[1:3]==['--user','1234:2345'] and a[4]=='send-command'
+            record=json.loads((r/'instances'/a[3][10:] / 'config.json').read_text())
+            assert record['runtime']['software']=='bedrock'
+            a=[a[0], *a[3:]]
         bounded = a[2:5]==['timeout','--kill-after=0.1s','0.25s']
         if bounded: a=a[:2]+a[5:]
         if a[3].startswith('say ') and d.get('warning_fail'): sys.exit(1)
@@ -167,7 +174,7 @@ else: sys.exit(2)
             directory = self.root / 'instances' / identity
             directory.mkdir(mode=0o700)
             env, quadlet = 'PRIVATE=secret\n', '[Container]\n'
-            record = dict(schema_version=1, runtime=dict(id=identity),
+            record = dict(schema_version=1, runtime=dict(id=identity, uid=1234, gid=2345),
                           environment_sha256=hashlib.sha256(env.encode()).hexdigest(),
                           quadlet_sha256=hashlib.sha256(quadlet.encode()).hexdigest())
             if software and identity in software:
@@ -400,7 +407,7 @@ else: sys.exit(2)
                 self.assertFalse((self.root / 'sleeps').exists())
                 self.assertFalse(any(c[0]=='podman' and c[1]=='exec' and c[-1].startswith('say ') for c in self.calls()))
                 for identity in IDS[:2]:
-                    signal = (['podman','exec','minecraft-'+identity,'send-command','stop'] if identity == IDS[1]
+                    signal = (['podman','exec','--user','1234:2345','minecraft-'+identity,'send-command','stop'] if identity == IDS[1]
                               else ['podman','kill','--signal','SIGUSR1','minecraft-'+identity])
                     stop = ['systemctl','--no-block','stop','minecraft-'+identity+'.service']
                     self.assertLess(self.calls().index(signal), self.calls().index(stop))
@@ -543,11 +550,13 @@ else: sys.exit(2)
                 calls = self.calls()
                 warnings = [c for c in calls if c[0]=='podman' and c[1]=='exec' and c[-1].startswith('say ')]
                 self.assertEqual(len(warnings), 6 if online else 0)
-                self.assertTrue(all(c[3]=='send-command' for c in warnings))
+                native_console = ['podman','exec','--user','1234:2345','minecraft-'+IDS[0],'send-command']
+                self.assertTrue(all(c[:-1]==native_console for c in warnings))
+                self.assertIn(native_console + ['list'], calls)
                 self.assertFalse(any(c[0]=='podman' and 'rcon-cli' in c for c in calls))
                 self.assertEqual(sum(c[1] for c in calls if c[0]=='sleep'), 10 if online else 0)
                 self.assertFalse(any(c[0]=='podman' and c[1]=='kill' for c in calls))
-                native_stop = ['podman','exec','minecraft-'+IDS[0],'send-command','stop']
+                native_stop = native_console + ['stop']
                 service_stop = ['systemctl','--no-block','stop','minecraft-'+IDS[0]+'.service']
                 self.assertLess(calls.index(native_stop), calls.index(service_stop))
                 if online:

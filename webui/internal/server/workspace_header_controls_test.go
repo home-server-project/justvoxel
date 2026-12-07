@@ -134,11 +134,11 @@ func TestGatewayNavigationKeepsSwitchOutsideSurfaces(t *testing.T) {
 	if strings.Contains(body, `data-gateway-enabled`) || strings.Count(workspace, `data-gateway-enabled`) != 1 {
 		t.Error("Gateway must remain outside Connections, Add/Settings, and Help surfaces")
 	}
-	formEnd := strings.Index(markup[end:], `<dialog class="minecraft-delete-dialog" data-gateway-level4-dialog`)
-	if formEnd < 0 {
+	settings := regexp.MustCompile(`(?s)<template data-gateway-settings-template>(.*?)</template>`).FindStringSubmatch(markup[end:])
+	if len(settings) != 2 {
 		t.Fatal("AI connection settings template missing")
 	}
-	form := markup[end : end+formEnd]
+	form := settings[1]
 	if strings.Contains(workspace+form, "Back to connections") || strings.Contains(form, "data-gateway-back") {
 		t.Error("AI connections must use top navigation without back controls")
 	}

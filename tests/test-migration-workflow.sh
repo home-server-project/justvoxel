@@ -73,6 +73,9 @@ available_bytes="$(jv_migration_available_bytes "${repo_root}")" || fail 'migrat
     podman() { [[ $1 == image ]]; }
     bootc() { return 1; }
     install() { mkdir -p -- "${@: -1}"; }
+    if (( EUID != 0 )); then
+        chown() { [[ $1 == root:root && -f ${3} && ${3} == "${fixture}/run/"* ]]; }
+    fi
     fixture_run="$fixture/run"
     server_reported='' geyser_reported=''
     sed -n '/^# Reinspect after the cold stop/,/^partial="/{ /^partial="/!p; }' "${exporter}" |
@@ -109,6 +112,42 @@ available_bytes="$(jv_migration_available_bytes "${repo_root}")" || fail 'migrat
 api_planner="${repo_root}/mjust/libexec/admin-migration-import-plan-json"
 source_planner="${repo_root}/mjust/libexec/migration-import-plan-source.sh"
 destination_planner="${repo_root}/mjust/libexec/migration-import-plan-destination.sh"
+# Exercise the production planner through its staging-space check, before
+# transaction creation. Only the appliance's root ownership is simulated.
+(
+    fixture="$(mktemp -d)"
+    trap 'rm -rf -- "${fixture}"' EXIT
+    wrapper="${fixture}/minecraft-instances/jv-abcdef"
+    DATA_PATH="${wrapper}/data"
+    mkdir -p -- "${DATA_PATH}" "${fixture}/source"
+    source <(sed '/^trap on_exit/d' "${repo_root}/mjust/libexec/migration-import-common.sh")
+    sed 's|/usr/libexec/justvoxel/mjust/migration-archive|fixture_archive|g' "${source_planner}" > "${fixture}/planner.sh"
+    fixture_archive() { echo '{"expandedBytes":1,"nativeBundle":false}'; }
+    jv_migration_validate_source_name() { :; }
+    jv_migration_source_identity() { echo fixture; }
+    jv_migration_validate_data() { :; }
+    jv_restore_validate_data_layout() { :; }
+    stat() {
+        if [[ $* == "-c %u:%g:%a -- ${wrapper}" ]]; then
+            command stat -c '0:0:%a' -- "${wrapper}"
+        else
+            command stat "$@"
+        fi
+    }
+    jv_migration_require_staging_space() {
+        [[ $1 == "${wrapper}" ]] || exit 2
+        exit 42
+    }
+    for mode in 700 755; do
+        chmod "${mode}" -- "${wrapper}"
+        result=0
+        (source "${fixture}/planner.sh" "${fixture}/source") || result=$?
+        expected=42
+        [[ ${mode} == 700 ]] || expected=1
+        [[ ${result} == "${expected}" && $(command stat -c '%a' -- "${wrapper}") == "${mode}" ]] ||
+            fail "Import planner changed or incorrectly validated wrapper mode ${mode}"
+    done
+)
 (
     source "${common}"
     server_supports_plugins paper || fail 'Paper must support plugins'
@@ -398,6 +437,22 @@ if grep -Fq 'postplan=' "${repo_root}/mjust/libexec/admin-migration-import-trans
 if grep -Fq 'jv_migration_source_identity "${JV_MIGRATION_SOURCE}"' "${repo_root}/mjust/libexec/migration-import-activate.sh"; then fail 'Import activation must not re-read the original source after staging'; fi
 grep -Fq 'jv_migration_api_result "${preactivation_outcome}" pre-activation' "${repo_root}/mjust/libexec/migration-import-common.sh" || fail 'Import backend does not report bounded pre-activation failure directly'
 activation="${repo_root}/mjust/libexec/migration-import-activate.sh"
+grep -Fq 'jv_migration_start_with_maintenance_handoff' "${activation}" || fail 'Import startup bypassed handoff'
+grep -Fq 'if jv_migration_start_with_maintenance_handoff' "${repo_root}/mjust/libexec/migration-import-common.sh" || fail 'preactivation restart bypassed handoff'
+grep -Fq 'flock -w 5 9' "${repo_root}/mjust/libexec/instance-crossplay-start" || fail 'ExecStartPre maintenance exclusion missing'
+preflight_line="$(grep -n '^/usr/libexec/justvoxel/management-agent instance-version-migration-preflight ' "${activation}" | cut -d: -f1)"
+for marker in 'final_players=' 'jv_stop_minecraft_adaptive ' 'live_modified=yes' 'jv_migration_activate_data ' 'instance-version-publish '; do
+    line="$(grep -nF "${marker}" "${activation}" | head -n1 | cut -d: -f1)"
+    (( preflight_line > 0 && preflight_line < line )) || fail "publication preflight must precede ${marker}"
+done
+for writer in migration-import-common.sh migration-import-plan-destination.sh migration-export-backend; do
+    grep -Fq 'jv_migration_private_temp' "${repo_root}/mjust/libexec/${writer}" || fail "private metadata bypass in ${writer}"
+done
+for target in '${transaction}/state' '${transaction}/evidence.json' '${JV_MIGRATION_RECOVERY_ROOT}/${key}'; do
+    grep -Fq 'jv_migration_publish_private "${tmp}" "'"${target}"'"' "${migration_common}" || fail "private publication bypass for ${target}"
+done
+grep -Fq 'jv_migration_publish_private "${portable_tmp}" "${transaction}/portable.json"' "${repo_root}/mjust/libexec/migration-import-plan-destination.sh" || fail 'portable settings publication bypass'
+grep -Fq 'jv_migration_publish_private "${tmp}" "${result_file}"' "${repo_root}/mjust/libexec/migration-import-common.sh" || fail 'result publication bypass'
 [[ $(grep -c '="$(jv_migration_online_count)"' "${activation}") == 2 ]] || fail 'Import needs shared initial and final player checks'
 if grep -Fq 'rcon-cli' "${activation}"; then fail 'generic activation depends on Java RCON'; fi
 grep -Fq 'jv_migration_validate_runtime "${source_version}"' "${activation}" || fail 'Import does not verify the concrete source version'
@@ -476,11 +531,170 @@ grep -Fq 'instance_id:$id' "${migration_common}" || fail 'missing durable instan
 grep -Fq '.instance_id==$id' "${migration_common}" || fail 'recovery does not bind evidence to selected instance'
 grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INSTANCE_UNIT}"; fi' "${activation}" || fail 'stopped Import destination remains running'
 
+# Exercise the selected stop proof, real shutdown wait, and Import activation.
+(
+    fixture="$(mktemp -d)"
+    trap 'rm -rf -- "${fixture}"' EXIT
+    helpers="${repo_root}/mjust/libexec"
+    JV_MINECRAFT_STOP_TIMEOUT_SECONDS=1
+    source "${helpers}/interrupt-safety.sh"
+    source <(sed '/^source /d' "${helpers}/migration-instance.sh")
+    JV_INSTANCE_ID=jv-aaaaaa
+    JV_INSTANCE_UNIT="minecraft-${JV_INSTANCE_ID}.service"
+    JV_INSTANCE_CONTAINER="minecraft-${JV_INSTANCE_ID}"
+    service_state=inactive fixture_container_state=exited fixture_container_exists_rc=0
+    calls="${fixture}/proof-calls"
+    systemctl() {
+        printf 'systemctl %s\n' "$*" >> "${calls}"
+        case "$*" in
+            "show --property=ActiveState --value minecraft-jv-aaaaaa.service")
+                if [[ ${service_state} == query-failed ]]; then echo inactive; return 1; fi
+                printf '%s\n' "${service_state}" ;;
+            'is-active --quiet minecraft-jv-aaaaaa.service') [[ ${service_state} == active ]] ;;
+            '--no-block stop minecraft-jv-aaaaaa.service') service_state=deactivating; fixture_container_state=exited ;;
+            'start minecraft-jv-aaaaaa.service')
+                flock -n "${JV_MAINTENANCE_LOCK}" true || fail 'start ran with maintenance still held'
+                printf 'start with live_modified=%s\n' "${live_modified}" >> "${calls}" ;;
+            *) fail "unexpected systemctl call: $*" ;;
+        esac
+    }
+    podman() {
+        printf 'podman %s\n' "$*" >> "${calls}"
+        case "$*" in
+            'inspect --type container --format {{.State.Status}} minecraft-jv-aaaaaa')
+                [[ ${fixture_container_state} != unavailable ]] || return 125
+                printf '%s\n' "${fixture_container_state}" ;;
+            'container exists minecraft-jv-aaaaaa') return "${fixture_container_exists_rc}" ;;
+            'kill --signal SIGUSR1 minecraft-jv-aaaaaa') return 0 ;;
+            *) fail "unexpected Podman call: $*" ;;
+        esac
+    }
+    sleep() {
+        [[ $1 == 1 ]] || fail "unexpected shutdown wait: $1"
+        echo waited >> "${calls}"
+        if [[ ${finish_stop:-no} == yes ]]; then service_state=inactive; fi
+    }
+
+    for service_state in active activating deactivating reloading unknown '' query-failed; do
+        if jv_migration_instance_terminally_stopped; then fail "accepted unit state: ${service_state}"; fi
+    done
+    for service_state in inactive failed; do
+        for fixture_container_state in exited stopped created; do
+            jv_migration_instance_terminally_stopped || fail "rejected ${service_state} with ${fixture_container_state} container"
+        done
+        for fixture_container_state in running paused stopping unknown unavailable; do
+            if jv_migration_instance_terminally_stopped; then fail "accepted ${service_state}/${fixture_container_state}"; fi
+        done
+    done
+    service_state=inactive fixture_container_state=unavailable fixture_container_exists_rc=125
+    if jv_migration_instance_terminally_stopped; then fail 'container lookup failure proved absence'; fi
+    fixture_container_exists_rc=1
+    jv_migration_instance_terminally_stopped || fail 'confirmed container removal was rejected'
+
+    sed -e 's|/usr/libexec/justvoxel/management-agent |mock_agent |' \
+        -e 's/^jv_migration_activate_data /record_activation /' "${activation}" > "${fixture}/activate.sh"
+    run_stop_import() (
+        set -e
+        local case_dir="$1" stop_outcome="$2" assertion_state="$3"
+        calls="${case_dir}/calls"
+        service_state=active fixture_container_state=running fixture_container_exists_rc=0 finish_stop="${stop_outcome}"
+        configured=yes minecraft_was_active=no minecraft_stopped_by_import=no players_override=no
+        live_modified=no validated=no rollback_attempted=no transport_started=no had_existing_data=yes
+        JV_MAINTENANCE_LOCK="${case_dir}/lock"
+        JV_MIGRATION_API_MODE=1 JV_MIGRATION_API_IMPORT_CONFIRMED=yes
+        JV_MIGRATION_INSTANCE_CONFIG="${case_dir}/config.json"
+        JV_MIGRATION_SOURCE=fixture source_class=paper source_version=26.2
+        MINECRAFT_SERVER_TYPE=paper MINECRAFT_IMAGE_TAG=stable JV_INSTANCE_IMAGE_DIGEST=''
+        JAVA_PORT=25565 BEDROCK_ENABLED=no BEDROCK_PORT=19132
+        old_java=25565 old_bedrock_enabled=no old_bedrock=19132
+        MINECRAFT_UID=1000 MINECRAFT_GID=1000 plugin_count=0
+        DATA_PATH="${case_dir}/live"
+        transaction="${case_dir}/transaction"
+        staged_server="${transaction}/staged-server"
+        mkdir -p "${DATA_PATH}" "${staged_server}"
+        printf old > "${DATA_PATH}/world"
+        printf imported > "${staged_server}/world"
+        printf '{}' > "${JV_MIGRATION_INSTANCE_CONFIG}"
+        JV_MIGRATION_API_CONFIG_IDENTITY="$(sha256sum "${JV_MIGRATION_INSTANCE_CONFIG}" | awk '{print $1}')"
+        jv_migration_online_count() { echo 0; }
+        jv_migration_snapshot_runtime() { :; }
+        jv_migration_validate_evidence() { :; }
+        jv_migration_validate_data() { service_state="${assertion_state}"; }
+        jv_migration_write_state() { printf 'phase %s\n' "$2" >> "${calls}"; }
+        mock_agent() {
+            [[ $2 == jv-aaaaaa ]] || fail "publication targeted a sibling: $2"
+            printf '%s\n' "$1" >> "${calls}"
+        }
+        record_activation() {
+            printf 'activate with live_modified=%s\n' "${live_modified}" >> "${calls}"
+            jv_migration_activate_data "$@"
+        }
+        chown() { :; }
+        jv_migration_load_instance() { [[ $1 == jv-aaaaaa ]]; }
+        jv_migration_validate_runtime() { :; }
+        source "${helpers}/migration-import-common.sh"
+        jv_migration_api_result() { printf 'result %s %s\n' "$1" "$2" >> "${calls}"; }
+        rollback_import() { fail 'entered live rollback during stop fixture'; }
+        jv_migration_register_recovery() { fail 'unexpected recovery registration during stop fixture'; }
+        source "${fixture}/activate.sh"
+    )
+
+    for failure in none timeout deactivating query-failed; do
+        case_dir="${fixture}/${failure}"
+        finish_stop=yes assertion_state=inactive
+        case "${failure}" in
+            timeout) finish_stop=no ;;
+            deactivating|query-failed) assertion_state="${failure}" ;;
+        esac
+        set +e
+        run_stop_import "${case_dir}" "${finish_stop}" "${assertion_state}" > "${fixture}/${failure}.log" 2>&1
+        rc=$?
+        set -e
+        grep -Fxq 'systemctl --no-block stop minecraft-jv-aaaaaa.service' "${case_dir}/calls" || fail 'Import missed selected stop'
+        [[ $(grep -cFx waited "${case_dir}/calls") == 1 ]] || fail 'Import did not wait through deactivation within its timeout'
+        if [[ ${failure} == none ]]; then
+            [[ ${rc} == 0 && $(cat "${case_dir}/live/world") == imported ]] || fail 'terminal stop did not allow activation'
+            grep -Fxq 'activate with live_modified=yes' "${case_dir}/calls" || fail 'activation was not marked live'
+            grep -Fxq 'instance-version-publish' "${case_dir}/calls" || fail 'terminal stop did not allow publication'
+        else
+            [[ ${rc} == 1 && $(cat "${case_dir}/live/world") == old && ! -e ${case_dir}/transaction ]] ||
+                fail "failed stop changed live data or stranded staging: ${failure}"
+            if grep -Eq '^(activate with live_modified=|phase switching$|instance-version-publish$)' "${case_dir}/calls"; then
+                fail "failed stop entered live activation: ${failure}"
+            fi
+            grep -Fxq 'start with live_modified=no' "${case_dir}/calls" || fail 'pre-activation failure did not restart destination'
+            grep -Fxq 'result rolled_back pre-activation' "${case_dir}/calls" || fail 'stop failure bypassed pre-activation cleanup'
+            if [[ ${failure} != timeout ]]; then
+                grep -Fq 'selected Minecraft instance did not finish stopping' "${fixture}/${failure}.log" ||
+                    fail "missing pre-activation stop error: ${failure}"
+            fi
+        fi
+        if grep -E '^(systemctl|podman) ' "${case_dir}/calls" | grep -Ev ' minecraft-jv-aaaaaa(\.service)?$'; then
+            fail 'Import targeted another instance'
+        fi
+    done
+)
+
 # Exercise the real rename/rollback implementation with two isolated destinations.
 # Runtime commands are mocks; no host services, container engine or live paths run.
 (
     fixture="$(mktemp -d)"
     trap 'rm -rf -- "${fixture}"' EXIT
+    helpers="${repo_root}/mjust/libexec"
+    fixture_registry="${fixture}/registry"
+    fixture_run="${fixture}/run"
+    source <(sed -e '/^readonly /d' -e 's/JV_MIGRATION_RECOVERY_ROOT/fixture_registry/g' "${migration_common}")
+    source <(sed '/^source /d' "${helpers}/migration-instance.sh")
+    source <(sed -e '/^trap on_exit/d' -e 's/JV_MIGRATION_RUN_ROOT/fixture_run/g' "${helpers}/migration-import-common.sh")
+    recovery_json() (
+        source <(sed '/^source /d; /^require_root$/d' "${helpers}/admin-migration-recovery-json") "$@"
+    )
+    recovery_apply() (
+        source <(sed -e '/^source /d; /^require_root$/d' \
+            -e 's|/usr/libexec/justvoxel/mjust/admin-migration-recovery-json |recovery_json |' \
+            -e 's|${JV_MIGRATION_RECOVERY_ROOT}|${fixture_registry}|g' \
+            "${helpers}/admin-migration-recovery-transaction-json") "$@"
+    )
     JV_INSTANCE_ID=jv-aaaaaa
     JV_INSTANCE_UNIT=minecraft-jv-aaaaaa.service
     DATA_PATH="${fixture}/minecraft-instances/${JV_INSTANCE_ID}/data"
@@ -498,16 +712,54 @@ grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INS
     chmod 0600 "${fixture}/runtime/"*
     jv_migration_runtime_paths() { printf '%s\n' "${JV_MIGRATION_INSTANCE_CONFIG}" "${fixture}/runtime/minecraft.env" "${fixture}/runtime/minecraft-${JV_INSTANCE_ID}.container"; }
     jv_migration_load_instance() { [[ $1 == jv-aaaaaa ]]; }
-    jv_migration_validate_runtime() { printf 'validate %s\n' "${JV_INSTANCE_ID}" >> "${fixture}/calls"; }
-    # Private evidence ownership is simulated independently of the test runner UID.
-    stat() { if [[ $1 == -c && $2 == '%u:%g:%a' ]]; then printf '0:0:600\n'; else command stat "$@"; fi; }
+    jv_migration_validate_data() { :; }
+    jv_migration_validate_runtime() {
+        if flock -n "${JV_MAINTENANCE_LOCK}" true; then fail 'validated without reacquiring maintenance'; fi
+        printf 'validate %s\n' "${JV_INSTANCE_ID}" >> "${fixture}/calls"
+        [[ ${runtime_validation_fails:-no} == no ]]
+    }
+    # Unprivileged source checks model only the appliance account mapping.
+    # Root test environments exercise the actual inode ownership transitions.
+    if (( EUID != 0 )); then
+        chown() { [[ $1 == root:root && -f ${3} && ${3} == "${fixture}/"* ]]; }
+        install() { mkdir -m0700 -p -- "${@: -1}"; }
+        stat() {
+            case "${2}" in
+                %u:%g:%a|%u:%g:%a:%h)
+                    command stat -c "${2//%u:%g/0:0}" -- "${@: -1}" ;;
+                *) command stat "$@" ;;
+            esac
+        }
+    else
+        chown root:root -- "${fixture}/runtime/"*
+    fi
+    JV_MAINTENANCE_LOCK="${fixture}/maintenance.lock"
     systemctl() {
-        printf '%s\n' "$*" >> "${fixture}/calls"
         [[ $* == 'daemon-reload' || $* == *"${JV_INSTANCE_UNIT}" ]] || fail 'rollback targeted a sibling unit'
+        if [[ $1 == start ]]; then
+            # Independent open description, as used by the real ExecStartPre.
+            exec 7>"${JV_MAINTENANCE_LOCK}"
+            flock -n 7 || return 1
+            [[ ${start_fault:-} == contended ]] || exec 7>&-
+            [[ ${start_fault:-} != failed ]] || return 1
+        fi
+        case "$1" in
+            start) echo active > "${fixture}/service-state" ;;
+            stop) echo inactive > "${fixture}/service-state" ;;
+            show) cat "${fixture}/service-state"; return ;;
+            is-active) [[ $(cat "${fixture}/service-state") == active ]]; return ;;
+        esac
+        printf '%s\n' "$*" >> "${fixture}/calls"
     }
     for minecraft_was_active in yes no; do
         transaction="$(dirname -- "${DATA_PATH}")/.justvoxel-import-${minecraft_was_active}"
         mkdir -m0700 "${transaction}"
+        if (( EUID == 0 )); then
+            # Simulate files inheriting the service GID regardless of runner GID.
+            chmod 0700 "${transaction%/*}"
+            chgrp 12345 "${transaction}"
+            chmod g+s "${transaction}"
+        fi
         mkdir "${transaction}/staged-server"
         printf imported > "${transaction}/staged-server/world"
         source_identity=external-without-justvoxel-id
@@ -515,7 +767,137 @@ grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INS
         jv_migration_write_state "${transaction}" switching external paper
         jv_migration_activate_data "${transaction}" "${DATA_PATH}" "${transaction}/staged-server" yes
         [[ $(cat "${DATA_PATH}/world") == imported ]] || fail 'selected data was not activated'
+        if (( EUID == 0 )); then
+            # Model NSS on an appliance without requiring a host service account.
+            service_gid=12345
+            getent() { [[ $* == 'group justvoxel-web' ]] && echo 'justvoxel-web:x:12345:'; }
+            evidence="${transaction}/evidence.json"
+            chown 0:0 -- "${transaction}"
+            chmod g-s "${transaction}"
+            for file in "${evidence}" "${transaction}/state"; do
+                [[ $(stat -c '%u:%g:%a' "${file}") == 0:0:600 ]] || fail 'metadata was not published privately'
+                chown "0:${service_gid}" -- "${file}"
+            done
+            parent="${transaction%/*}"
+            snapshot="${transaction}/destination-state"
+            portable="${transaction}/portable.json"
+            chown 0:0 -- "${parent}"
+            chmod 0755 "${parent}"
+            chown "0:${service_gid}" -- "${snapshot}"
+            chmod =700 "${snapshot}"
+            jq -cn --arg id "${JV_INSTANCE_ID}" '{instance_id:$id,game_mode:"survival",difficulty:"easy",
+                whitelist:false,enforce_whitelist:false,max_players:20,motd:"fixture",source_software:"vanilla",
+                version:"1.21",loader_version:""}' > "${portable}"
+            chmod 0600 "${portable}"
+            chown "0:${service_gid}" -- "${portable}"
+            if jv_migration_validate_evidence "${transaction}"; then fail 'legacy group passed canonical validation'; fi
+            mv "${evidence}" "${transaction}/original"
+            reject_legacy() {
+                if jv_migration_normalize_legacy_evidence "${transaction}"; then fail "accepted $1"; fi
+                [[ $(stat -c %g "${transaction}/original") == "${service_gid}" ]] || fail 'changed unrelated inode'
+            }
+            reject_legacy 'unknown metadata filename'
+            ln -s original "${evidence}"
+            reject_legacy symlink
+            rm "${evidence}"
+            mkdir "${evidence}"
+            reject_legacy directory
+            rmdir "${evidence}"
+            cp -p "${transaction}/original" "${evidence}"
+            for identity in "1:${service_gid}" '0:12346'; do
+                chown "${identity}" "${evidence}"
+                reject_legacy 'unexpected owner or group'
+            done
+            chown "0:${service_gid}" "${evidence}"
+            chmod 0640 "${evidence}"
+            reject_legacy mode
+            chmod 0600 "${evidence}"
+            for filter in '.instance_id="jv-bbbbbb"' '.data_path="/wrong"' '.transaction="/wrong"' '.config_identity=("0"*64)'; do
+                jq "${filter}" "${transaction}/original" > "${evidence}"
+                reject_legacy 'mismatched evidence'
+            done
+            printf '{' > "${evidence}"
+            reject_legacy 'malformed evidence'
+            truncate -s 65537 "${evidence}"
+            reject_legacy 'oversized evidence'
+            cp -p "${transaction}/original" "${evidence}"
+            if DATA_PATH="${sibling}" jv_migration_normalize_legacy_evidence "${transaction}"; then fail 'accepted sibling path'; fi
+            for mode in 0775 0777; do
+                chmod "${mode}" "${parent}"
+                reject_legacy "parent mode ${mode}"
+            done
+            chmod 0755 "${parent}"
+            for owner in 1:0 "0:${service_gid}"; do
+                chown "${owner}" "${parent}"
+                reject_legacy "parent ownership ${owner}"
+            done
+            chown 0:0 "${parent}"
+            chown "0:${service_gid}" "${transaction}"
+            reject_legacy 'transaction group'
+            chown 0:0 "${transaction}"
+            chown 0:12346 "${snapshot}"
+            reject_legacy 'snapshot group'
+            chown "0:${service_gid}" "${snapshot}"
+            for file in "${snapshot}" "${transaction}/state" "${portable}"; do
+                mv "${file}" "${file}.saved"
+                ln -s "${file}.saved" "${file}"
+                reject_legacy "symlink ${file##*/}"
+                rm "${file}"
+                mv "${file}.saved" "${file}"
+            done
+            cp -p "${portable}" "${portable}.saved"
+            printf '{' > "${portable}"
+            reject_legacy 'malformed portable JSON'
+            jq '.instance_id="jv-bbbbbb"' "${portable}.saved" > "${portable}"
+            reject_legacy 'foreign portable instance'
+            cp -p "${portable}.saved" "${portable}"
+            for file in "${snapshot}" "${transaction}/state" "${portable}" "${evidence}"; do
+                [[ $(stat -c %g "${file}") == "${service_gid}" ]] || fail 'rejected repair changed ownership'
+            done
+            # Run the real entry points with the fixture runtime and registry.
+            selected=(--instance "${JV_INSTANCE_ID}")
+            discovered="$(recovery_json "${selected[@]}" discover)"
+            jq -e --arg tx "${transaction}" 'any(.transactions[]; .transaction==$tx and
+                .mode!="needs_attention" and .finalizable==true)' <<< "${discovered}" >/dev/null || fail 'legacy discovery unavailable'
+            [[ $(stat -c '%u:%g:%a' "${parent}") == 0:0:755 ]] || fail 'legacy parent changed'
+            for file in "${transaction}" "${snapshot}"; do
+                [[ $(stat -c '%u:%g:%a' "${file}") == 0:0:700 ]] || fail 'incorrect directory metadata'
+            done
+            for file in "${evidence}" "${transaction}/state" "${portable}"; do
+                [[ $(stat -c '%u:%g:%a' "${file}") == 0:0:600 ]] || fail 'incorrect private metadata'
+            done
+            jv_migration_validate_evidence "${transaction}" || fail 'normalized evidence failed validation'
+            jv_migration_normalize_legacy_evidence "${transaction}" || fail 'legacy repair was not idempotent'
+            request="$(jq -cn --arg tx "${transaction}" '{transaction:$tx}')"
+            plan="$(recovery_json "${selected[@]}" plan <<< "${request}")"
+            identity="$(jq -er 'select(.ok and .normalized.finalizable) | .context.state_identity' <<< "${plan}")"
+            if [[ ${minecraft_was_active} == yes ]]; then
+                apply_request="$(jq -c --arg id "${identity}" '. + {state_identity:$id}' <<< "${request}")"
+                jv_migration_register_recovery "${transaction}"
+                printf changed > "${fixture}/runtime/minecraft.env"
+                set +e
+                for start_fault in failed contended; do
+                    (recovery_apply "${selected[@]}" <<< "${apply_request}")
+                    failed_status=$?
+                    [[ ${failed_status} != 0 && -f ${transaction}/evidence.json ]] || fail "lost recovery on ${start_fault} start"
+                done
+                unset start_fault
+                (jv_migration_validate_runtime() { return 1; }; recovery_apply "${selected[@]}" <<< "${apply_request}")
+                failed_status=$?
+                set -e
+                [[ ${failed_status} != 0 && -d ${transaction} ]] || fail 'failed validation lost recovery'
+                cmp "${snapshot}/minecraft.env" "${fixture}/runtime/minecraft.env" || fail 'runtime was not restored'
+                recovery_apply "${selected[@]}" <<< "${apply_request}"
+                [[ ! -e ${transaction} && $(cat "${DATA_PATH}/world") == old &&
+                   $(cat "${sibling}/world") == sibling ]] || fail 'selected recovery did not finalize'
+                continue
+            fi
+        fi
+        exec 9>"${JV_MAINTENANCE_LOCK}"
+        flock -n 9 || fail 'could not take initial maintenance lock'
+        if flock -n "${JV_MAINTENANCE_LOCK}" true; then fail 'fixture lacks initial exclusion'; fi
         jv_migration_recover_selected "${transaction}" || fail 'selected rollback failed'
+        if flock -n "${JV_MAINTENANCE_LOCK}" true; then fail 'rollback returned without maintenance'; fi
         [[ $(cat "${DATA_PATH}/world") == old && $(cat "${sibling}/world") == sibling ]] || fail 'rollback changed sibling data'
         [[ $(cat "${transaction}/failed-import/world") == imported ]] || fail 'failed imported data was lost'
         if [[ ${minecraft_was_active} == no ]]; then
@@ -530,5 +912,200 @@ grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INS
         [[ $(wc -l < "${fixture}/calls") == "${before}" ]] || fail 'foreign recovery touched runtime'
         jq 'del(.instance_id)' "${transaction}/valid-evidence" > "${transaction}/evidence.json"
         if jv_migration_recover_selected "${transaction}"; then fail 'old recovery evidence guessed a destination'; fi
+        exec 9>&-
+        rm -rf -- "${transaction}"
     done
+
+    data_parent="${DATA_PATH%/*}"
+    chmod 0700 "${data_parent}"
+    mkdir "${fixture}/source"
+    sed 's|/usr/libexec/justvoxel/mjust/migration-archive|fixture_archive|g' "${source_planner}" > "${fixture}/planner.sh"
+    fixture_archive() { echo '{"expandedBytes":1,"nativeBundle":false}'; }
+    jv_restore_validate_data_layout() { :; }
+    jv_migration_require_staging_space() { exit 42; }
+    expect_import_preflight() {
+        local status=0
+        (source "${fixture}/planner.sh" "${fixture}/source") > "${fixture}/preflight.log" 2>&1 || status=$?
+        [[ ${status} == "$1" ]] || fail "unexpected Import preflight status: ${status}"
+        if [[ $1 == 1 ]]; then
+            grep -Fq 'an earlier JustVoxel import transaction still exists' "${fixture}/preflight.log" || fail 'Import block did not identify retained state'
+        fi
+    }
+    stage_lifecycle_import() {
+        transaction="${data_parent}/.justvoxel-import-$1"
+        mkdir -m0700 "${transaction}" "${transaction}/staged-server"
+        printf candidate > "${transaction}/staged-server/world"
+        jv_migration_snapshot_runtime "${transaction}"
+        jv_migration_write_state "${transaction}" switching fixture paper
+        jv_migration_activate_data "${transaction}" "${DATA_PATH}" "${transaction}/staged-server" yes
+        registry_entry="${fixture_registry}/$(jv_migration_recovery_key "${transaction}")"
+    }
+    run_lifecycle_rollback() (
+        exec 9>"${JV_MAINTENANCE_LOCK}"
+        flock -n 9 || fail 'could not lock maintenance for rollback'
+        JV_MIGRATION_API_MODE=1
+        JV_MIGRATION_API_RESULT_FILE="${fixture_run}/result"
+        live_modified=yes
+        source_class=paper
+        rollback_import
+    )
+    for minecraft_was_active in yes no; do
+        stage_lifecycle_import "safe-${minecraft_was_active}"
+        jv_migration_register_recovery "${transaction}"
+        run_lifecycle_rollback || fail 'verified rollback did not finalize'
+        [[ ! -e ${transaction} && ! -e ${registry_entry} && $(cat "${DATA_PATH}/world") == old ]] ||
+            fail 'verified rollback left a transaction, registry record, or imported data'
+        jq -e '.outcome=="rolled_back" and .phase=="rolled-back" and .transaction==""' "${fixture_run}/result" >/dev/null ||
+            fail 'verified rollback lost its operation result'
+        expect_import_preflight 42
+    done
+
+    (
+        stage_lifecycle_import cleanup-failure
+        jv_migration_register_recovery "${transaction}"
+        rm() {
+            if [[ $* == *'--one-file-system'* && ${@: -1} == "${transaction}" ]]; then
+                [[ ! -e ${registry_entry} ]] || fail 'injected failure occurred before registry removal'
+                return 1
+            fi
+            command rm "$@"
+        }
+        before="$(wc -l < "${fixture}/calls")"
+        if run_lifecycle_rollback; then fail 'failed rollback finalization reported success'; fi
+        [[ $(cat "${DATA_PATH}/world") == old && $(cat "${fixture}/service-state") == inactive ]] ||
+            fail 'cleanup failure left the destination unrestored'
+        tail -n "+$((before + 1))" "${fixture}/calls" | grep -Fx "validate ${JV_INSTANCE_ID}" >/dev/null ||
+            fail 'cleanup failure did not exercise rollback validation'
+        jq -e --arg tx "${transaction}" '.outcome=="needs_attention" and .phase=="rolled-back" and .transaction==$tx and
+            (.status | contains("restored and validated") and contains("rollback transaction cleanup did not complete"))' \
+            "${fixture_run}/result" >/dev/null || fail 'cleanup failure lost its operation result'
+        [[ -f ${registry_entry} && $(cat "${registry_entry}") == "${transaction}" ]] ||
+            fail 'cleanup failure lost its recovery registry entry'
+        selected=(--instance "${JV_INSTANCE_ID}")
+        discovered="$(recovery_json "${selected[@]}" discover)"
+        jq -e --arg tx "${transaction}" 'any(.transactions[]; .transaction==$tx and .phase=="rolled-back" and .finalizable)' \
+            <<< "${discovered}" >/dev/null || fail 'cleanup failure is missing from guided Recovery'
+        before="$(wc -l < "${fixture}/calls")"
+        expect_import_preflight 1
+        [[ -d ${transaction} && -f ${registry_entry} && $(cat "${registry_entry}") == "${transaction}" ]] ||
+            fail 'blocked Import lost retained recovery state'
+        [[ $(cat "${fixture}/service-state") == inactive && $(wc -l < "${fixture}/calls") == "${before}" ]] ||
+            fail 'failed stale cleanup made runtime or service calls'
+
+        request="$(jq -cn --arg tx "${transaction}" '{transaction:$tx}')"
+        plan="$(recovery_json "${selected[@]}" plan <<< "${request}")"
+        identity="$(jq -er 'select(.ok and .normalized.finalizable) | .context.state_identity' <<< "${plan}")"
+        apply_request="$(jq -c --arg id "${identity}" '. + {state_identity:$id}' <<< "${request}")"
+        recovery_apply "${selected[@]}" <<< "${apply_request}"
+        [[ ! -e ${transaction} && ! -e ${registry_entry} && $(cat "${DATA_PATH}/world") == old ]] ||
+            fail 'Recovery did not finalize the retained verified rollback'
+        expect_import_preflight 42
+    )
+
+    minecraft_was_active=yes
+    stage_lifecycle_import critical
+    mkdir "${transaction}/staging-source"
+    if runtime_validation_fails=yes run_lifecycle_rollback; then fail 'invalid rollback reported success'; fi
+    [[ -d ${transaction} && -f ${registry_entry} ]] || fail 'critical rollback lost recovery evidence'
+    discovered="$(recovery_json --instance "${JV_INSTANCE_ID}" discover)"
+    jq -e --arg tx "${transaction}" 'any(.transactions[]; .transaction==$tx and .phase=="critical-rollback" and .finalizable)' <<< "${discovered}" >/dev/null ||
+        fail 'critical rollback is missing from guided Recovery'
+    jq -e '.outcome=="needs_attention"' "${fixture_run}/result" >/dev/null || fail 'critical rollback lost its operation result'
+    expect_import_preflight 1
+
+    # Model a retained transaction from an appliance that verified rollback
+    # and stopped there. Recovery can safely retry after the earlier failure.
+    (
+        exec 9>"${JV_MAINTENANCE_LOCK}"
+        flock -n 9 && jv_migration_recover_selected "${transaction}"
+    ) || fail 'could not prepare stale rolled-back transaction'
+    grep -Fxq 'phase=rolled-back' "${transaction}/state" || fail 'rollback did not reach terminal state'
+    [[ ! -e ${transaction}/pre-import && ! -L ${transaction}/pre-import &&
+       -d ${transaction}/failed-import && -d ${transaction}/staging-source &&
+       ! -e ${transaction}/staged-server && $(cat "${fixture}/service-state") == active ]] ||
+        fail 'retained rollback did not have the expected restored state'
+    before="$(wc -l < "${fixture}/calls")"
+    (
+        exec 8>"${JV_MAINTENANCE_LOCK}"
+        flock -n 8 || fail 'could not lock maintenance for contention check'
+        expect_import_preflight 1
+    )
+    [[ -d ${transaction} && -f ${registry_entry} ]] || fail 'stale cleanup bypassed maintenance'
+    cp -p "${transaction}/state" "${fixture}/valid-state"
+    printf 'phase=rolled-back\n' >> "${transaction}/state"
+    expect_import_preflight 1
+    [[ -f ${transaction}/evidence.json && -f ${registry_entry} ]] || fail 'ambiguous state lost recovery evidence'
+    cp -p "${fixture}/valid-state" "${transaction}/state"
+    printf 'malformed\n' >> "${transaction}/state"
+    expect_import_preflight 1
+    sed 's/^source=recovery$/source=fixture/' "${fixture}/valid-state" > "${transaction}/state"
+    expect_import_preflight 1
+    sed 's/^source_type=recovery$/source_type=paper/' "${fixture}/valid-state" > "${transaction}/state"
+    expect_import_preflight 1
+    sed 's/^instance_id=.*/instance_id=jv-bbbbbb/' "${fixture}/valid-state" > "${transaction}/state"
+    expect_import_preflight 1
+    cp -p "${fixture}/valid-state" "${transaction}/state"
+    cp -p "${transaction}/evidence.json" "${fixture}/valid-evidence"
+    jq '.instance_id="jv-bbbbbb"' "${fixture}/valid-evidence" > "${transaction}/evidence.json"
+    expect_import_preflight 1
+    [[ -f ${transaction}/evidence.json && -f ${registry_entry} ]] || fail 'removed foreign transaction or registry entry'
+    jq '.data_identity="invalid"' "${fixture}/valid-evidence" > "${transaction}/evidence.json"
+    expect_import_preflight 1
+    cp -p "${fixture}/valid-evidence" "${transaction}/evidence.json"
+    snapshot="${transaction}/destination-state"
+    cp -p "${snapshot}/minecraft.env" "${fixture}/valid-snapshot-env"
+    printf corrupt > "${snapshot}/minecraft.env"
+    expect_import_preflight 1
+    cp -p "${fixture}/valid-snapshot-env" "${snapshot}/minecraft.env"
+    mkdir "${transaction}/pre-import"
+    expect_import_preflight 1
+    rmdir "${transaction}/pre-import"
+    ln -s "${sibling}" "${transaction}/staged-server"
+    expect_import_preflight 1
+    rm "${transaction}/staged-server"
+
+    # A legitimate configuration change after rollback keeps the live data inode.
+    jq '.runtime.motd="Changed after rollback"' "${JV_MIGRATION_INSTANCE_CONFIG}" > "${fixture}/changed-config"
+    cat "${fixture}/changed-config" > "${JV_MIGRATION_INSTANCE_CONFIG}"
+    if cmp -s "${JV_MIGRATION_INSTANCE_CONFIG}" "${snapshot}/config.json"; then fail 'live config still matches snapshot'; fi
+    jv_migration_validate_evidence "${transaction}" || fail 'historical evidence became invalid after the live config change'
+    data_identity="$(stat -Lc '%d:%i' -- "${DATA_PATH}")"
+    [[ ${data_identity} == "$(jq -r '.data_identity' "${transaction}/evidence.json")" ]] ||
+        fail 'VM regression fixture did not keep the restored data directory'
+
+    sibling_transaction="${sibling%/*}/${transaction##*/}"
+    mkdir "${sibling_transaction}"
+    printf sibling > "${sibling_transaction}/state"
+    expect_import_preflight 42
+    [[ ! -e ${transaction} && ! -e ${registry_entry} ]] || fail 'terminal rollback still blocks Import'
+    cmp -s "${fixture}/changed-config" "${JV_MIGRATION_INSTANCE_CONFIG}" || fail 'stale cleanup overwrote live config'
+    [[ $(stat -Lc '%d:%i' -- "${DATA_PATH}") == "${data_identity}" && $(cat "${DATA_PATH}/world") == old ]] ||
+        fail 'stale cleanup changed live data'
+    [[ $(cat "${fixture}/service-state") == active && $(wc -l < "${fixture}/calls") == "${before}" ]] ||
+        fail 'stale cleanup made runtime or service calls'
+    [[ $(cat "${sibling_transaction}/state") == sibling && $(cat "${sibling}/world") == sibling ]] ||
+        fail 'stale cleanup touched a sibling instance'
+
+    # A later operation can also replace the data directory and stop the server.
+    stage_lifecycle_import replaced-data
+    jv_migration_register_recovery "${transaction}"
+    (
+        exec 9>"${JV_MAINTENANCE_LOCK}"
+        flock -n 9 && jv_migration_recover_selected "${transaction}"
+    ) || fail 'could not prepare rollback before replacing live data'
+    mv "${DATA_PATH}" "${data_parent}/saved-data"
+    mkdir "${DATA_PATH}"
+    printf replacement > "${DATA_PATH}/world"
+    printf 'inactive\n' > "${fixture}/service-state"
+    data_identity="$(stat -Lc '%d:%i' -- "${DATA_PATH}")"
+    [[ ${data_identity} != "$(jq -r '.data_identity' "${transaction}/evidence.json")" ]] ||
+        fail 'fixture did not replace the live data directory'
+    jv_migration_validate_evidence "${transaction}" || fail 'data replacement invalidated historical evidence'
+    before="$(wc -l < "${fixture}/calls")"
+    expect_import_preflight 42
+    [[ ! -e ${transaction} && ! -e ${registry_entry} &&
+       $(stat -Lc '%d:%i' -- "${DATA_PATH}") == "${data_identity}" && $(cat "${DATA_PATH}/world") == replacement ]] ||
+        fail 'terminal cleanup did not preserve the replacement data directory'
+    [[ $(cat "${fixture}/service-state") == inactive && $(wc -l < "${fixture}/calls") == "${before}" ]] ||
+        fail 'terminal cleanup changed the later stopped state or made runtime calls'
 )

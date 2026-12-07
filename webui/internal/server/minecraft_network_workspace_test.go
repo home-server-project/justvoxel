@@ -191,13 +191,13 @@ for (const count of [0, 1, 2, 3]) {
 // Preserve the CSS surfaces frozen by the Minecraft Network correction.
 func TestMinecraftNetworkCorrectionPreservesCSS(t *testing.T) {
 	baseline := map[string]string{
-		"static/how-to-connect.css":    "28a1fc3990f8bdd135ec979d31db1e142f1863515b61b6f047630aa0c7d75256",
-		"static/minecraft-servers.css": "b39b7f286d3a8819a19fef8ef4e2f53db890eb06cec424f7765e19d6cea87bab",
+		"static/how-to-connect.css":    "07318a683dfeff8e4c488beb4bfe5ffb92f5b9da1d587fd95612654753d4f83e",
+		"static/minecraft-servers.css": "7bd97d0ae70fc98db737ac29993df8007d2e3ed7a2b4b783b3b6bc81387fb376",
 		"static/network-workspace.css": "064ba4222c218f2312201266adceb350ce2bc220cbd6489c4cad823f4814845d",
-		"static/new-backups.css":       "e414942748a1d69286bec340e0e804be95394d864139787560f3cc0cf1a761da",
+		"static/new-backups.css":       "4b5901253b2541cee6966c71e4a425abf880411a66abb97d6286a6f151e53077",
 		"static/playit-setup.css":      "fdaae36a639c41bc22374d42a70803b771e4a07f35810464080923e7582d39b1",
-		"static/setup-review.css":      "02d4fe58915d40862c728f3541932e9f60870ebaee6ebb70be452e441a782df3",
-		"static/storage-browser.css":   "fbdfb24d4ce62fac8ef6ca6d1bf053258c2f2668b0b23217ef489c3388a003c6",
+		"static/setup-review.css":      "6c0660c192991de203bd692fc6ff838fddf0944b60181d4032e1d35d9dac7fab",
+		"static/storage-browser.css":   "42439e7ad8e4cebd09c552c8ef9d7e7a3fe64c7d1199de8981e316ed47984e0e",
 	}
 	for path, want := range baseline {
 		data, err := englishPresentationAsset(path)
@@ -248,7 +248,8 @@ const setTimeout = (fn, delay) => {timers.set(++timerID, {fn, delay}); return ti
 const clearTimeout = id => timers.delete(id);
 const runtimeBadge = {dataset: {networkServerState: "jv-family1"}, textContent: "Stopped", className: "badge minecraft-network-state danger"};
 let runtimeState = "running";
-state.classList = {toggle(name, on) {on ? classes.add(name) : classes.delete(name);}, remove(...names) {names.forEach(name => classes.delete(name));}};
+state.dataset = {};
+state.classList = {add(...names) {names.forEach(name => classes.add(name));}, toggle(name, on) {on ? classes.add(name) : classes.delete(name);}, remove(...names) {names.forEach(name => classes.delete(name));}};
 let role = "administrator", savedOpen = false, form, success = false, failOperation = false;
 const toggle = {setAttribute(name, value) {this[name] = value;}}, badge = {}, heading = {};
 let authoritative = {enabled: false, java_port: "25565", bedrock_port: "19132", members: ["jv-family1"], welcome_message: "Welcome", whitelist_enforced: "true"};
@@ -326,7 +327,8 @@ vm.runInNewContext(source, {
     if (options.method === "POST") {
       assert.equal(success, false, "old success removed before POST");
       assert.equal(state.textContent, "Updating Minecraft Network…");
-      assert.equal(classes.has("notice") && classes.has("warning"), true);
+      assert.equal(classes.has("workspace-notification"), true);
+      assert.equal(state.dataset.notification, "busy");
       assert.equal(content.inert, true);
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.body.get("csrf"), "csrf-token");
@@ -431,7 +433,7 @@ const launch = () => {
   assert.equal(rendered.at(-1), "success");
   assert.equal(field("welcome_message").value, "Saved welcome");
   assert.equal(field("whitelist_enforced").value, "false");
-  assert.equal(classes.has("warning"), false); assert.equal(content.inert, false);
+  assert.equal(state.dataset.notification, undefined); assert.equal(content.inert, false);
   submit("configure"); await settle(); assert.equal(posts(), noPosts + 1);
   // Separate whitelist operations replace drafts with authoritative configuration.
   for (const action of ["recover", "add", "remove"]) {

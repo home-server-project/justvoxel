@@ -11,6 +11,8 @@ const between = (start, end) => source.slice(source.indexOf(start), source.index
 const overview = between('  const renderOverview =', '  const formatRemainingMemory =');
 const deletion = between('  const openDeleteDialog =', '  const renderOverview =');
 const workspaceRequests = between('  const requestWorkspaceJSON =', '  const openDeleteDialog =');
+const stopHelpers = between('const validServerID =', '\n\nlet serverSelectionInventoryLoading') + '\n' +
+  between('const minecraftRecoveryStopState =', 'document.addEventListener("submit", async event =>');
 const workspaceReload = between('  async function loadCurrentTab', '  const selectTab =');
 const servers = read('static/minecraft-servers.js');
 const gameplay = between('    } else if (tab === "gameplay")', '    } else if (tab === "crossplay")');
@@ -53,7 +55,7 @@ test('Overview uses the setup-style toggle, combined framed Save and compact del
   assert.match(gameplay, /name="motd" type="hidden"/);
   assert.match(overview, /title.textContent = `Delete \$\{name\}`/);
   assert.match(css, /\.minecraft-overview-delete h3\{[^}]*color:var\(--jv-error\);font-weight:800/);
-  assert.match(overview, /remove.addEventListener\("click", \(\) => openDeleteDialog\(name, description, sequence\)\)/);
+  assert.match(overview, /remove.addEventListener\("click", \(\) => openDeleteDialog\(name, description, sequence, selectedID, selection\)\)/);
   assert.match(overview, /Permanently removes this active server and its world data\. Existing backup archives are preserved as historical archives\./);
 });
 
@@ -80,7 +82,8 @@ class Element {
     this.tag = tag; this.children = []; this.events = {}; this.attrs = {}; this.dataset = {};
     this.value = ''; this.checked = false; this.disabled = false;
     this.style = {setProperty() {}};
-    this.classList = {contains: name => name === 'role-administrator', toggle() {}};
+    const classes = new Set(['role-administrator']);
+    this.classList = {contains: name => classes.has(name), add: name => classes.add(name), toggle() {}};
   }
   append(...nodes) { nodes.forEach(node => { node.parentElement = this; this.children.push(node); }); }
   appendChild(node) { this.append(node); }
@@ -88,8 +91,17 @@ class Element {
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute(key, value) { this.attrs[key] = value; }
   addEventListener(name, fn) { this.events[name] = fn; }
+  click() { if (!this.disabled) return this.events.click?.(); }
+  getClientRects() { return this.hidden ? [] : [{}]; }
+  getBoundingClientRect() { return {left: 100, right: 500, top: 100, bottom: 500}; }
+  emit(type, fields = {}) {
+    const event = {target: this, preventDefault() { this.defaultPrevented = true; }, ...fields};
+    this.events[type]?.(event);
+    return event;
+  }
   all() { return [this, ...this.children.flatMap(node => node.all())]; }
   matches(selector) {
+    if (selector === ':modal') return this.tag === 'dialog' && this.open;
     if (selector.startsWith('[')) {
       const [, key, value] = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
       const dataKey = key.startsWith('data-') ? key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : null;
@@ -104,6 +116,10 @@ class Element {
   }
   querySelector(selector) { return this.all().slice(1).find(node => node.matches(selector)); }
   querySelectorAll(selector) {
+    if (selector.includes('data-popup-dismiss')) {
+      return this.all().slice(1).filter(node => node.tag === 'button' &&
+        (node.type || node.attrs.type) === 'button' && Object.hasOwn(node.dataset, 'popupDismiss'));
+    }
     if (selector.startsWith('[data-destructive-confirmation]')) return this.all().filter(node => node.matches('[data-destructive-confirmation]') && !node.dataset.destructiveReady);
     return this.all().slice(1).filter(node => node.matches(selector));
   }
@@ -135,7 +151,7 @@ const submit = {preventDefault() {}};
 function harness({
   networkMember = false, savedStartOnBoot = true, motd = 'Old welcome',
   plan = {review: 'real-fingerprint', warnings: ['The server stays stopped. Start it normally when ready.']},
-  apply = {applied: true}, renameError, deleteError, runtimeState = 'stopped',
+  apply = {applied: true}, renameError, deleteError, deleteResponses = [], runtimeState = 'stopped',
   lifecycle = {ok: true}, lifecycleStatus = 200, restoreRuntime, renderOnRefresh = false,
 } = {}) {
   const calls = [], reviews = [], redirects = [];
@@ -160,7 +176,7 @@ function harness({
       calls.push({url, body: options.body, method: options.method});
       const path = url.split('?')[0];
       let status = 200, payload;
-      if (path.endsWith('/snapshot')) payload = {status: {minecraft: {configured: true, state: runtimeState}}, players: {online: 0}};
+      if (path.endsWith('/snapshot')) payload = {status: {minecraft: {configured: true, state: runtimeState}}, players: {state: 'online', online: 0}};
       else if (path.endsWith('/selection')) payload = {selected: {id: selectedID, name: 'Family'}, servers: [{id: selectedID, name: 'Family'}]};
       else if (path.endsWith('/settings')) payload = {configured: true, minecraft: {motd, max_players: 23, game_mode: 'creative', start_on_boot: savedStartOnBoot, network_member: networkMember}};
       else if (path.endsWith('/lifecycle')) {
@@ -170,15 +186,21 @@ function harness({
       else if (path.endsWith('/plan')) payload = typeof plan === 'function' ? await plan() : plan;
       else if (path.endsWith('/apply')) payload = apply;
       else if (path.endsWith('/rename')) { if (renameError) throw new Error(renameError); payload = {redirect: '/rename-is-not-delete'}; }
-      else if (path.endsWith('/delete')) { if (deleteError) throw new Error(deleteError); payload = {redirect: '/?deleted=1'}; }
+      else if (path.endsWith('/delete')) {
+        if (deleteError) [status, payload] = [409, {error: deleteError}];
+        else {
+          const next = deleteResponses.shift();
+          payload = next ? await next : {ok: true, redirect: '/?deleted=1'};
+        }
+      }
       else throw new Error(`Unexpected ${url}`);
       return {status, ok: status < 400, json: async () => payload};
     },
   });
   const shared = between('const initDestructiveConfirmations =', 'const initializeSharedWebUIControls =');
   const sharedDelete = between('globalThis.justVoxelOpenDeleteServer =', 'const minecraftDialog =');
-  vm.runInContext(servers + shared + sharedDelete + workspaceRequests + deletion + overview +
-    '\nglobalThis.render = renderOverview; globalThis.openDelete = openDeleteDialog; globalThis.init = initDestructiveConfirmations;' +
+  vm.runInContext(servers + stopHelpers + shared + sharedDelete + workspaceRequests + deletion + overview +
+    '\nglobalThis.render = renderOverview; globalThis.openDelete = (name, description, sequence) => openDeleteDialog(name, description, sequence, "jv-family1", 0); globalThis.init = initDestructiveConfirmations;' +
     `\nglobalThis.reloadOverview = (${workspaceReload});`, context);
   return {context, body, content, state, calls, reviews, redirects,
     setRuntime(value) { runtimeState = value; },
@@ -233,7 +255,7 @@ test('Unapplied settings do not rename or claim success; unexpected confirmation
   assert.equal(review.reviews.length, 1); assert.equal(review.reloads, 0);
 });
 
-for (const deleteError of [undefined, 'Stop this server normally before deleting.']) {
+for (const deleteError of [undefined, 'Graceful shutdown could not be verified.']) {
   test(`Delete uses shared two-stage gate and authoritative name: ${deleteError ? 'recoverable error' : 'redirect'}`, async () => {
     const r = harness({deleteError}); r.context.openDelete('Family', 'Deletion description', 1);
     const dialog = r.body.children[0], form = dialog.querySelector('form');
@@ -250,20 +272,105 @@ for (const deleteError of [undefined, 'Stop this server normally before deleting
     toggle.checked = true; toggle.events.change(); assert.equal(apply.disabled, false);
     await form.events.submit(submit);
     assert.equal(r.calls[0].body.get('confirm_name'), 'Family');
+    assert.equal(r.calls[0].body.get('csrf'), 'csrf-token');
+    assert.equal(r.calls[0].body.has('confirm_players'), false);
     assert.equal(r.calls[0].url, '/api/minecraft/workspace/delete?server=jv-family1');
     if (deleteError) {
       assert.deepEqual(r.redirects, []); assert.equal(dialog.open, true);
       assert.equal(dialog.querySelector('[data-delete-error]').textContent, deleteError);
+      assert.equal(dialog.querySelector('[data-delete-error]').dataset.notification, 'error');
       assert.equal(apply.disabled, false); assert.equal(slider.disabled, false);
     } else assert.deepEqual(r.redirects, ['/?deleted=1']);
   });
 }
 
-test('Cancel and X dismiss without requests; stale selection cannot delete', async () => {
-  for (const selector of ['[data-delete-close]', '[data-delete-cancel]']) {
+const deletePlayerConfirmation = {ok: false, id: 'jv-family1', action: 'delete',
+  confirmation_required: true, reason: 'players_online', online: 1, players: ['Alex']};
+
+test('Overview Delete requires a fresh toggle after authoritative player confirmation', async () => {
+  let resolveCheck, resolveDelete;
+  const r = harness({deleteResponses: [
+    new Promise(resolve => { resolveCheck = resolve; }),
+    new Promise(resolve => { resolveDelete = resolve; }),
+  ]});
+  await r.context.render(1);
+  const remove = r.content.all().find(node => node.tag === 'button' && node.className === 'danger');
+  remove.events.click();
+  const dialog = r.body.children[0], form = dialog.querySelector('form');
+  r.context.init(dialog);
+  const toggle = dialog.querySelector('[data-destructive-toggle]');
+  const slider = dialog.querySelector('[data-destructive-slider]');
+  const apply = dialog.querySelector('[data-destructive-submit]');
+  const feedback = dialog.querySelector('[data-delete-error]');
+  slider.value = '100'; slider.events.input(); toggle.checked = true; toggle.events.change();
+  const first = form.events.submit(submit);
+  assert.equal(feedback.dataset.notification, 'busy');
+  await form.events.submit(submit);
+  resolveCheck(deletePlayerConfirmation);
+  await first;
+  const deletes = () => r.calls.filter(call => call.url.includes('/workspace/delete'));
+  assert.equal(deletes().length, 1);
+  assert.equal(toggle.checked, false); assert.equal(apply.disabled, true);
+  assert.equal(dialog.querySelector('[data-delete-player-review]').hidden, false);
+  assert.match(dialog.querySelector('[data-delete-player-message]').textContent, /Players online \(1\)/);
+  assert.equal(dialog.querySelector('[data-delete-players]').children[0].textContent, 'Alex');
+  assert.equal(feedback.dataset.notification, undefined);
+  assert.deepEqual(r.redirects, []);
+  await form.events.submit(submit);
+  assert.equal(deletes().length, 1);
+  toggle.checked = true; toggle.events.change();
+  const confirmed = form.events.submit(submit);
+  assert.equal(feedback.dataset.notification, 'busy');
+  resolveDelete({ok: true, redirect: '/minecraft/servers?deleted=yes'});
+  await confirmed;
+  assert.deepEqual(deletes().map(call => call.url), Array(2).fill('/api/minecraft/workspace/delete?server=jv-family1'));
+  assert.deepEqual(deletes().map(call => call.body.get('confirm_players')), [null, 'true']);
+  assert.equal(feedback.dataset.notification, undefined);
+  assert.deepEqual(r.redirects, ['/minecraft/servers?deleted=yes']);
+});
+
+test('Overview Delete discards online-player confirmation after selection changes', async () => {
+  let resolveCheck, signalDeleteStarted;
+  const deleteStarted = new Promise(resolve => { signalDeleteStarted = resolve; });
+  const r = harness({deleteResponses: [new Promise(resolve => { resolveCheck = resolve; })]});
+  const fetch = r.context.fetch;
+  r.context.fetch = (url, options) => {
+    const response = fetch(url, options);
+    if (url.split('?')[0] === '/api/minecraft/workspace/delete') signalDeleteStarted();
+    return response;
+  };
+  r.context.openDelete('Family', '', 1);
+  const dialog = r.body.children[0], form = dialog.querySelector('form');
+  dialog.querySelector('[data-destructive-slider]').value = '100';
+  dialog.querySelector('[data-destructive-toggle]').checked = true;
+  const first = form.events.submit(submit);
+  await Promise.race([deleteStarted, first]);
+  assert.equal(r.calls.length, 1);
+  assert.equal(r.calls[0].url, '/api/minecraft/workspace/delete?server=jv-family1');
+  assert.equal(r.calls[0].body.has('confirm_players'), false);
+  r.selectServer('jv-kids001');
+  resolveCheck(deletePlayerConfirmation);
+  await first;
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.querySelector('[data-delete-players]').children.length, 0);
+  await form.events.submit(submit);
+  assert.equal(r.calls.length, 1);
+  assert.ok(r.calls.every(call => call.url.endsWith('?server=jv-family1') && !call.body.has('confirm_players')));
+  assert.deepEqual(r.redirects, []);
+});
+
+test('Cancel, Escape and backdrop dismiss without requests; stale selection cannot delete', async () => {
+  for (const dismiss of [
+    dialog => dialog.querySelector('[data-delete-cancel]').click(),
+    dialog => assert.equal(dialog.emit('cancel').defaultPrevented, true),
+    dialog => {
+      const point = {clientX: 50, clientY: 50, button: 0, isPrimary: true, pointerId: 1};
+      for (const type of ['pointerdown', 'pointerup', 'click']) dialog.emit(type, point);
+    },
+  ]) {
     const r = harness(); r.context.openDelete('Family', '', 1);
     const dialog = r.body.children[0];
-    dialog.querySelector(selector).events.click();
+    dismiss(dialog);
     assert.equal(dialog.open, false); assert.equal(r.body.children.length, 0); assert.equal(r.calls.length, 0);
   }
   const r = harness(); r.context.openDelete('Family', '', 1);
@@ -368,21 +475,26 @@ test('Missing fingerprint and transport errors reload without applying', async (
   }
 });
 
-for (const runtimeState of ['running', 'stopped', 'starting', 'stopping', 'unavailable', 'failed', 'recovery_required', 'unknown']) {
+for (const runtimeState of ['running', 'stopped', 'starting', 'restart_pending', 'unready', 'stopping', 'unavailable', 'failed', 'recovery_required', 'unknown']) {
   test(`Overview running switch follows authoritative ${runtimeState}`, async () => {
-    const r = harness({runtimeState}); await r.context.render(1);
+    const recoveryStop = ['starting', 'restart_pending', 'unready', 'failed'].includes(runtimeState);
+    const ordinary = ['running', 'stopped'].includes(runtimeState);
+    const r = harness({runtimeState, lifecycle: recoveryStop ? {ok: true, id: 'jv-family1', action: 'stop'} : {ok: true}});
+    await r.context.render(1);
     const running = r.content.querySelector('[name="server_running"]');
-    assert.equal(running.checked, runtimeState === 'running');
-    assert.equal(running.disabled, !['running', 'stopped'].includes(runtimeState));
-    assert.equal(r.content.querySelector('[name="start_on_boot"]').disabled, !['running', 'stopped'].includes(runtimeState));
+    assert.equal(running.checked, runtimeState === 'running' || recoveryStop);
+    assert.equal(running.disabled, !(ordinary || recoveryStop));
+    assert.equal(r.content.querySelector('[name="start_on_boot"]').disabled, !ordinary);
     running.checked = !running.checked;
     await running.events.change();
     const mutations = r.calls.filter(call => call.body);
-    if (['running', 'stopped'].includes(runtimeState)) {
+    if (ordinary || recoveryStop) {
       assert.equal(mutations.length, 1);
       assert.equal(mutations[0].url, '/api/minecraft/servers/lifecycle?server=jv-family1');
-      assert.equal(mutations[0].body.get('action'), runtimeState === 'running' ? 'stop' : 'start');
+      assert.equal(mutations[0].body.get('action'), runtimeState === 'stopped' ? 'start' : 'stop');
       assert.equal(mutations[0].body.get('csrf'), 'csrf-token');
+      assert.equal(mutations[0].body.get('review_stop'), recoveryStop ? 'yes' : null);
+      assert.equal(mutations[0].body.has('stop_confirmation'), false);
       assert.equal(r.refreshes, 1);
     } else assert.equal(mutations.length, 0);
     const lifecycle = overview.slice(overview.indexOf('const lane ='), overview.indexOf('const details ='));
@@ -462,8 +574,10 @@ for (const action of ['start', 'stop']) {
     const dialog = r.body.children[0];
     assert.equal(dialog.open, true);
     assert.equal(dialog.querySelector('h2').textContent, 'Minecraft recovery required');
-    const apply = dialog.querySelector('button'), details = dialog.querySelector('a');
-    assert.equal(apply.textContent, (stop ? 'Stop' : 'Start') + ' Minecraft and re-check');
+    const actionLabel = (stop ? 'Stop' : 'Start') + ' Minecraft and re-check';
+    const apply = dialog.querySelectorAll('button').find(button => button.textContent === actionLabel);
+    const details = dialog.querySelector('a');
+    assert.equal(apply.textContent, actionLabel);
     assert.equal(details.textContent, 'Open recovery details');
     assert.equal(details.href, '/?workspace=plugins&server=' + recoveryInstanceID);
     await apply.events.click();
@@ -698,11 +812,11 @@ test('Reviewed settings reuse confirmed graceful lifecycle and preserve protecte
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "stop", confirm\)/);
   assert.match(backend, /MinecraftInstanceActionConfirmed\(r.Context\(\), session, selected.ID, "start", false\)/);
   assert.doesNotMatch(backend, /"kill"|"force"|exec\.Command/);
-  // Pin the protected policy files independently of any RAM controls in app.js.
+  // Pin the shared memory policy and the wizard's startup reservation calculations.
   const {createHash} = require('node:crypto');
   const protectedFiles = {
-    'webui/internal/server/static/settings.js': '5e00a04a32c36455b3abf266af91e65653fc956d1533a67551230630b5b2e826',
-    'mjust/libexec/common.sh': '1a805ad942242d316107097e718cad42eb2865885304a3903e6b21a3a5f75291',
+    'webui/internal/server/static/settings.js': '71d5a10946cc9da153a3f801016bb201fa9a185c53c66e3e2e09720b349d46e6',
+    'mjust/libexec/common.sh': '1dcb7fe32091940dedcb54901f429abf61864c9f9f21e926c12a8a548b13ed67',
   };
   for (const [path, expected] of Object.entries(protectedFiles)) {
     const data = readFileSync(`${__dirname}/../${path}`);

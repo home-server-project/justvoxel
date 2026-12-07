@@ -31,6 +31,7 @@
   let playitPopup = null;
   let playitClaimOpened = false;
   let remoteBusy = false;
+  let remoteTabRefresh = null;
   let netbirdLoginURL = "";
   let tailscaleLoginURL = "";
   const validTailscaleLoginURL = (value) => {
@@ -1062,9 +1063,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (playitAccountDialog?.open || remoteBusy || setupRunning()) return;
     const popup = document.createElement("dialog");
     playitAccountDialog = popup;
-    popup.className = "system-action-dialog";
+    popup.className = "jv-popup";
     const body = document.createElement("div");
-    body.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.id = "playit-account-title";
     title.textContent = jvT("ui.0b2d3d5d7041");
@@ -1083,9 +1083,11 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       startPlayitAccountSetup(true);
     });
     actions.append(cancel, relink);
-    body.append(title, message, actions); popup.appendChild(body);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message);
+    popup.appendChild(body);
     popup.addEventListener("close", () => { popup.remove(); playitAccountDialog = null; });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   const validNordAccessToken = (value) =>
@@ -1095,9 +1097,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (nordDialog?.open || remoteBusy) return;
     const popup = document.createElement("dialog");
     nordDialog = popup;
-    popup.className = "system-action-dialog";
+    popup.className = "jv-popup";
     const body = document.createElement("div");
-    body.className = "system-action-dialog-content";
     const title = document.createElement("h2");
     title.id = "nord-login-title";
     title.textContent = jvT("ui.09eb206a54f3");
@@ -1190,7 +1191,9 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       }
     });
     actions.append(cancel, login);
-    body.append(title, message, details, status, actions);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message, details, status);
+    popup.appendChild(body);
     popup.appendChild(body);
     popup.addEventListener("close", () => {
       input.value = "";
@@ -1198,7 +1201,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       popup.remove();
       if (nordDialog === popup) nordDialog = null;
     });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   let nordLoginChoice = null;
@@ -1206,8 +1209,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (nordLoginChoice?.open || remoteBusy) return;
     const popup = document.createElement("dialog");
     nordLoginChoice = popup;
-    popup.className = "system-action-dialog";
-    const body = document.createElement("div"); body.className = "system-action-dialog-content";
+    popup.className = "jv-popup";
+    const body = document.createElement("div");
     const title = document.createElement("h2"); title.id = "nord-login-choice-title";
     title.textContent = jvT("ui.4250b2dbec33");
     popup.setAttribute("aria-labelledby", title.id);
@@ -1233,12 +1236,14 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       if (loginRequired) showNordAccountDialog();
     });
     actions.append(cancel, update, current);
-    body.append(title, message, actions); popup.appendChild(body);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message);
+    popup.appendChild(body);
     popup.addEventListener("close", () => {
       popup.remove();
       if (nordLoginChoice === popup) nordLoginChoice = null;
     });
-    document.body.appendChild(popup); popup.showModal();
+    document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
   const providerIcons = new Map([
@@ -1256,7 +1261,10 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     grid.className = "network-provider-grid";
     const hint = document.createElement("p");
     hint.className = "state-text";
-    hint.textContent = remoteError || jvT("ui.26992440ff9a");
+    if (remoteError) jvNotify(hint, "error", remoteError);
+    else if (remoteBusy) jvNotify(hint, "busy", jvT("ui.3329a9bb48b9"));
+    else if (remoteTabRefresh) jvNotify(hint, "busy", jvT("ui.a62ed9454c60"));
+    else hint.textContent = jvT("ui.26992440ff9a");
     section.appendChild(hint);
     remoteProviders.forEach((provider) => {
       const card = document.createElement("article");
@@ -1393,22 +1401,17 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const routerEdition = (edition) => edition === "java" ? jvT("network.router.java") : jvT("network.router.bedrock");
 
-  const routerExposureLabel = (status) => {
-    switch (status) {
-      case "open": return jvT("network.router.open");
-      case "closed": return jvT("network.router.closed");
-      case "conflict": return jvT("network.router.conflict");
-      default: return jvT("ui.b764cdc0eab7");
+  const routerExposure = (endpoint) => {
+    switch (endpoint.state) {
+      case "closed": return [jvT("network.router.closed"), jvT("network.router.closed_detail")];
+      case "needs_repair": return [jvT("network.router.repair_state"), jvT("network.router.repair_detail")];
+      case "conflict": return [jvT("network.router.conflict"), jvT("network.router.conflict_detail")];
+      case "open":
+        if (endpoint.source === "managed") return [jvT("network.router.open"), jvT("network.router.managed")];
+        if (endpoint.source === "existing") return [jvT("network.router.open"), jvT("network.router.open_detail")];
+        break;
     }
-  };
-
-  const routerExposureDetail = (status) => {
-    switch (status) {
-      case "open": return jvT("network.router.open_detail");
-      case "closed": return jvT("network.router.closed_detail");
-      case "conflict": return jvT("network.router.conflict_detail");
-      default: return jvT("network.router.unknown_detail");
-    }
+    return [jvT("ui.b764cdc0eab7"), jvT("network.router.unknown_detail")];
   };
 
   const routerPortLabel = (endpoint) => {
@@ -1688,7 +1691,11 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     };
     const run = async (method) => {
       if (busy || (stored.configured && pendingCA && method !== "DELETE")) return;
-      if (method === "DELETE" && !window.confirm(jvT("network.router.forget_confirm"))) return;
+      if (method === "DELETE") {
+        const label = jvT("network.router.forget");
+        if (!(await jvConfirmPopup(jvT("ui.1744b96470b5"), label, jvT("network.router.forget_confirm"), label))) return;
+        if (!section.isConnected || !form.isConnected || !dialog.open || busy) return;
+      }
       if (method !== "DELETE" && (!endpoint.reportValidity() || !username.reportValidity() || !password.reportValidity())) return;
       if (method === "PUT" && (!verified || !targetValue || !ingressValue)) return;
       const body = new URLSearchParams();
@@ -1851,8 +1858,9 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       }
       const detail = document.createElement("p");
       detail.className = "muted";
-      detail.textContent = routerExposureDetail(endpoint.state);
-      group.append(row(routerPortLabel(endpoint), routerExposureLabel(endpoint.state)), detail);
+      const [label, explanation] = routerExposure(endpoint);
+      detail.textContent = explanation;
+      group.append(row(routerPortLabel(endpoint), label), detail);
     }
     return section;
   };
@@ -2015,7 +2023,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     const sequence = ++loadSequence;
     clearRecoveryTimer();
     refreshButton.disabled = true;
-    state.textContent = jvT("ui.a62ed9454c60");
+    jvNotify(state, "busy", jvT("ui.a62ed9454c60"));
     try {
       const snapshot = await requestJSON("/api/network");
       if (!snapshot || sequence !== loadSequence) return;
@@ -2051,12 +2059,12 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       updatePlayitPopup();
       openActivatedDashboards();
       renderNetwork();
+      jvNotify(state);
       if (selectedTab === "Router") refreshRouter();
-      state.textContent = "";
       if (remoteProviders.some(providerTransitional) || setupRunning()) pollRemoteAccess();
     } catch (error) {
       if (sequence !== loadSequence) return;
-      state.textContent = error?.message || jvT("ui.e9e5872f8df9");
+      jvNotify(state, "error", error?.message || jvT("ui.e9e5872f8df9"));
       if (readStoredCheckpointID()) {
         state.textContent += jvT("ui.1ad0f8c0f24a");
         scheduleRecovery();
@@ -2069,11 +2077,12 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   const requestScan = async (interfaceName, button) => {
     button.disabled = true;
     button.textContent = jvT("ui.38d96da6e8b2");
+    jvNotify(state, "busy", jvT("ui.38d96da6e8b2"));
     try {
       await postForm("/api/network/wifi/" + escapePath(interfaceName) + "/scan");
       window.setTimeout(loadNetwork, 900);
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.8b311001f6ea");
+      jvNotify(state, "error", error?.message || jvT("ui.8b311001f6ea"));
     } finally {
       button.disabled = false;
       button.textContent = jvT("ui.ea1c510d1ddb");
@@ -2082,7 +2091,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const setRadio = async (enabled, button) => {
     button.disabled = true;
-    state.textContent = enabled ? jvT("ui.fb62ab30dd6e") : jvT("ui.8fcf1e7523d7");
+    jvNotify(state, "busy", enabled ? jvT("ui.fb62ab30dd6e") : jvT("ui.8fcf1e7523d7"));
     try {
       if (enabled) {
         await postForm("/api/network/wifi/radio", { enabled: true });
@@ -2097,7 +2106,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       );
       await loadNetwork();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.bbe1d8a1c316");
+      jvNotify(state, "error", error?.message || jvT("ui.bbe1d8a1c316"));
       if (readStoredCheckpointID()) scheduleRecovery();
     } finally {
       button.disabled = false;
@@ -2106,7 +2115,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const connectSaved = async (interfaceName, profileUUID, button) => {
     button.disabled = true;
-    state.textContent = jvT("ui.3da4bd0d247d");
+    jvNotify(state, "busy", jvT("ui.3da4bd0d247d"));
     try {
       await runCheckpointedMutation([interfaceName], (checkpointID) =>
         postForm("/api/network/wifi/" + escapePath(interfaceName) + "/connect", {
@@ -2116,7 +2125,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       );
       await loadNetwork();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.72747c73c861");
+      jvNotify(state, "error", error?.message || jvT("ui.72747c73c861"));
       if (readStoredCheckpointID()) scheduleRecovery();
     } finally {
       button.disabled = false;
@@ -2125,7 +2134,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const disconnectWiFi = async (interfaceName, button) => {
     button.disabled = true;
-    state.textContent = jvT("ui.f7d90587893d");
+    jvNotify(state, "busy", jvT("ui.f7d90587893d"));
     try {
       await runCheckpointedMutation([interfaceName], (checkpointID) =>
         postForm("/api/network/wifi/" + escapePath(interfaceName) + "/disconnect", {
@@ -2134,7 +2143,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       );
       await loadNetwork();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.05d16938890e");
+      jvNotify(state, "error", error?.message || jvT("ui.05d16938890e"));
       if (readStoredCheckpointID()) scheduleRecovery();
     } finally {
       button.disabled = false;
@@ -2143,12 +2152,12 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const forgetWiFi = async (profileUUID, button) => {
     button.disabled = true;
-    state.textContent = jvT("ui.c5d2d8af4452");
+    jvNotify(state, "busy", jvT("ui.c5d2d8af4452"));
     try {
       await postForm("/api/network/wifi/profiles/" + escapePath(profileUUID) + "/forget");
       await loadNetwork();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.342d17f0088a");
+      jvNotify(state, "error", error?.message || jvT("ui.342d17f0088a"));
     } finally {
       button.disabled = false;
     }
@@ -2162,7 +2171,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     const password = passwordInput?.value || "";
     if (passwordInput) passwordInput.value = "";
 
-    state.textContent = jvT("ui.3da4bd0d247d");
+    jvNotify(state, "busy", jvT("ui.3da4bd0d247d"));
     try {
       await runCheckpointedMutation([interfaceName], (checkpointID) =>
         postForm("/api/network/wifi/" + escapePath(interfaceName) + "/connect", {
@@ -2177,7 +2186,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       connectionDraft = null;
       await loadNetwork();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.0d6c96df3093");
+      jvNotify(state, "error", error?.message || jvT("ui.0d6c96df3093"));
       if (readStoredCheckpointID()) scheduleRecovery();
       if (button) button.disabled = false;
     }
@@ -2185,7 +2194,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
 
   const confirmCheckpoint = async (id, button) => {
     button.disabled = true;
-    state.textContent = jvT("ui.ebf818aa4414");
+    jvNotify(state, "busy", jvT("ui.ebf818aa4414"));
     try {
       await postForm("/api/network/checkpoints/" + escapePath(id) + "/confirm");
       clearStoredCheckpoint();
@@ -2198,14 +2207,14 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
         const pending = await resumeCheckpoint();
         if (!pending) { currentCheckpoint = null; renderNetwork(); }
       } catch (_) { /* Connectivity safety remains owned by NetworkManager. */ }
-      state.textContent = error?.message || jvT("ui.0237be5d159e");
+      jvNotify(state, "error", error?.message || jvT("ui.0237be5d159e"));
       button.disabled = false;
     }
   };
 
   const revertCheckpoint = async (id, button) => {
     button.disabled = true;
-    state.textContent = jvT("ui.f81c97b0cbd9");
+    jvNotify(state, "busy", jvT("ui.f81c97b0cbd9"));
     try {
       await rollbackStoredCheckpoint(id);
       clearStoredCheckpoint();
@@ -2213,23 +2222,29 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       connectionDraft = null;
       scheduleRecovery();
     } catch (error) {
-      state.textContent = error?.message || jvT("ui.e6b11c7adcf9");
+      jvNotify(state, "error", error?.message || jvT("ui.e6b11c7adcf9"));
       button.disabled = false;
     }
   };
 
   const runConfigurationAction = async (button, action) => {
     button.disabled = true;
+    jvNotify(state, "busy", jvT("ui.3329a9bb48b9"));
     try { await action(); await loadNetwork(); }
     catch (error) {
-      state.textContent = error?.message || jvT("ui.75dcb9e07392");
+      jvNotify(state, "error", error?.message || jvT("ui.75dcb9e07392"));
       if (readStoredCheckpointID()) scheduleRecovery();
     } finally { button.disabled = false; }
   };
 
-  const refreshRemoteAccess = async () => {
-    if (selectedTab === "Remote Access") playitSetup = await requestJSON("/api/network/remote-access/playit/setup") || { state: "idle" };
+  const refreshRemoteAccess = async (isCurrent = () => true) => {
+    if (selectedTab === "Remote Access") {
+      const setup = await requestJSON("/api/network/remote-access/playit/setup");
+      if (!isCurrent()) return;
+      playitSetup = setup || { state: "idle" };
+    }
     const remote = await requestJSON("/api/network/remote-access");
+    if (!isCurrent()) return;
     remoteProviders = (remote?.providers || []).filter((provider) => ["tailscale", "netbird", "playit", "nordvpn"].includes(provider.id));
     updatePlayitPopup();
     openActivatedDashboards();
@@ -2248,15 +2263,16 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   // ends observation; the agent still owns the setup timeout.
   const pollRemoteAccess = async () => {
     const sequence = ++remotePollSequence;
+    const isCurrent = () => sequence === remotePollSequence && dialog.open && isAdministrator();
     const deadline = Date.now() + (setupRunning() ? 610000 : (providerProgress.has("netbird") || providerProgress.has("tailscale")) ? 120000 : 20000);
     try {
-      while (sequence === remotePollSequence && dialog.open && isAdministrator() && Date.now() < deadline &&
+      while (isCurrent() && Date.now() < deadline &&
              (remoteProviders.some(providerTransitional) || setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale"))) {
         await new Promise((resolve) => setTimeout(resolve, setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale") ? 2000 : 750));
-        if (sequence !== remotePollSequence || !dialog.open || !isAdministrator()) return;
-        await refreshRemoteAccess();
+        if (!isCurrent()) return;
+        await refreshRemoteAccess(isCurrent);
       }
-      if (sequence === remotePollSequence) {
+      if (isCurrent()) {
         if (providerProgress.has("netbird")) providerProgress.set("netbird", jvT("ui.69f389548f99"));
         if (providerProgress.has("tailscale")) providerProgress.set("tailscale", jvT("ui.555fd8bc2259"));
         pendingDashboards.forEach((id) => providerProgress.set(id, jvT("ui.647444b35c30")));
@@ -2264,6 +2280,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
         renderNetwork();
       }
     } catch (error) {
+      if (!isCurrent()) return;
       failPlayitPopup();
       remoteError = error?.message || jvT("ui.2a14bb279de6");
       renderNetwork();
@@ -2274,6 +2291,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     if (remoteBusy) return;
     remoteBusy = true;
     remoteError = "";
+    remoteTabRefresh = null;
     ++remotePollSequence;
     renderNetwork();
     try {
@@ -2308,11 +2326,25 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     const returningToCards = selectedTab === "Router" && name === "Router" && routerSubview !== "";
     routerSubview = "";
     routerConnectionView = null;
+    const refresh = name === "Remote Access" && !remoteBusy ? {} : null;
+    remoteTabRefresh = refresh;
+    if (refresh) remoteError = "";
     selectedTab = name;
     connectionDraft = null;
     renderNetwork();
     if (selectedTab === "Router" && !returningToCards) refreshRouter();
-    if (selectedTab === "Remote Access") refreshRemoteAccess().then(pollRemoteAccess).catch((error) => { state.textContent = error?.message || jvT("ui.d6b5cd96e853"); });
+    if (refresh) {
+      const isCurrent = () => remoteTabRefresh === refresh;
+      refreshRemoteAccess(isCurrent).then(() => {
+        if (isCurrent()) void pollRemoteAccess();
+      }).catch(error => {
+        if (isCurrent()) remoteError = error?.message || jvT("ui.d6b5cd96e853");
+      }).finally(() => {
+        if (remoteTabRefresh !== refresh) return;
+        remoteTabRefresh = null;
+        renderNetwork();
+      });
+    }
     content.querySelector('[aria-selected="true"]')?.focus();
   };
 

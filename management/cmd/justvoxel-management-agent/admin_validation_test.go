@@ -43,7 +43,7 @@ func TestLocalRootCanValidateWithoutBearerSession(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("local-root validation returned %d: %s", rr.Code, rr.Body.String())
 	}
-	for _, want := range []string{`"ok":true`, `"exit_code":0`, "OK: runtime files are healthy", "JustVoxel validation passed."} {
+	for _, want := range []string{`"ok":true`, `"exit_code":0`, "OK: runtime files are healthy", "JustVoxel validation passed with warnings."} {
 		if !strings.Contains(rr.Body.String(), want) {
 			t.Fatalf("local-root validation response missing %q: %s", want, rr.Body.String())
 		}
@@ -57,7 +57,7 @@ func TestValidationFailurePreservesOutputAndExitCode(t *testing.T) {
 	defer func() { runAdminValidationHelper = old }()
 
 	runAdminValidationHelper = func(_ context.Context) ([]byte, error) {
-		return []byte("FAIL: one or more systemd units are failed\n\nJustVoxel validation failed with 1 problem(s).\n"), validationTestExitError{code: 1}
+		return []byte("WARN: host advisory\nFAIL: one or more systemd units are failed\n\nJustVoxel validation failed with 1 problem(s).\n"), validationTestExitError{code: 1}
 	}
 
 	rr := httptest.NewRecorder()
@@ -65,9 +65,48 @@ func TestValidationFailurePreservesOutputAndExitCode(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("validation failure returned HTTP %d: %s", rr.Code, rr.Body.String())
 	}
-	for _, want := range []string{`"ok":false`, `"exit_code":1`, "FAIL: one or more systemd units are failed", "JustVoxel validation failed with 1 problem(s)."} {
-		if !strings.Contains(rr.Body.String(), want) {
-			t.Fatalf("validation failure response missing %q: %s", want, rr.Body.String())
+	var result adminValidationResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil || result.OK || result.ExitCode != 1 {
+		t.Fatalf("unexpected validation result: %s", rr.Body.String())
+	}
+	for _, want := range []string{"WARN: host advisory", "FAIL: one or more systemd units are failed", "FAIL: Host validation reported 1 problem(s)."} {
+		if !strings.Contains(result.Output, want+"\n") {
+			t.Fatalf("validation failure response missing %q: %s", want, result.Output)
+		}
+	}
+	assertFinalValidationSummary(t, result.Output, "JustVoxel validation failed.")
+}
+
+func TestValidationPreservesHostWarningCount(t *testing.T) {
+	for _, runtimeFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("runtime failure %t", runtimeFailure), func(t *testing.T) {
+			f := validationFixture(t, 1)
+			runAdminValidationHelper = func(_ context.Context) ([]byte, error) {
+				return []byte("OK: host check\nWARN: host advisory A\nWARN: host advisory B\n\nJustVoxel validation passed with 2 warning(s).\n"), nil
+			}
+			if runtimeFailure {
+				id := f.configs[0].ID
+				f.states[id], f.containers[id] = "failed", "exited"
+			}
+			result := validationRequest(t, !runtimeFailure)
+			wantHost := "OK: host check\nWARN: host advisory A\nWARN: host advisory B\n\nWARN: Host validation reported 2 warning(s).\n"
+			if !strings.Contains(result.Output, wantHost) {
+				t.Fatalf("host diagnostics or warning count lost: %s", result.Output)
+			}
+			wantSummary := "JustVoxel validation passed with warnings."
+			if runtimeFailure {
+				wantSummary = "JustVoxel validation failed."
+			}
+			assertFinalValidationSummary(t, result.Output, wantSummary)
+		})
+	}
+}
+
+func TestNormalizeHostValidationSummaryOnlyChangesExactTerminalLine(t *testing.T) {
+	for _, suffix := range []string{"OK: check completed", "JustVoxel validation passed. Extra diagnostic", "JustVoxel validation failed with unknown problem(s)."} {
+		output := "JustVoxel validation passed.\n" + suffix + "\n"
+		if got, warnings := normalizeHostValidationSummary(output); got != output || warnings {
+			t.Fatalf("host diagnostics changed: %q, warnings %t", got, warnings)
 		}
 	}
 }
@@ -118,6 +157,11 @@ func TestValidationUnexpectedHelperFailureIsSanitized(t *testing.T) {
 // The validator is exercised through its Administrator HTTP entrypoint.
 func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 	t.Helper()
+	return validationFixtureFor(t, count, false)
+}
+
+func validationFixtureFor(t *testing.T, count int, nativeBedrock bool) *instanceActivationFixture {
+	t.Helper()
 	f := newInstanceActivationFixture(t)
 	f.backend.networkRoot = filepath.Join(filepath.Dir(f.backend.root), "network")
 	old, oldHost, oldBackup := instanceRuntimes, runAdminValidationHelper, instanceBackupStorageCommand
@@ -127,7 +171,7 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 		if !ok || time.Until(deadline) < 9*time.Minute || time.Until(deadline) > 10*time.Minute {
 			t.Fatal("validation deadline must support several live instances and remain bounded")
 		}
-		return []byte("PASS: host fixture\n"), nil
+		return []byte("PASS: host fixture\n\nJustVoxel validation passed.\n"), nil
 	}
 	t.Cleanup(func() {
 		instanceRuntimes = old
@@ -144,6 +188,20 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 				t.Fatal(err)
 			}
 		}
+	}
+	if nativeBedrock {
+		c := nativeBedrockFixture(f.configs[0])
+		c.UID, c.GID = 1234, 2345
+		record, err := f.backend.readRecord(c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Runtime = c
+		dir, _, _ := f.backend.paths(c.ID)
+		if err := f.backend.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+			t.Fatal(err)
+		}
+		f.configs[0] = c
 	}
 	records, err := f.backend.records()
 	if err != nil {
@@ -172,7 +230,8 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 		}
 		record.EnvironmentSHA256 = instanceHash(file.Environment)
 		record.QuadletSHA256 = instanceHash(file.Quadlet)
-		record.Firewall = []instanceFirewallRule{{Zone: "public", Port: record.Runtime.JavaPort}, {Zone: "public", Port: record.Runtime.JavaPort, Permanent: true}}
+		port := instanceSignalingPort(record.Runtime)
+		record.Firewall = []instanceFirewallRule{{Zone: "public", Port: port}, {Zone: "public", Port: port, Permanent: true}}
 		for _, rule := range record.Firewall {
 			f.firewall[rule] = true
 		}
@@ -269,6 +328,13 @@ func validationRequest(t *testing.T, wantOK bool) adminValidationResponse {
 	return result
 }
 
+func assertFinalValidationSummary(t *testing.T, output, want string) {
+	t.Helper()
+	if !strings.HasSuffix(output, "\n"+want+"\n") || strings.Count(output, "\nJustVoxel validation ") != 1 {
+		t.Fatalf("expected one final summary %q: %s", want, output)
+	}
+}
+
 func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -286,6 +352,15 @@ func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 				f.states["jv-d4e5f6"], f.containers["jv-d4e5f6"] = "inactive", "exited"
 			}
 			result := validationRequest(t, true)
+			wantIdentity := []string{"PASS: No modern Minecraft instances registered", "PASS: 1 runtime identity verified", "PASS: All 2 runtime identities verified"}[tc.count]
+			if strings.Count(result.Output, wantIdentity+"\n") != 1 || strings.Contains(result.Output, "PASS: Runtime has a modern registered identity") {
+				t.Fatalf("expected one inventory summary %q: %s", wantIdentity, result.Output)
+			}
+			wantSummary := "JustVoxel validation passed with warnings."
+			if tc.name == "zero without legacy" {
+				wantSummary = "JustVoxel validation passed."
+			}
+			assertFinalValidationSummary(t, result.Output, wantSummary)
 			for i, c := range f.configs {
 				calls := strings.Join(f.calls, "\n")
 				if i >= tc.count {
@@ -316,12 +391,111 @@ func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 	}
 }
 
+func TestApplianceValidationNativeBedrock(t *testing.T) {
+	const playersOnline = "There are 0/20 players online"
+	const privateOutput = "private native probe diagnostic"
+	for _, tc := range []struct {
+		name, players, version          string
+		consoleFailed, stopped, healthy bool
+	}{
+		{name: "running and verified", players: playersOnline, version: "1.26.50.1", healthy: true},
+		{name: "equivalent running version", players: playersOnline, version: "1.26.050.1", healthy: true},
+		{name: "console command failed", consoleFailed: true},
+		{name: "no fresh player response"},
+		{name: "invalid player response", players: "There are 21/20 players online"},
+		{name: "missing running version", players: playersOnline},
+		{name: "invalid running version", players: playersOnline, version: privateOutput},
+		{name: "running version mismatch", players: playersOnline, version: "1.26.50.2"},
+		{name: "intentionally stopped", stopped: true, healthy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := validationFixtureFor(t, 1, true)
+			c := f.configs[0]
+			if tc.stopped {
+				f.states[c.ID], f.containers[c.ID] = "inactive", "exited"
+			} else {
+				status := instanceBackupStatus{State: "failed", OriginallyRunning: true, RestartRequired: true}
+				if err := f.backend.writeJSON(f.backend.backupPath(c.ID, "status"), status, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			original := f.backend.command
+			var started, consoleAt time.Time
+			consoleCalls, logCalls, versionCalls := 0, 0, 0
+			f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				switch {
+				case strings.HasSuffix(cmd, "/verify-minecraft-stack"):
+					t.Fatal("Java stack verifier called for native Bedrock")
+				case cmd == "podman" && len(args) > 0 && args[0] == "exec":
+					consoleCalls++
+					if tc.stopped || consoleCalls != 1 || !reflect.DeepEqual(args, append(bedrockConsoleFixturePrefix(c), "list")) {
+						t.Fatalf("unexpected native console command or identity: %v", args)
+					}
+					consoleAt = time.Now()
+					if tc.consoleFailed {
+						return []byte(privateOutput), errors.New(privateOutput)
+					}
+					return nil, nil
+				case cmd == "podman" && len(args) > 0 && args[0] == "logs":
+					logCalls++
+					if consoleCalls != 1 || tc.consoleFailed || len(args) != 6 || args[1] != "--since" ||
+						!reflect.DeepEqual(args[3:], []string{"--tail", "80", "minecraft-" + c.ID}) {
+						t.Fatalf("unexpected native player log query: %v", args)
+					}
+					since, err := time.Parse(time.RFC3339Nano, args[2])
+					if err != nil || since.Before(started) || since.After(consoleAt) {
+						t.Fatalf("player log query did not start from the current console probe: %q", args[2])
+					}
+					return []byte(privateOutput + "\n" + tc.players), nil
+				case cmd == bedrockVersionStatusHelper:
+					versionCalls++
+					if logCalls != 1 || tc.players != playersOnline ||
+						!reflect.DeepEqual(args, []string{"--instance", c.ID, "--bedrock-running-version"}) {
+						t.Fatalf("unexpected native running version probe: %v", args)
+					}
+					return []byte(tc.version + "\n"), nil
+				}
+				return original(ctx, cmd, args...)
+			}
+
+			started = time.Now()
+			result := validationRequest(t, tc.healthy)
+			wantStack := "FAIL: Running instance Minecraft stack"
+			wantConsole, wantLogs, wantVersion := 1, 0, 0
+			switch {
+			case tc.stopped:
+				wantStack = "PASS: Stopped intentionally; live stack verification skipped"
+				wantConsole = 0
+			case tc.healthy:
+				wantStack = "PASS: Running instance Minecraft stack"
+			}
+			switch {
+			case tc.players == playersOnline:
+				wantLogs, wantVersion = 1, 1
+			case !tc.stopped && !tc.consoleFailed:
+				wantLogs = 5
+			}
+			if consoleCalls != wantConsole || logCalls != wantLogs || versionCalls != wantVersion {
+				t.Fatalf("native probe calls (console, logs, version) = (%d, %d, %d), want (%d, %d, %d)",
+					consoleCalls, logCalls, versionCalls, wantConsole, wantLogs, wantVersion)
+			}
+			if !strings.Contains(result.Output, wantStack+"\n") ||
+				!strings.Contains(result.Output, "PASS: Instance backup destination inventory\n") ||
+				strings.Contains(result.Output, "FAIL: Instance backup status\n") != !tc.healthy ||
+				strings.Contains(result.Output, privateOutput) {
+				t.Fatalf("unexpected native validation report: %s", result.Output)
+			}
+		})
+	}
+}
+
 func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
-	for _, problem := range []string{"missing runtime", "hash", "permission", "pending", "commit gate", "storage", "context", "firewall", "failed service", "transitional", "live stack", "backup timer", "backup failed", "backup interrupted", "backup restart", "backup status malformed", "backup restart unresolved", "backup destination", "backup inventory malformed", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry"} {
+	for _, problem := range []string{"missing runtime", "missing registered runtime", "hash", "permission", "pending", "commit gate", "storage", "context", "firewall", "failed service", "transitional", "live stack", "backup timer", "backup failed", "backup interrupted", "backup restart", "backup status malformed", "backup restart unresolved", "backup destination", "backup inventory malformed", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry"} {
 		t.Run(problem, func(t *testing.T) {
 			f := validationFixture(t, 2)
 			id := "jv-a1b2c3"
-			dir, env, _ := f.backend.paths(id)
+			dir, env, quadlet := f.backend.paths(id)
 			must := func(err error) {
 				if err != nil {
 					t.Fatal(err)
@@ -331,6 +505,9 @@ func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
 			switch problem {
 			case "missing runtime":
 				must(os.Remove(filepath.Join(dir, "config.json")))
+			case "missing registered runtime":
+				must(os.Remove(quadlet))
+				must(os.RemoveAll(dir))
 			case "hash":
 				must(os.WriteFile(env, []byte("changed private environment"), 0600))
 			case "permission":
@@ -402,6 +579,55 @@ func TestApplianceValidationProblemsContinueWithSafeSibling(t *testing.T) {
 			result := validationRequest(t, false)
 			if strings.Contains(result.Output, "secret") {
 				t.Fatal("private diagnostic leaked")
+			}
+			switch problem {
+			case "missing runtime", "missing registered runtime", "hash", "orphan Quadlet", "unregistered runtime", "duplicate registry", "mismatched registry":
+				if strings.Contains(result.Output, "runtime identity verified") || strings.Contains(result.Output, "runtime identities verified") {
+					t.Fatalf("unverified inventory reported as verified: %s", result.Output)
+				}
+			}
+			if problem == "unregistered runtime" {
+				assertFinalValidationSummary(t, result.Output, "JustVoxel validation failed.")
+				if !strings.Contains(result.Output, "\nFAIL: Committed runtime inventory and coverage\n") {
+					t.Fatalf("unregistered runtime did not fail inventory coverage: %s", result.Output)
+				}
+				if strings.Contains(result.Output, "PASS: No modern Minecraft instances registered") || strings.Contains(result.Output, "PASS: Runtime has a modern registered identity ("+id+")") {
+					t.Fatalf("unregistered runtime produced an identity success: %s", result.Output)
+				}
+				if strings.Contains(result.Output, "("+id+")\nPASS: Committed instance record\n") || strings.Contains(result.Output, "("+id+")\nFAIL: Committed instance record\n") || strings.Contains(strings.Join(f.calls, "\n"), id) {
+					t.Fatal("unregistered runtime was treated as an authorized instance")
+				}
+				for _, private := range []string{dir, f.backend.store.directory, quadlet, errInstanceNotFound.Error(), errInstanceRecovery.Error()} {
+					if strings.Contains(result.Output, private) {
+						t.Fatal("private runtime inventory diagnostic leaked")
+					}
+				}
+				sibling := f.configs[1]
+				_, siblingOutput, found := strings.Cut(result.Output, " ("+sibling.ID+")\n")
+				if !found || strings.Contains(siblingOutput, "\nFAIL: ") || strings.HasPrefix(siblingOutput, "FAIL: ") {
+					t.Fatalf("healthy registered sibling did not pass validation: %s", result.Output)
+				}
+				for _, want := range []string{
+					"Committed instance record",
+					"Committed runtime files and recovery state",
+					"Instance runtime commitment gate",
+					"Instance storage identity",
+					"Instance data SELinux context is container_file_t",
+					fmt.Sprintf("Owned firewall rule %d/tcp", sibling.JavaPort),
+					"Instance service and container state",
+					"Running instance Minecraft stack",
+					"Instance backup settings",
+					"Instance backup timer matches settings",
+					"No backups yet",
+					"Instance backup destination inventory",
+				} {
+					if !strings.Contains(siblingOutput, "PASS: "+want+"\n") {
+						t.Fatalf("healthy registered sibling missing passing check %q: %s", want, siblingOutput)
+					}
+				}
+			}
+			if problem == "missing registered runtime" && !strings.Contains(result.Output, "("+id+")\nFAIL: Committed instance record\n") {
+				t.Fatalf("missing runtime failure omitted its instance section: %s", result.Output)
 			}
 			// Invalid registry evidence prevents trusting any inventory. Other problems
 			// must leave the safe sibling fully checked, including live verification.

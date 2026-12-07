@@ -146,7 +146,7 @@ func TestInstanceZeroPlayerStopUsesCallerContext(t *testing.T) {
 				t.Fatalf("lifecycle added a stop deadline: %v", deadline)
 			}
 		}
-		if stopCalled && command == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState", "--", "minecraft-" + id + ".service"}) {
+		if stopCalled && command == "systemctl" && reflect.DeepEqual(args, []string{"show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-" + id + ".service"}) {
 			stoppedObserved = true
 		}
 		return base(ctx, command, args...)
@@ -205,10 +205,15 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 			}
 			var elapsed time.Duration
 			var warnings, stops []string
-			observed, reset := false, false
+			observations, retries := 0, 0
+			reset := false
 			f.backend.pause = func(_ context.Context, delay time.Duration) error {
 				if len(stops) != 0 {
-					t.Fatal("terminal state should already be available")
+					if tc.unitState != "deactivating" || len(stops) != 2 || delay != time.Second || observations != retries+1 || retries >= 3 {
+						t.Fatal("unexpected shutdown observation retry", delay, stops, observations, retries)
+					}
+					retries++
+					return nil
 				}
 				elapsed += delay
 				return nil
@@ -239,9 +244,9 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 				case len(stops) == 1:
 					t.Fatal("command intervened between NeoForge stop and signal", command, args)
 				case len(stops) == 2 && command == "podman" && args[0] == "ps":
-					observed = true
+					observations++
 				case command == "systemctl" && reflect.DeepEqual(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}):
-					if !observed || f.states[id] != "failed" || f.containers[id] != "" {
+					if observations == 0 || f.states[id] != "failed" || f.containers[id] != "" {
 						t.Fatal("reset occurred without a failed unit and absent container")
 					}
 					reset = true
@@ -254,8 +259,11 @@ func TestNeoForgeStopQueuesSystemdBeforeSignal(t *testing.T) {
 			if (err != nil) != tc.wantError || !reflect.DeepEqual(stops, []string{"systemctl", "SIGUSR1"}) {
 				t.Fatal("unexpected shutdown result", stops, err)
 			}
-			if tc.unitState == "inactive" && !observed {
+			if tc.unitState == "inactive" && observations == 0 {
 				t.Fatal("terminal unit was accepted without observing the container")
+			}
+			if tc.unitState == "deactivating" && (retries != 3 || observations != 4 || f.states[id] != "deactivating") {
+				t.Fatal("still-stopping unit was not observed within the retry bound", retries, observations, f.states[id])
 			}
 			if reset != (tc.unitState == "failed") || (!tc.wantError && f.states[id] != "inactive") {
 				t.Fatal("incorrect terminal state or normalization", f.states[id], reset)
@@ -278,10 +286,11 @@ func TestNativeBedrockGracefulStopOrder(t *testing.T) {
 	}
 	f.states[id], f.containers[id] = "active", "running"
 	var calls []string
+	stop := append(bedrockConsoleFixturePrefix(record.Runtime), "stop")
 	base := f.backend.command
 	f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
 		calls = append(calls, command+" "+strings.Join(args, " "))
-		if command == "podman" && reflect.DeepEqual(args, []string{"exec", "minecraft-" + id, "send-command", "stop"}) {
+		if command == "podman" && reflect.DeepEqual(args, stop) {
 			return nil, nil
 		}
 		return base(ctx, command, args...)
@@ -289,7 +298,7 @@ func TestNativeBedrockGracefulStopOrder(t *testing.T) {
 	if err = f.backend.stopGracefully(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman exec minecraft-" + id + " send-command stop", "systemctl --no-block stop -- minecraft-" + id + ".service"}
+	want := []string{"podman " + strings.Join(stop, " "), "systemctl --no-block stop -- minecraft-" + id + ".service"}
 	if len(calls) < 2 || !reflect.DeepEqual(calls[:2], want) || f.states[id] != "inactive" {
 		t.Fatal("unexpected Bedrock shutdown", calls)
 	}
@@ -731,7 +740,7 @@ func assertSiblingAdmissionObservations(t *testing.T, calls []string, id string,
 	t.Helper()
 	allowed := map[string]int{
 		"systemctl show --property=LoadState,ActiveState -- minecraft-" + id + ".service":                0,
-		"systemctl show --property=LoadState,ActiveState,SubState -- minecraft-" + id + ".service":       0,
+		"systemctl show --property=LoadState,ActiveState,SubState,Job -- minecraft-" + id + ".service":   0,
 		"podman ps --all --filter name=^minecraft-" + id + "$ --format {{.Names}}":                       0,
 		"podman inspect --type container --format {{.State.Status}} {{.State.ExitCode}} minecraft-" + id: 0,
 	}
@@ -1236,6 +1245,7 @@ func TestGracefulStopTerminalState(t *testing.T) {
 		containerAfterReset string
 		resetErr            error
 		cancelDuringReset   bool
+		retryObservation    bool
 		wantResets          int
 		wantObservations    int
 		wantErr             string
@@ -1248,9 +1258,9 @@ func TestGracefulStopTerminalState(t *testing.T) {
 		{name: "inactive unit with live container after reset", terminalState: "failed", stateAfterReset: "inactive", containerAfterReset: "running", wantResets: 1, wantObservations: 3, wantErr: unconfirmed},
 		{name: "failed unit with running container", terminalState: "failed", container: "running", wantObservations: 2, wantErr: unavailable},
 		{name: "failed unit with paused container", terminalState: "failed", container: "paused", wantObservations: 2, wantErr: unavailable},
-		{name: "failed unit with stopping container", terminalState: "failed", container: "stopping", wantObservations: 2, wantErr: unavailable},
-		{name: "failed unit with ambiguous container", terminalState: "failed", container: "unknown", wantObservations: 2, wantErr: unconfirmed},
-		{name: "active unit missing its container", terminalState: "active", wantObservations: 2, wantErr: unconfirmed},
+		{name: "failed unit with stopping container", terminalState: "failed", container: "stopping", retryObservation: true, wantObservations: 5, wantErr: unavailable},
+		{name: "failed unit with ambiguous container", terminalState: "failed", container: "unknown", wantObservations: 2, wantErr: unavailable},
+		{name: "active unit missing its container", terminalState: "active", retryObservation: true, wantObservations: 5, wantErr: unconfirmed},
 		{name: "caller canceled during normalization", terminalState: "failed", stateAfterReset: "inactive", cancelDuringReset: true, wantResets: 1, wantObservations: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1293,6 +1303,9 @@ func TestGracefulStopTerminalState(t *testing.T) {
 			}
 			f.backend.pause = func(_ context.Context, d time.Duration) error {
 				waits++
+				if waits > 1 && tc.retryObservation && d == time.Second {
+					return nil
+				}
 				if waits != 1 || observations != 1 || f.states[id] != "deactivating" || d != time.Second {
 					t.Fatal("unexpected graceful-stop wait", waits, observations, f.states[id], d)
 				}
@@ -1313,8 +1326,87 @@ func TestGracefulStopTerminalState(t *testing.T) {
 			case err != nil:
 				t.Fatal(err)
 			}
-			if observations != tc.wantObservations || resets != tc.wantResets || waits != 1 {
-				t.Fatalf("got %d observations, %d checked resets, and %d waits, want %d, %d, and 1", observations, resets, waits, tc.wantObservations, tc.wantResets)
+			wantWaits := 1
+			if tc.retryObservation {
+				wantWaits += 3
+			}
+			if observations != tc.wantObservations || resets != tc.wantResets || waits != wantWaits {
+				t.Fatalf("got %d observations, %d checked resets, and %d waits, want %d, %d, and %d", observations, resets, waits, tc.wantObservations, tc.wantResets, wantWaits)
+			}
+		})
+	}
+}
+
+func TestLeafGracefulStopObservesContainerRemoval(t *testing.T) {
+	for _, resetFailed := range []bool{false, true} {
+		name := "after stop request"
+		if resetFailed {
+			name = "after failed unit reset"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newInstanceActivationFixture(t)
+			id := f.configs[0].ID
+			record, err := f.backend.readRecord(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Runtime.Software = "leaf"
+			dir, _, _ := f.backend.paths(id)
+			if err = f.backend.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+				t.Fatal(err)
+			}
+			f.states[id], f.containers[id] = "active", "running"
+			stops, resets, inspections, waits := 0, 0, 0, 0
+			warnings := 0
+			var countdown time.Duration
+			base := f.backend.command
+			f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+				switch {
+				case command == "podman" && args[0] == "exec" && strings.HasPrefix(args[3], "say Server shutting down in "):
+					warnings++
+					return nil, nil
+				case command == "systemctl" && args[0] == "--no-block":
+					stops++
+					if resetFailed {
+						f.states[id], f.containers[id] = "failed", "exited"
+					} else {
+						f.states[id], f.containers[id] = "inactive", "exited"
+					}
+					return nil, nil
+				case command == "systemctl" && args[0] == "reset-failed":
+					resets++
+					f.states[id] = "inactive"
+					return nil, nil
+				case command == "podman" && args[0] == "kill":
+					t.Fatal("Leaf received a second graceful shutdown request")
+				case command == "podman" && args[0] == "inspect" && f.states[id] == "inactive":
+					inspections++
+					delete(f.containers, id)
+					return nil, errors.New("container vanished after podman ps")
+				}
+				return base(ctx, command, args...)
+			}
+			f.backend.pause = func(_ context.Context, delay time.Duration) error {
+				if stops == 0 {
+					countdown += delay
+				} else {
+					waits++
+				}
+				return nil
+			}
+			stop := f.backend.stopWithWarnings
+			if resetFailed {
+				stop = f.backend.stopGracefully
+			}
+			if err = stop(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if !resetFailed && (warnings != 9 || countdown != time.Minute) {
+				t.Fatal("Leaf shutdown lost its player warning countdown", warnings, countdown)
+			}
+			if stops != 1 || inspections != 1 || waits != 1 || (resets == 1) != resetFailed ||
+				f.states[id] != "inactive" || f.containers[id] != "" {
+				t.Fatal("shutdown did not verify the terminal state", stops, resets, inspections, waits)
 			}
 		})
 	}

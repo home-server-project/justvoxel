@@ -135,6 +135,9 @@ func TestPhase7SelectedWrappersNeverUseLegacyContracts(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/players") {
 			body = `{"id":"jv-family1","state":"offline"}`
 		}
+		if strings.HasSuffix(r.URL.Path, "/delete") {
+			body = `{"ok":true,"id":"jv-family1"}`
+		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
 	ctx := context.Background()
@@ -147,7 +150,7 @@ func TestPhase7SelectedWrappersNeverUseLegacyContracts(t *testing.T) {
 	if e := client.RenameMinecraftInstance(ctx, "session-token", "jv-family1", "Renamed"); e != nil {
 		t.Fatal(e)
 	}
-	if e := client.DeleteMinecraftInstance(ctx, "session-token", "jv-family1", "Renamed"); e != nil {
+	if _, e := client.DeleteMinecraftInstance(ctx, "session-token", "jv-family1", "Renamed", false); e != nil {
 		t.Fatal(e)
 	}
 	for _, action := range []string{"inventory", "status", "settings", "now", "configure", "restore/plan", "restore/apply", "restore/status", "restore/recover"} {
@@ -165,6 +168,58 @@ func TestPhase7SelectedWrappersNeverUseLegacyContracts(t *testing.T) {
 		if !found {
 			t.Fatal(want)
 		}
+	}
+}
+
+func TestDeleteMinecraftInstanceConfirmationContract(t *testing.T) {
+	const confirmation = `{"ok":false,"id":"jv-family1","action":"delete","confirmation_required":true,"reason":"players_online","online":1,"players":["Alex"]}`
+	for _, scenario := range []struct {
+		name, body string
+		status     int
+		confirm    bool
+	}{
+		{"player confirmation", confirmation, 200, false},
+		{"explicit retry", `{"ok":true,"id":"jv-family1"}`, 200, true},
+		{"wrong ID", strings.Replace(confirmation, "jv-family1", "jv-kids001", 1), 200, false},
+		{"wrong reason", strings.Replace(confirmation, "players_online", "maintenance", 1), 200, false},
+		{"contradictory success", strings.Replace(confirmation, "false", "true", 1), 200, false},
+		{"refusal", `{"error":"Shutdown could not be confirmed."}`, 409, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			client := &Client{http: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "POST" || r.URL.Path != "/v1/minecraft/instances/jv-family1/delete" || r.Header.Get("Authorization") != "Bearer session-token" {
+					t.Fatal("wrong deletion endpoint or authentication", r.Method, r.URL.Path)
+				}
+				var request map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || string(request["confirm_name"]) != `"Family"` {
+					t.Fatal("wrong request", request, err)
+				}
+				if scenario.confirm && string(request["confirm_players"]) != "true" || !scenario.confirm && request["confirm_players"] != nil {
+					t.Fatal("player interruption was not explicitly bound to the request", request)
+				}
+				return &http.Response{StatusCode: scenario.status, Body: io.NopCloser(strings.NewReader(scenario.body)), Header: make(http.Header)}, nil
+			})}}
+			result, err := client.DeleteMinecraftInstance(context.Background(), "session-token", "jv-family1", "Family", scenario.confirm)
+			switch scenario.name {
+			case "player confirmation":
+				if err != nil || result.OK || !result.ConfirmationRequired || result.Online != 1 || len(result.Players) != 1 || result.Players[0] != "Alex" {
+					t.Fatal("structured confirmation lost", result, err)
+				}
+			case "explicit retry":
+				if err != nil || !result.OK || result.ConfirmationRequired {
+					t.Fatal("confirmed deletion failed", result, err)
+				}
+			case "refusal":
+				var refusal *ResponseError
+				if !errors.As(err, &refusal) || refusal.StatusCode != 409 || result.OK {
+					t.Fatal("deletion refusal lost", result, err)
+				}
+			default:
+				if err == nil || result.OK || result.ConfirmationRequired {
+					t.Fatal("invalid deletion response accepted", result, err)
+				}
+			}
+		})
 	}
 }
 

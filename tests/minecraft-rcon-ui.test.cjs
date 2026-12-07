@@ -7,7 +7,11 @@ const implementation = source.slice(source.indexOf('function newMinecraftRconSta
 class Element {
   constructor(tag) {
     this.tag = tag; this.children = []; this.events = {}; this.attributes = {}; this.value = '';
-    this.classList = {toggle() {}};
+    const classes = new Set();
+    this.classList = {add: name => classes.add(name), toggle(name, enabled) {
+      if (enabled) classes.add(name);
+      else classes.delete(name);
+    }};
   }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }

@@ -4,8 +4,10 @@ import copy
 import hashlib
 import io
 import json
+import os
 import pathlib
 import sys
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -299,6 +301,227 @@ class ManagedModPreparation(unittest.TestCase):
         for rule in ['*', 'latest', '>=0.1 || anything', None, {'version':'26.3'}]:
             self.assertFalse(self.ns['accepts'](rule, '26.3'))
 
+
+
+class ManagedModRetirement(unittest.TestCase):
+    @unittest.skipUnless(os.geteuid() == 0, 'publication fixtures require root')
+    def test_startup_and_reviewed_clone_publish_root_private_mod_ownership(self):
+        helpers = ROOT / 'mjust/libexec'
+        identity = 'jv-aaaaaa'
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            worker = root / 'libexec'
+            worker.mkdir()
+            config = root / 'instances' / identity
+            config.mkdir(parents=True, mode=0o700)
+            data = root / 'minecraft-instances' / identity / 'data'
+            data.mkdir(parents=True, mode=0o750)
+            os.chown(data, 1000, 1000)
+            owner = config / 'crossplay-mods.json'
+            staging = config / 'crossplay-staging'
+            inputs = root / 'artifacts'
+            inputs.mkdir()
+            environment = dict(os.environ, JV_FIXTURE_ARTIFACTS=str(inputs))
+            paths = {'geyser': 'Geyser-NeoForge.jar', 'floodgate': 'floodgate-neoforge.jar'}
+
+            def script(name, contents):
+                path = worker / name
+                path.write_text(contents)
+                path.chmod(0o755)
+                return path
+
+            def assert_private(path):
+                info = path.stat()
+                self.assertEqual((info.st_uid, info.st_gid, info.st_mode & 0o777), (0, 0, 0o600))
+
+            for name in ('validate-instance-runtime-commit', 'validate-instance-start-memory', 'common.sh'):
+                script(name, '#!/usr/bin/bash\nexit 0\n' if name != 'common.sh' else '#!/usr/bin/bash\n')
+            script('managed-crossplay.sh', (helpers/'managed-crossplay.sh').read_text().replace(
+                '/usr/libexec/justvoxel/mjust/', str(worker) + '/'))
+            script('managed-crossplay-mods', '''#!/usr/bin/bash
+set -euo pipefail
+[[ $(stat -c '%u:%g:%a' -- "$4") == 0:0:700 ]]
+cp -- "${JV_FIXTURE_ARTIFACTS}/"*.{jar,json} "$4/"
+''')
+            real_owner = script('mod-ownership-real', (helpers/'managed-crossplay-mod-ownership').read_text())
+            script('managed-crossplay-mod-ownership', f'''#!/usr/bin/bash
+set -euo pipefail
+if [[ $1 == record && ${{JV_FIXTURE_FAIL_RECORD:-0}} == 1 ]]; then
+    [[ $(stat -c '%u:%g:%a' -- "$5/ownership-before.json") == 0:0:600 ]]
+    exit 1
+fi
+exec "{real_owner}" "$@"
+''')
+            startup = script('startup', (helpers/'instance-crossplay-start').read_text()
+                .replace('/usr/libexec/justvoxel/mjust/', str(worker) + '/')
+                .replace('/etc/justvoxel/instances', str(root / 'instances'))
+                .replace('/run/justvoxel-minecraft-maintenance.lock', str(root / 'maintenance.lock')))
+
+            def artifacts(version):
+                review = {}
+                for project in paths:
+                    payload = f'{project} {version}'.encode()
+                    digest = hashlib.sha256(payload).hexdigest()
+                    (inputs / f'{project}.jar').write_bytes(payload)
+                    (inputs / f'{project}.json').write_text(json.dumps(dict(project=project, sha256=digest)))
+                    review[project] = dict(sha256=digest)
+                return review
+
+            def launch(group, reviewed=None, fail=False):
+                record = dict(storage=dict(data_path=str(data)), runtime=dict(
+                    uid=1000, gid=1000, bedrock_enabled=True, software='neoforge', version='26.3',
+                    loader_version='26.3.0.101', preserve_content=reviewed is not None,
+                    version_policy='pinned', start_on_boot=False))
+                (config/'config.json').write_text(json.dumps(record))
+                args, env = [str(startup), identity], environment.copy()
+                if reviewed is not None:
+                    args.extend(['--switch-reviewed', json.dumps(reviewed)])
+                    env['JUSTVOXEL_MAINTENANCE_LOCK_HELD'] = '1'
+                if fail:
+                    env['JV_FIXTURE_FAIL_RECORD'] = '1'
+                result = subprocess.run(args, env=env, user=0, group=group, umask=0o007 if group else 0o022,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode == 0, not fail, result.stderr)
+                self.assertFalse(staging.exists())
+                assert_private(owner)
+
+            first = artifacts('systemd')
+            launch(0)
+            self.assertEqual(json.loads(owner.read_text())['artifacts'], {paths[k]:v['sha256'] for k,v in first.items()})
+            second = artifacts('reviewed')
+            launch(24027, second)
+            original = owner.read_bytes()
+            self.assertEqual(json.loads(original)['artifacts'], {paths[k]:v['sha256'] for k,v in second.items()})
+            third = artifacts('rollback')
+            launch(24027, third, fail=True)
+            self.assertEqual(owner.read_bytes(), original)
+            for project, name in paths.items():
+                self.assertEqual((data/'mods'/name).read_bytes(), f'{project} reviewed'.encode())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'private ownership evidence requires root')
+    def test_legacy_group_recovery_requires_exact_receipt_and_mod_hashes(self):
+        helper = ROOT / 'mjust/libexec/managed-crossplay-mod-ownership'
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            config, mods = root/'instance', root/'data/mods'
+            config.mkdir(mode=0o700)
+            mods.mkdir(parents=True)
+            os.chown(config, 0, 0)
+            evidence = config/'crossplay-mods.json'
+            installed = {'Geyser-NeoForge.jar': b'geyser', 'floodgate-neoforge.jar': b'floodgate'}
+            for name, data in installed.items():
+                (mods/name).write_bytes(data)
+            raw = json.dumps(dict(schema=1, platform='neoforge',
+                                  artifacts={name: hashlib.sha256(data).hexdigest() for name, data in installed.items()})).encode()
+            expected = hashlib.sha256(raw).hexdigest()
+            evidence.write_bytes(raw)
+            evidence.chmod(0o600)
+            mode = root/'ownership'
+            mode.write_text(helper.read_text().replace("grp.getgrnam('justvoxel-web').gr_gid", '24027'))
+
+            def recover(receipt):
+                return subprocess.run(['bash',str(mode),'retire-recover','neoforge',str(mods.parent),
+                                       str(evidence),'true',receipt],capture_output=True,text=True,timeout=10)
+
+            os.chown(evidence, 0, 24028)
+            self.assertNotEqual(recover(expected).returncode, 0)
+            self.assertEqual(evidence.stat().st_gid, 24028)
+            os.chown(evidence, 0, 24027)
+            self.assertNotEqual(recover('0'*64).returncode, 0)
+            (mods/'Geyser-NeoForge.jar').write_bytes(b'altered')
+            self.assertNotEqual(recover(expected).returncode, 0)
+            self.assertEqual(evidence.stat().st_gid, 24027)
+            (mods/'Geyser-NeoForge.jar').write_bytes(installed['Geyser-NeoForge.jar'])
+            result = recover(expected)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+            self.assertEqual(evidence.stat().st_gid, 0)
+            self.assertEqual(evidence.read_bytes(), raw)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'private ownership evidence requires root')
+    def test_managed_fabric_and_neoforge_require_exact_artifact_evidence(self):
+        helper = ROOT / 'mjust/libexec/managed-crossplay-mod-ownership'
+        for platform, names in [
+            ('fabric', ['Geyser-Fabric.jar', 'floodgate-fabric.jar', 'fabric-api.jar']),
+            ('neoforge', ['Geyser-NeoForge.jar', 'floodgate-neoforge.jar']),
+        ]:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                data = pathlib.Path(temp)
+                mods = data / 'mods'
+                mods.mkdir()
+                evidence = data / 'crossplay-mods.json'
+                hashes = {}
+                for name in names:
+                    artifact = name.encode()
+                    (mods / name).write_bytes(artifact)
+                    hashes[name] = hashlib.sha256(artifact).hexdigest()
+                evidence.write_text(json.dumps({'schema':1, 'platform':platform, 'artifacts':hashes}))
+                evidence.chmod(0o600)
+
+                def verify():
+                    return subprocess.run(['bash', str(helper), 'retire-verify', platform, str(data), str(evidence), 'true'],
+                                          capture_output=True, timeout=5).returncode
+                self.assertEqual(verify(), 0)
+                (mods / names[0]).unlink()
+                self.assertNotEqual(verify(), 0)
+                (mods / names[0]).write_bytes(names[0].encode())
+                (mods / names[-1]).write_bytes(b'different artifact')
+                self.assertNotEqual(verify(), 0)
+                (mods / names[-1]).write_bytes(names[-1].encode())
+                evidence.chmod(0o644)
+                self.assertNotEqual(verify(), 0)
+                self.assertTrue(evidence.exists())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'private ownership evidence requires root')
+    def test_reset_retirement_verifies_legacy_receipt_and_removes_only_evidence(self):
+        helper = ROOT / 'mjust/libexec/managed-crossplay-mod-ownership'
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            config, mods = root/'instance', root/'data/mods'
+            config.mkdir(mode=0o700)
+            config.chmod(0o700)
+            os.chown(config, 0, 0)
+            mods.mkdir(parents=True)
+            installed = {'Geyser-NeoForge.jar': b'geyser', 'floodgate-neoforge.jar': b'floodgate'}
+            for name, artifact in installed.items():
+                (mods/name).write_bytes(artifact)
+            evidence = config/'crossplay-mods.json'
+            raw = json.dumps({'schema': 1, 'platform': 'neoforge',
+                              'artifacts': {name: hashlib.sha256(artifact).hexdigest()
+                                            for name, artifact in installed.items()}}).encode()
+            evidence.write_bytes(raw)
+            evidence.chmod(0o600)
+            os.chown(evidence, 0, 24027)
+            # Keep the host's justvoxel-web group database out of the fixture.
+            fixture_helper = root/'ownership'
+            fixture_helper.write_text(helper.read_text().replace("grp.getgrnam('justvoxel-web').gr_gid", '24027'))
+
+            def retire(mode):
+                return subprocess.run(['bash', str(fixture_helper), mode, 'neoforge', str(mods.parent),
+                                       str(evidence), 'true'], capture_output=True, text=True, timeout=10)
+
+            checked = retire('retire-check')
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(evidence.read_bytes(), raw)
+            self.assertEqual(evidence.stat().st_gid, 24027)
+
+            changed = mods/'Geyser-NeoForge.jar'
+            changed.write_bytes(b'unverified')
+            for mode in ('retire-check', 'retire-remove'):
+                with self.subTest(mode=mode):
+                    self.assertNotEqual(retire(mode).returncode, 0)
+                    self.assertEqual(evidence.read_bytes(), raw)
+                    self.assertEqual(changed.read_bytes(), b'unverified')
+            changed.write_bytes(installed[changed.name])
+
+            config.chmod(0o755)
+            self.assertNotEqual(retire('retire-remove').returncode, 0)
+            self.assertEqual(evidence.read_bytes(), raw)
+            config.chmod(0o700)
+            removed = retire('retire-remove')
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+            self.assertFalse(evidence.exists())
+            self.assertEqual({file.name: file.read_bytes() for file in mods.iterdir()}, installed)
 
 if __name__ == '__main__':
     unittest.main()

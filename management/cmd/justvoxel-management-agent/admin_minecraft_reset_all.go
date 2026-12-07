@@ -93,7 +93,7 @@ func (b *instanceRuntimeBackend) stopResetAllParticipant(ctx context.Context, j 
 	if err := b.checkResetAllLiveRuntime(j); err != nil {
 		return err
 	}
-	return b.actionWithVerifiedRecordWarnings(ctx, j.Record, "stop", confirmPlayers)
+	return b.stopResetRuntime(ctx, j.Record, confirmPlayers)
 }
 func (b *instanceRuntimeBackend) resetAllDataPolicy(ctx context.Context, path string) (string, string, error) {
 	raw, err := b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", "bash", "-c", `source /usr/libexec/justvoxel/mjust/minecraft-reset-common.sh; jv_reset_data_scope "$1"`, "reset-data-scope", path)
@@ -167,16 +167,23 @@ func registerAdminMinecraftResetAllRoutes(mux *http.ServeMux, s *server) {
 	mux.HandleFunc("POST /v1/admin/reset/minecraft/apply", s.adminMinecraftResetAllApply)
 	mux.HandleFunc("GET /v1/admin/reset/minecraft/current-operation", s.adminMinecraftResetAllCurrent)
 }
-func resetAllFailure(w http.ResponseWriter) {
-	writeError(w, http.StatusConflict, "Minecraft reset recovery could not be verified. No additional removal was performed.")
+func resetAllFailure(w http.ResponseWriter, cause ...error) {
+	var err error
+	if len(cause) > 0 {
+		err = cause[0]
+	}
+	writeError(w, http.StatusConflict, minecraftResetDiagnostic(err, resetInventory))
 }
 func (s *server) resetAllCurrent() (*operationJournal, error) {
 	if s.operations == nil {
 		return nil, errInstanceRecovery
 	}
 	op, err := s.operations.currentMinecraftReset()
-	if err != nil || (op != nil && op.InstanceID != "") {
+	if err != nil {
 		return nil, errInstanceRecovery
+	}
+	if op != nil && op.InstanceID != "" {
+		return nil, resetVerification(resetUnfinished, op.OperationID)
 	}
 	return op, nil
 }
@@ -192,7 +199,7 @@ func (s *server) adminMinecraftResetAllCurrent(w http.ResponseWriter, r *http.Re
 	// original routes; the new plan/apply routes never adopt their policy.
 	op, err := s.operations.currentMinecraftReset()
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	writeJSON(w, 200, adminOperationResponse{Operation: op})
@@ -202,14 +209,14 @@ func (s *server) adminMinecraftResetAllPlan(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if _, err := s.resetAllCurrent(); err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all")
+	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	players := []string{}
@@ -233,12 +240,12 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 	current, err := s.resetAllCurrent()
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	if current != nil && current.State != operationNeedsAttention {
 		if current.PlanFingerprint != req.PlanFingerprint {
-			resetAllFailure(w)
+			resetAllFailure(w, resetVerification(resetActive, current.OperationID))
 			return
 		}
 		writeJSON(w, 200, adminMinecraftResetApplyResponse{OK: true, Operation: current})
@@ -246,17 +253,17 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all")
+	p, err := instanceRuntimes.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	if p.PlanFingerprint != req.PlanFingerprint {
-		writeError(w, 409, "Minecraft removal plan changed; review it again")
+		writeError(w, 409, resetPlanChanged)
 		return
 	}
 	if p.TotalPlayersOnline > 0 && !req.ConfirmPlayers {
-		writeError(w, 409, "Players are online; explicit interruption confirmation is required")
+		writeError(w, 409, resetPlayersConfirmation)
 		return
 	}
 	var op operationJournal
@@ -267,7 +274,7 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 		op, created, err = s.operations.beginMinecraftReset(p.PlanFingerprint)
 	}
 	if err != nil {
-		resetAllFailure(w)
+		resetAllFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, adminMinecraftResetApplyResponse{OK: true, Created: created, Operation: &op})
@@ -280,45 +287,92 @@ func (s *server) adminMinecraftResetAllApply(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint string, confirmPlayers bool, actor session) error {
-	fail := func(err error) error {
-		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", "Minecraft removal stopped before completion. Continue removal to finish removing the remaining servers.")
-		return err
+const minecraftResetLockRetryWindow = 10 * time.Second
+
+func acquireMinecraftResetRuntimeLock(ctx context.Context) (*os.File, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, minecraftResetLockRetryWindow, errPluginRuntimeLockBusy)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
+	lock, err := acquirePluginRuntimeLock()
+	if !errors.Is(err, errPluginRuntimeLockBusy) {
+		return lock, err
+	}
+
+	traceStage(ctx, resetLockBusy)
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-retry.C:
+		}
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		lock, err = acquirePluginRuntimeLock()
+		if !errors.Is(err, errPluginRuntimeLockBusy) {
+			return lock, err
+		}
+	}
+}
+
+func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint string, confirmPlayers bool, actor session) error {
 	op, err := s.operations.get(id)
 	if err != nil {
 		return err
 	}
-	if op.OperationType != operationTypeMinecraftReset || op.InstanceID != "" || op.PlanFingerprint != fingerprint {
-		return fail(errInstanceRecovery)
+	if op.OperationType != operationTypeMinecraftReset || op.InstanceID != "" {
+		return errInstanceRecovery
 	}
-	if _, err = s.operations.transition(id, operationValidating, "revalidating", "Revalidating Minecraft removal."); err != nil {
+	ctx = withOperationTrace(ctx, s.operations, id)
+	failureFallback := resetInventory
+	fail := func(err error) error {
+		message := minecraftResetDiagnostic(err, failureFallback)
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(id, operationNeedsAttention, "interrupted", message)
 		return err
 	}
-	lock, err := acquirePluginRuntimeLock()
+	if op.PlanFingerprint != fingerprint {
+		return fail(errInstanceRecovery)
+	}
+	traceStage(ctx, resetRevalidating)
+	if _, err = s.operations.transition(id, operationValidating, "revalidating", resetRevalidating); err != nil {
+		return fail(err)
+	}
+	traceStage(ctx, resetLockAcquiring)
+	lock, err := acquireMinecraftResetRuntimeLock(ctx)
 	if err != nil {
 		return fail(err)
 	}
 	defer lock.Close()
-	ctx = withOperationTrace(ctx, s.operations, id)
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	b := instanceRuntimes
-	p, err := b.planApplianceRetirement(ctx, "reset_all")
-	if err != nil || p.PlanFingerprint != fingerprint || (p.TotalPlayersOnline > 0 && !confirmPlayers) {
-		return fail(errInstanceRecovery)
-	}
-	if _, err = s.operations.transition(id, operationRunning, "removing_servers", "Removing all configured Minecraft servers."); err != nil {
-		return err
-	}
-	journals, err := b.applianceRetirementJournals("reset_all")
+	p, err := b.planApplianceRetirement(ctx, "reset_all", s.operations)
 	if err != nil {
 		return fail(err)
 	}
+	if p.PlanFingerprint != fingerprint {
+		return fail(resetVerification(resetPlanChanged, ""))
+	}
+	if p.TotalPlayersOnline > 0 && !confirmPlayers {
+		return fail(resetVerification(resetPlayersConfirmation, ""))
+	}
+	if _, err = s.operations.transition(id, operationRunning, "removing_servers", "Removing all configured Minecraft servers."); err != nil {
+		return fail(err)
+	}
+	failureFallback = resetRetirement
+	journals := p.retirementJournals
 	ordered := append([]instanceDeleteJournal{}, p.entries...)
 	sort.SliceStable(ordered, func(i, j int) bool { _, a := journals[ordered[i].ID]; _, z := journals[ordered[j].ID]; return a && !z })
 	for _, j := range ordered {
 		if _, retry := journals[j.ID]; !retry {
 			if err = b.persistResetAllIntent(ctx, j); err != nil {
-				return fail(err)
+				return fail(resetFailureCategory(err, resetRetirement, j.ID))
 			}
 		}
 		if j.Stage == "intent" {
@@ -333,35 +387,34 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 			}
 		}
 		if err = b.resumeStartOverRetirement(ctx, j); err != nil {
-			return fail(err)
+			return fail(resetFailureCategory(err, resetRetirement, j.ID))
 		}
 	}
 	if _, err = s.operations.transition(id, operationVerifying, "finalizing", "Verifying Minecraft removal."); err != nil {
 		return err
 	}
-	empty, err := b.planApplianceRetirement(ctx, "reset_all")
-	if err != nil || len(empty.entries) != 0 {
-		return fail(errInstanceRecovery)
+	// The reset locks have excluded writers since the inventory was checked.
+	// Re-prove runtime and retirement absence without rereading historical journals.
+	if err = b.verifyResetAllRuntimeEmpty(ctx); err != nil {
+		return fail(resetVerification(resetFinal, ""))
 	}
 	if err = b.finishResetAllIdentities(p); err != nil {
-		return fail(err)
+		return fail(resetVerification(resetFinal, ""))
 	}
 
-	preserved, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath)
-	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(errInstanceRecovery)
+	if err = b.verifyResetAllPreservation(ctx, p); err != nil {
+		return fail(err)
 	}
 	for _, name := range []string{"justvoxel.conf", "minecraft-backup.env"} {
 		if err = b.removePrivate(filepath.Join(startOverPolicyRoot, name)); err != nil {
-			return fail(err)
+			return fail(resetVerification(resetFinal, ""))
 		}
 		if _, err = os.Lstat(filepath.Join(startOverPolicyRoot, name)); !errors.Is(err, os.ErrNotExist) {
-			return fail(errInstanceRecovery)
+			return fail(resetVerification(resetFinal, ""))
 		}
 	}
-	preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath)
-	if err != nil || !reflect.DeepEqual(preserved, p.preserved) {
-		return fail(errInstanceRecovery)
+	if err = b.verifyResetAllPreservation(ctx, p); err != nil {
+		return fail(err)
 	}
 	if _, err = s.operations.transition(id, operationSucceeded, "complete", "All Minecraft servers removed. Minecraft is ready for first setup."); err != nil {
 		return err
@@ -370,6 +423,48 @@ func executeMinecraftResetAll(ctx context.Context, s *server, id, fingerprint st
 		_ = s.store.recordAuditEvent(actor, "reset_minecraft", "minecraft_instances", true, "All Minecraft servers retired; backups, authentication and storage preserved")
 	}
 	return nil
+}
+
+func (b *instanceRuntimeBackend) verifyResetAllPreservation(ctx context.Context, p startOverPlan) error {
+	if err := b.resetNetworkState(); err != nil {
+		return err
+	}
+	for _, entry := range p.entries {
+		if entry.DataAction == "preserve" {
+			if err := b.checkRetirementDataPolicy(ctx, entry); err != nil {
+				return resetVerification(resetPreservedStorage, entry.ID)
+			}
+		}
+	}
+	got, err := b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, true)
+	if err != nil {
+		return err
+	}
+	for _, pair := range [][2]map[string]string{{p.preserved, got}, {got, p.preserved}} {
+		for path, value := range pair[0] {
+			if pair[1][path] == value {
+				continue
+			}
+			category := resetPreservedStorage
+			if instanceRuntimeInside(path, b.networkDirectory()) {
+				category = resetNetworkPreservation
+			} else if instanceRuntimeInside(path, startOverPolicyRoot) {
+				category = resetConfiguration
+			}
+			return resetVerification(category, "")
+		}
+	}
+	return nil
+}
+
+func (b *instanceRuntimeBackend) verifyResetAllRuntimeEmpty(ctx context.Context) error {
+	if err := b.factoryResetEmpty(ctx); err != nil {
+		return err
+	}
+	if err := b.requireNoFixedRetirementFiles(); err != nil {
+		return err
+	}
+	return b.requireNoInstanceDelete()
 }
 
 // Match Delete Server's existing registry serialization. Intent prevents a
@@ -396,10 +491,10 @@ func (b *instanceRuntimeBackend) persistResetAllIntent(ctx context.Context, j in
 		return err
 	}
 	if err = b.checkRetirementDataPolicy(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if err = b.validateRetirementStorage(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if f, e := b.privateDirectory(b.staging, true); e != nil {
 		return e

@@ -4,6 +4,31 @@ source /usr/libexec/justvoxel/mjust/common.sh
 source /usr/libexec/justvoxel/mjust/update-policy.sh
 require_root
 [[ ! -e ${JV_SETUP_IN_PROGRESS} && ! -L ${JV_SETUP_IN_PROGRESS} ]] || { echo 'ERROR: first-run Setup or its recovery is active.' >&2; exit 1; }
+reserve_maintenance_operation() {
+    local directory="${JV_SETUP_IN_PROGRESS%/*}" lock old_umask
+    # The Agent passes its existing operation lock descriptors. Direct root
+    # callers take those same locks themselves.
+    if [[ /dev/fd/3 -ef ${directory}/setup.lock &&
+          /dev/fd/4 -ef ${directory}/restore.lock &&
+          /dev/fd/5 -ef ${directory}/data-migration.lock &&
+          /dev/fd/6 -ef ${directory}/server-migration.lock ]]; then
+        flock -n 3 && flock -n 4 && flock -n 5 && flock -n 6
+        return
+    fi
+    for lock in setup restore data-migration server-migration; do
+        [[ ! -L ${directory}/${lock}.lock ]] || return 1
+    done
+    old_umask="$(umask)"
+    umask 0077
+    exec 5>>"${directory}/setup.lock" 6>>"${directory}/restore.lock" \
+        7>>"${directory}/data-migration.lock" 8>>"${directory}/server-migration.lock" || return 1
+    umask "${old_umask}"
+    flock -n 5 && flock -n 6 && flock -n 7 && flock -n 8
+}
+if ! reserve_maintenance_operation; then
+    echo 'ERROR: another JustVoxel maintenance operation is already running.' >&2
+    exit 1
+fi
 exec 9>"${JV_MAINTENANCE_LOCK}"
 if ! flock -n 9; then
     echo 'ERROR: another JustVoxel maintenance operation is already running.' >&2
@@ -14,10 +39,26 @@ source /usr/libexec/justvoxel/mjust/instance-context.sh
 jv_load_instance "$2" || exit 1
 instance_args=(--instance "$2")
 shift 2
+old_pufferfish_build=''
+if [[ ${MINECRAFT_SERVER_TYPE} == pufferfish ]]; then
+    old_pufferfish_build="$(jq -r '.runtime.pufferfish_build // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")"
+fi
 switch_exact=${JUSTVOXEL_SWITCH_EXACT:-no}
 switch_preserve_content=${switch_exact}
+verify_mode=()
+if [[ ${switch_exact} == yes ]]; then verify_mode=(--switch); fi
+verify_runtime() {
+    JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${verify_mode[@]}" "$1"
+}
 write_main_config() {
-    JUSTVOXEL_SWITCH_PRESERVE_CONTENT="${switch_preserve_content}" /usr/libexec/justvoxel/management-agent instance-version-publish "${JV_INSTANCE_ID}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_IMAGE_TAG}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${JV_UPDATE_IMAGE_DIGEST:-${JV_INSTANCE_IMAGE_DIGEST}}"
+    local build=''
+    if [[ ${MINECRAFT_SERVER_TYPE} == pufferfish ]]; then
+        if [[ ${old_server_type} == pufferfish ]]; then build="${old_pufferfish_build}"; else build="${JUSTVOXEL_SWITCH_PUFFERFISH_BUILD:-}"; fi
+    fi
+    JUSTVOXEL_PUBLISH_PUFFERFISH_BUILD="${build}" JUSTVOXEL_SWITCH_PRESERVE_CONTENT="${switch_preserve_content}" /usr/libexec/justvoxel/management-agent instance-version-publish "${JV_INSTANCE_ID}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_IMAGE_TAG}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${JV_UPDATE_IMAGE_DIGEST:-${JV_INSTANCE_IMAGE_DIGEST}}" || {
+        echo 'ERROR: committed Minecraft runtime publication failed.' >&2
+        return 1
+    }
 }
 render_runtime() { :; } # publication above uses the authoritative Go renderer
 
@@ -33,12 +74,20 @@ esac
 target_server_type="${old_server_type}"
 target_policy="${MINECRAFT_VERSION_MODE}"
 target_version="${MINECRAFT_VERSION}"
+explicit_policy=no
+save_version_preference=no
+if [[ ${1:-} == --save-version-preference ]]; then
+    if [[ ${switch_exact} == no ]]; then
+        save_version_preference=yes
+    fi
+    shift
+fi
 while [[ ${1:-} == --server-type || ${1:-} == --image-tag || ${1:-} == --policy || ${1:-} == --version ]]; do
     (( $# >= 2 )) || exit 1
     case "$1" in
         --server-type) target_server_type="$2" ;;
         --image-tag) target_image_tag="$2" ;;
-        --policy) target_policy="$2" ;;
+        --policy) target_policy="$2"; explicit_policy=yes ;;
         --version) target_version="$2" ;;
     esac
     shift 2
@@ -47,9 +96,6 @@ done
 # Build only the fixed repository reference; configuration remains untouched.
 image="${JV_MINECRAFT_IMAGE_REPO}:${target_image_tag}"
 server_allows_in_place_switch "${old_server_type}" "${target_server_type}" || { echo 'ERROR: changing to/from Vanilla requires Minecraft reset and setup again.' >&2; exit 1; }
-status_args=("${instance_args[@]}")
-if [[ ${target_server_type} != "${old_server_type}" ]]; then status_args+=(--server-type "${target_server_type}"); fi
-if [[ ${target_image_tag} != "${old_image_tag}" ]]; then status_args+=(--image-tag "${target_image_tag}"); fi
 reviewed=no
 expected_fingerprint=''
 players_override=no
@@ -63,7 +109,23 @@ if (( $# > 0 )); then
         players_override=yes
     fi
 fi
-stack_plan="$(/usr/libexec/justvoxel/mjust/admin-version-status-json "${status_args[@]}" "${target_policy}" "${target_version}")"
+[[ ${save_version_preference} == no || ${reviewed} == yes ]] || exit 1
+status_args=("${instance_args[@]}")
+if [[ ${old_server_type} == spigot && ${switch_exact} == no && ${reviewed} == yes && ${explicit_policy} == no ]]; then
+    target_policy=''
+    target_version=''
+elif [[ ${save_version_preference} == no && ${switch_exact} == no ]]; then
+    status_args+=(--runtime-policy-only yes)
+fi
+if [[ ${target_server_type} != "${old_server_type}" ]]; then status_args+=(--server-type "${target_server_type}"); fi
+if [[ ${target_image_tag} != "${old_image_tag}" ]]; then status_args+=(--image-tag "${target_image_tag}"); fi
+read_stack_plan() {
+    /usr/libexec/justvoxel/mjust/admin-version-status-json "${status_args[@]}" "${target_policy}" "${target_version}" || {
+        echo 'ERROR: reviewed Minecraft update plan could not be read.' >&2
+        return 1
+    }
+}
+stack_plan="$(read_stack_plan)"
 stack_state="$(jq -r '.stack_state' <<< "${stack_plan}")"
 if [[ ${reviewed} == yes ]]; then
     [[ ${stack_state} == updates_available &&
@@ -83,6 +145,10 @@ case "${stack_state}" in
     *) echo 'ERROR: compatible server update information is unavailable; Minecraft was left untouched.' >&2; exit 1 ;;
 esac
 latest_mc="$(jq -r '.selected_candidate' <<< "${stack_plan}")"
+if [[ ${target_server_type} == leaf ]]; then
+    target_image_tag="$(jq -er .image_tag <<< "${stack_plan}")"
+    image="${JV_MINECRAFT_IMAGE_REPO}:${target_image_tag}"
+fi
 if [[ ${switch_exact} == yes ]]; then
     [[ ${target_policy} == pinned && ${target_version} == "${latest_mc}" && ${latest_mc} == "$(jq -r '.installed' <<< "${stack_plan}")" ]] || { echo 'ERROR: Switch must preserve the exact installed Minecraft version; review again.' >&2; exit 1; }
 fi
@@ -90,6 +156,20 @@ latest_image_release=''
 repin_game=no
 old_game_mode="${MINECRAFT_VERSION_MODE}"
 old_game_version="${MINECRAFT_VERSION}"
+runtime_policy="${target_policy}"
+version_preference_committed=no
+if [[ ${old_server_type} == spigot || ( ${save_version_preference} == yes && ${old_game_mode} == pinned ) ]]; then
+    runtime_policy="${old_game_mode}"
+fi
+publish_version_preference() {
+    [[ ${save_version_preference} == yes ]] || return 0
+    /usr/libexec/justvoxel/management-agent instance-version-preference-publish "${JV_INSTANCE_ID}" \
+        "${target_policy}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${MINECRAFT_IMAGE_TAG}" || {
+            echo 'ERROR: Minecraft version preference publication failed.' >&2
+            return 1
+        }
+    version_preference_committed=yes
+}
 old_managed_plugins="${BEDROCK_MANAGED_PLUGINS:-yes}"
 # Specific version remains explicit; Recommended follows verified compatibility.
 if [[ ${MINECRAFT_VERSION} != "${latest_mc}" ]]; then
@@ -109,7 +189,19 @@ if [[ ${MINECRAFT_IMAGE_TAG} != stable && ${MINECRAFT_IMAGE_TAG} != latest ]]; t
     echo
 fi
 
-remote_digest="$(jv_remote_platform_digest "${image}" || true)"
+preserve_spigot_image=no
+if [[ ${old_server_type}:${target_server_type} == spigot:spigot &&
+      ${target_image_tag} == "${old_image_tag}" && ${switch_exact} == no ]]; then
+    preserve_spigot_image=yes
+fi
+resolve_update_image_digest() {
+    if [[ ${preserve_spigot_image} == yes ]]; then
+        podman image inspect "${old_image}" --format '{{.Digest}}' 2>/dev/null
+    else
+        jv_remote_platform_digest "$1"
+    fi
+}
+remote_digest="$(resolve_update_image_digest "${image}" || true)"
 if [[ ! ${remote_digest} =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "ERROR: could not resolve the remote platform digest for ${image}" >&2
     exit 1
@@ -120,8 +212,13 @@ fi
 }
 
 target_registry_image="${image}"
-image="${JV_MINECRAFT_IMAGE_REPO}@${remote_digest}"
-JV_UPDATE_IMAGE_DIGEST="${remote_digest}"
+if [[ ${preserve_spigot_image} == yes ]]; then
+    image="${old_image}"
+    JV_UPDATE_IMAGE_DIGEST="${JV_INSTANCE_IMAGE_DIGEST}"
+else
+    image="${JV_MINECRAFT_IMAGE_REPO}@${remote_digest}"
+    JV_UPDATE_IMAGE_DIGEST="${remote_digest}"
+fi
 
 local_digest="$(podman image inspect "${old_image}" --format '{{.Digest}}' 2>/dev/null || true)"
 local_id="$(podman image inspect "${old_image}" --format '{{.Id}}' 2>/dev/null || true)"
@@ -152,6 +249,10 @@ elif [[ ${was_active} == yes && ${running_id} != ${target_local_id} ]]; then
 else
     state=current
     echo 'Minecraft container: CURRENT for the configured tag'
+fi
+if [[ ${preserve_spigot_image} == yes && ${state} != current ]]; then
+    echo 'ERROR: current Minecraft image cannot be verified; review again.' >&2
+    exit 1
 fi
 
 echo "Remote platform digest: ${remote_digest}"
@@ -184,12 +285,33 @@ old_running_id="${running_id}"
 maintenance_started=no
 config_only=no
 game_config_changed=no
-component_staging="$(mktemp -d)"
+component_staging="$(mktemp -d)" || { echo 'ERROR: Minecraft maintenance staging could not be prepared.' >&2; exit 1; }
+
+start_selected_server() {
+    local phase="$1" rc=0
+    # ExecStartPre needs the runtime lock. The operation reservation stays held.
+    if ! flock -u 9; then
+        trap - EXIT
+        echo 'ERROR: Unable to release maintenance lock for startup; operation requires attention.' >&2
+        exit "${2:-1}"
+    fi
+    systemctl start "${JV_INSTANCE_UNIT}" || rc=$?
+    if (( rc != 0 )); then
+        printf 'ERROR: Minecraft %s startup failed (exit %d).\n' "${phase}" "${rc}" >&2
+    fi
+    if ! flock -w 5 9; then
+        trap - EXIT
+        echo 'ERROR: Unable to reacquire maintenance lock; operation requires attention.' >&2
+        exit "${2:-$(( rc == 0 ? 1 : rc ))}"
+    fi
+    return "${rc}"
+}
 
 cleanup() {
     local result=$? recovery_ok=yes
     trap - EXIT
     if (( result != 0 )) && [[ ${maintenance_started} == yes ]]; then
+        echo 'Starting previous Minecraft runtime recovery.' >&2
         # Never replace JARs underneath a running failed runtime.
         if [[ ${config_only} == yes ]]; then
             MINECRAFT_VERSION_MODE="${old_game_mode}"
@@ -200,12 +322,12 @@ cleanup() {
             if ! write_main_config || ! render_runtime; then recovery_ok=no; fi
             if [[ ${was_active} == yes && $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) != "${old_running_id}" ]]; then recovery_ok=no; fi
             if [[ ${was_active} != yes ]] && systemctl is-active --quiet "${JV_INSTANCE_UNIT}"; then recovery_ok=no; fi
-            if [[ ${was_active} == yes ]] && ! JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${old_game_version}"; then recovery_ok=no; fi
+            if [[ ${was_active} == yes ]] && ! verify_runtime "${old_game_version}"; then recovery_ok=no; fi
         elif ! systemctl stop "${JV_INSTANCE_UNIT}"; then
             echo 'ERROR: Minecraft could not be stopped for rollback; operation requires attention.' >&2
             recovery_ok=no
         else
-            if ! jv_crossplay_rollback "${component_staging}"; then
+            if [[ ${switch_exact} != yes ]] && ! jv_crossplay_rollback "${component_staging}"; then
                 echo 'ERROR: managed Geyser/Floodgate rollback failed; previous runtime was not restored; operation requires attention.' >&2
                 recovery_ok=no
             fi
@@ -233,7 +355,12 @@ cleanup() {
                 recovery_ok=no
             fi
             if [[ ${recovery_ok} == yes && ${was_active} == yes ]]; then
-                if ! systemctl start "${JV_INSTANCE_UNIT}" || ! wait_for_rcon 900 || [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) != "${old_running_id:-${old_local_id}}" ]] || ! JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${old_game_version}"; then recovery_ok=no; fi
+                if ! start_selected_server rollback "${result}"; then
+                    recovery_ok=no
+                elif ! wait_for_rcon 900 || [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) != "${old_running_id:-${old_local_id}}" ]] || ! verify_runtime "${old_game_version}"; then
+                    echo 'ERROR: Previous Minecraft runtime verification failed.' >&2
+                    recovery_ok=no
+                fi
             fi
         fi
         if [[ ${recovery_ok} != yes ]]; then
@@ -244,7 +371,13 @@ cleanup() {
         switch_preserve_content=no
         if ! write_main_config; then recovery_ok=no; result=1; fi
     fi
-    if [[ ${recovery_ok} == yes ]]; then rm -rf -- "${component_staging}"; fi
+    if [[ ${recovery_ok} == yes ]] && ! rm -rf -- "${component_staging}"; then
+        if [[ ${version_preference_committed} == yes ]]; then
+            echo 'Temporary Minecraft maintenance files could not be removed.' >&2
+        else
+            result=1
+        fi
+    fi
     exit "${result}"
 }
 trap cleanup EXIT
@@ -252,7 +385,7 @@ trap cleanup EXIT
 # A tag-only alias of the verified runtime needs a definition change, not downtime.
 if [[ ${target_server_type} == "${old_server_type}" &&
       $(jq -r '.runtime_update_required' <<< "${stack_plan}") == false ]]; then
-    current_plan="$(/usr/libexec/justvoxel/mjust/admin-version-status-json "${status_args[@]}" "${target_policy}" "${target_version}")"
+    current_plan="$(read_stack_plan)"
     [[ $(jq -r '.plan_fingerprint' <<< "${current_plan}") == "$(jq -r '.plan_fingerprint' <<< "${stack_plan}")" ]] || {
         echo 'ERROR: server update plan changed; review again.' >&2; exit 1;
     }
@@ -261,27 +394,33 @@ if [[ ${target_server_type} == "${old_server_type}" &&
         echo 'ERROR: current Minecraft image cannot be verified; review again.' >&2; exit 1;
     }
     if [[ ${was_active} == yes ]]; then
-        JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${latest_mc}"
+        verify_runtime "${latest_mc}"
     fi
     if [[ ${reviewed} != yes ]] && ! confirm 'Save the verified container channel?'; then
         echo 'Update cancelled.'
+        exit 0
+    fi
+    if [[ ${save_version_preference} == yes && ${target_image_tag} == "${old_image_tag}" &&
+          ${runtime_policy} == "${old_game_mode}" && ${latest_mc} == "${old_game_version}" ]]; then
+        publish_version_preference
         exit 0
     fi
     config_only=yes
     maintenance_started=yes
     game_config_changed=yes
     MINECRAFT_IMAGE_TAG="${target_image_tag}"
-    MINECRAFT_VERSION_MODE="${target_policy}"
+    MINECRAFT_VERSION_MODE="${runtime_policy}"
     MINECRAFT_VERSION="${latest_mc}"
     write_main_config
     render_runtime
     [[ $(podman image inspect "${image}" --format '{{.Id}}' 2>/dev/null || true) == "${verified_id}" ]] || exit 1
     if [[ ${was_active} == yes ]]; then
         [[ $(podman inspect "${JV_INSTANCE_CONTAINER}" --format '{{.Image}}' 2>/dev/null || true) == "${old_running_id}" ]] || exit 1
-        JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${latest_mc}"
+        verify_runtime "${latest_mc}"
     else
         ! systemctl is-active --quiet "${JV_INSTANCE_UNIT}" || exit 1
     fi
+    publish_version_preference
     echo 'Container channel saved; verified runtime is unchanged.'
     exit 0
 fi
@@ -303,14 +442,14 @@ fi
 
 # Resolve and verify downloads while the good runtime is still untouched.
 if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
-    jv_crossplay_prepare "${component_staging}"
+    jv_crossplay_prepare "${component_staging}" || { echo 'ERROR: managed cross-play update preparation failed.' >&2; exit 1; }
     for project in geyser floodgate; do
         [[ $(jq -cS ".managed_artifacts.${project}" <<< "${stack_plan}") == "$(jq -cS . "${component_staging}/${project}.json")" ]] || {
             echo 'ERROR: cross-play releases changed during preparation; review again.' >&2; exit 1;
         }
     done
 fi
-current_plan="$(/usr/libexec/justvoxel/mjust/admin-version-status-json "${status_args[@]}" "${target_policy}" "${target_version}")"
+current_plan="$(read_stack_plan)"
 [[ $(jq -r '.plan_fingerprint' <<< "${current_plan}") == "$(jq -r '.plan_fingerprint' <<< "${stack_plan}")" &&
    $(jq -r '.stack_state' <<< "${current_plan}") == updates_available &&
    $(jq -r '.update_available' <<< "${current_plan}") == true ]] || {
@@ -343,7 +482,10 @@ echo 'Creating pre-update cold backup.'
 if [[ ${switch_exact} == yes ]]; then
     JUSTVOXEL_SWITCH_BACKUP_VERSION="${latest_mc}" /usr/libexec/justvoxel/management-agent instance-version-backup "${JV_INSTANCE_ID}"
 else
-    /usr/libexec/justvoxel/management-agent instance-version-backup "${JV_INSTANCE_ID}"
+    /usr/libexec/justvoxel/management-agent instance-version-backup "${JV_INSTANCE_ID}" || {
+        echo 'ERROR: pre-update cold backup could not be completed.' >&2
+        exit 1
+    }
 fi
 if [[ ${switch_exact} == yes ]]; then
     /usr/libexec/justvoxel/management-agent instance-switch-content-verify "${JV_INSTANCE_ID}" "${target_server_type}" "${latest_mc}" "${JUSTVOXEL_SWITCH_CONTENT:-}"
@@ -361,7 +503,7 @@ new_local_digest="$(podman image inspect "${image}" --format '{{.Digest}}' 2>/de
 
 # Refresh the remote digest after pulling so a tag that moved during maintenance
 # is compared against its current platform manifest rather than a stale index.
-remote_digest_after="$(jv_remote_platform_digest "${target_registry_image}" || true)"
+remote_digest_after="$(resolve_update_image_digest "${target_registry_image}" || true)"
 [[ ${remote_digest_after} =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'ERROR: could not re-check the remote Minecraft platform digest.' >&2; exit 1; }
 if [[ ${new_local_digest} != "${remote_digest_after}" || ${new_local_digest} != "$(jq -r '.managed_image_digest' <<< "${stack_plan}")" ]]; then
     echo 'ERROR: pulled Minecraft image does not match the current remote platform digest.' >&2
@@ -373,7 +515,7 @@ remote_digest="${remote_digest_after}"
 
 MINECRAFT_SERVER_TYPE="${target_server_type}"
 MINECRAFT_IMAGE_TAG="${target_image_tag}"
-MINECRAFT_VERSION_MODE="${target_policy}"
+MINECRAFT_VERSION_MODE="${runtime_policy}"
 if [[ ${repin_game} == yes ]]; then
     MINECRAFT_VERSION="${latest_mc}"
 fi
@@ -389,7 +531,7 @@ render_runtime
 
 # A startup pass refreshes ViaVersion through the existing Modrinth integration.
 # Stopped servers start temporarily for verification, then return to stopped.
-systemctl start "${JV_INSTANCE_UNIT}"
+start_selected_server candidate
 if ! wait_for_rcon 900; then
     echo 'ERROR: Minecraft did not become ready after the update.' >&2
     echo "Previous image ID retained for rollback: ${old_running_id:-${old_local_id:-unknown}}" >&2
@@ -402,8 +544,12 @@ if [[ ${new_running_id} != ${new_local_id} ]]; then
     exit 1
 fi
 
-JUSTVOXEL_MAINTENANCE_LOCK_HELD=1 /usr/libexec/justvoxel/mjust/verify-minecraft-stack "${instance_args[@]}" "${latest_mc}"
-if [[ ${BEDROCK_ENABLED} == yes ]]; then
+verify_runtime "${latest_mc}" || {
+    verification_result=$?
+    echo 'ERROR: Candidate Minecraft runtime verification failed.' >&2
+    exit "${verification_result}"
+}
+if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
     jv_crossplay_verify "${component_staging}"
 fi
 
@@ -429,6 +575,11 @@ if [[ -n ${candidate_previous_id} ]]; then
     echo "Previous Minecraft image retained for rollback: ${candidate_previous_id}"
 fi
 
+if [[ ${save_version_preference} == yes ]]; then
+    publish_version_preference
+    echo "Minecraft maintenance completed and runtime verified. Platform digest: ${new_local_digest}"
+    exit 0
+fi
 rm -rf -- "${component_staging}"
 trap - EXIT
 echo "Minecraft maintenance completed and runtime verified. Platform digest: ${new_local_digest}"

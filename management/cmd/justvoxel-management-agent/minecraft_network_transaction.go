@@ -113,15 +113,24 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 			if err = b.verifyLive(record); err != nil {
 				return err
 			}
-			observed, e := b.observeRaw(ctx, id)
-			if e != nil || (observed.State != "running" && observed.State != "stopped" && observed.State != "failed") {
-				return instanceRuntimeFailure("Minecraft Network cannot safely change a selected server in its current state. Check server status and retry Apply.")
-			}
-			if observed.State == "running" {
-				running = append(running, id)
-			}
 			if err = b.storage(ctx, "preflight", record); err != nil {
 				return err
+			}
+			observed, e := b.observeRaw(ctx, id)
+			if e != nil {
+				return networkParticipantUnavailable(id)
+			}
+			switch {
+			case observed.State == "running":
+				running = append(running, id)
+			case observed.State == "stopped", observed.resettableFailure, observed.inactiveFailure:
+				if err = b.verifyStoppedRuntime(ctx, id, true); err != nil {
+					return networkParticipantUnavailable(id)
+				}
+			case observed.State == "starting", observed.State == "restart_pending":
+				return &networkParticipantNeedsStop{id: id}
+			default:
+				return networkParticipantUnavailable(id)
 			}
 		}
 		nextRecords[i].NetworkMember = member
@@ -180,15 +189,41 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	}
 	// Each independent normal lifecycle retains its own player check and bounded
 	// countdown. Indexed results keep bookkeeping deterministic without shared writes.
-	disruptionStarted = true
 	sort.Strings(running)
+	for _, id := range running {
+		record, e := b.readRecord(id)
+		if e != nil {
+			return e
+		}
+		state, e := b.observeRaw(ctx, id)
+		if e != nil {
+			return networkParticipantUnavailable(id)
+		}
+		if state.State != "running" {
+			if state.State == "starting" || state.State == "restart_pending" {
+				return &networkParticipantNeedsStop{id: id}
+			}
+			return networkParticipantUnavailable(id)
+		}
+		if _, e = b.interruptionPlayers(ctx, record, true, true); e != nil {
+			return &networkParticipantNeedsStop{id: id}
+		}
+	}
+	disruptionStarted = true
 	stopErrors := make([]error, len(running))
+	interrupted := make([]bool, len(running))
 	var wave sync.WaitGroup
 	for i, id := range running {
 		wave.Add(1)
 		go func(i int, id string) {
 			defer wave.Done()
-			stopErrors[i] = b.actionWithWarnings(ctx, id, "stop", true)
+			stopErrors[i] = b.stopInstance(ctx, id, instanceStopOptions{
+				warnings:        true,
+				beforeInterrupt: func() { interrupted[i] = true },
+			})
+			if errors.Is(stopErrors[i], errInstancePlayersUnknown) {
+				stopErrors[i] = &networkParticipantNeedsStop{id: id}
+			}
 		}(i, id)
 	}
 	wave.Wait()
@@ -198,7 +233,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	verifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	for i, id := range running {
 		state, e := b.observeRaw(verifyCtx, id)
-		if stopErrors[i] == nil || (e == nil && state.State == "stopped") {
+		if interrupted[i] && (stopErrors[i] == nil || (e == nil && state.State == "stopped")) {
 			stopped = append(stopped, id)
 		}
 	}
@@ -349,9 +384,8 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		if !affected[record.Runtime.ID] {
 			continue
 		}
-		state, e := b.observeRaw(ctx, record.Runtime.ID)
-		if e != nil || (state.State != "stopped" && state.State != "failed") {
-			return instanceRuntimeFailure("Minecraft Network could not confirm that every selected server stopped safely.")
+		if err = b.verifyStoppedRuntime(ctx, record.Runtime.ID, false); err != nil {
+			return networkParticipantUnavailable(record.Runtime.ID)
 		}
 	}
 	if err = b.writeJSON(filepath.Join(b.networkDirectory(), "pending.json"), journal, false); err != nil {
@@ -433,8 +467,17 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	}
 	startIDs := append([]string{}, stopped...)
 	if c.Enabled {
-		for _, record := range nextRecords {
-			if record.NetworkMember && !networkContains(startIDs, record.Runtime.ID) {
+		// Initial enrollment starts selected backends. During ordinary edits,
+		// restore only servers we interrupted and start newly enrolled members.
+		// Preserve the existing startup policy for the legacy lobby conversion.
+		migratingLobby := false
+		for _, file := range journal.Files {
+			if file.Path == legacyPath && file.Existed {
+				migratingLobby = true
+			}
+		}
+		for i, record := range nextRecords {
+			if record.NetworkMember && (!records[i].NetworkMember || migratingLobby) && !networkContains(startIDs, record.Runtime.ID) {
 				startIDs = append(startIDs, record.Runtime.ID)
 			}
 		}
@@ -487,8 +530,8 @@ func networkRestartStopped(ctx context.Context, b *instanceRuntimeBackend, ids [
 	return errors.Join(failures...)
 }
 
-// After durable commit, every selected member receives normal Start semantics,
-// including safely failed members and already-running idempotent requests.
+// After durable commit, restore interrupted backends and start new enrollments
+// through normal Start semantics.
 func networkStartCommitted(ctx context.Context, b *instanceRuntimeBackend, ids []string) error {
 	var failures []error
 	for _, id := range ids {
@@ -717,7 +760,7 @@ func networkRecover(ctx context.Context, b *instanceRuntimeBackend) error {
 				return errInstanceRecovery
 			}
 			state, e := b.observeRaw(ctx, id)
-			if e != nil || (state.State != "stopped" && state.State != "failed") {
+			if e != nil || (state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure) {
 				return instanceRuntimeFailure("Stop the affected servers before retrying Minecraft Network recovery.")
 			}
 		}

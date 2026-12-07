@@ -71,7 +71,7 @@ func newStartOverFixture(t *testing.T, n int) *startOverFixture {
 				t.Fatal("reset-failed must target the exact failed participant with no container", args)
 			}
 			observations := []string{
-				"systemctl show --property=LoadState,ActiveState,SubState -- minecraft-" + id + ".service",
+				"systemctl show --property=LoadState,ActiveState,SubState,Job -- minecraft-" + id + ".service",
 				"podman ps --all --filter name=^minecraft-" + id + "$ --format {{.Names}}",
 			}
 			if len(f.x.calls) < len(observations) || !slices.Equal(f.x.calls[len(f.x.calls)-len(observations):], observations) {
@@ -94,7 +94,7 @@ func newStartOverFixture(t *testing.T, n int) *startOverFixture {
 			f.x.calls = append(f.x.calls, call)
 			return nil, nil
 		}
-		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState" {
+		if command == "systemctl" && args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState,Job" {
 			id := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], "minecraft-"), ".service")
 			state := f.x.states[id]
 			if state == "failed" || state == "activating" || state == "deactivating" {
@@ -406,7 +406,7 @@ func TestStartOverParticipantSetsAndPreservation(t *testing.T) {
 					resets = append(resets, call)
 					id := strings.TrimSuffix(strings.TrimPrefix(unit, "minecraft-"), ".service")
 					want := []string{
-						"systemctl show --property=LoadState,ActiveState,SubState -- " + unit,
+						"systemctl show --property=LoadState,ActiveState,SubState,Job -- " + unit,
 						"podman ps --all --filter name=^minecraft-" + id + "$ --format {{.Names}}",
 					}
 					if i+len(want) >= len(x.f.x.calls) || !slices.Equal(x.f.x.calls[i+1:i+1+len(want)], want) {
@@ -859,5 +859,20 @@ func TestStartOverJournalIsExcludedFromDeleteRecoveryInventory(t *testing.T) {
 	x.s.instanceDeletionInventory(w, r)
 	if w.Code != 200 || strings.Contains(w.Body.String(), j.ID) {
 		t.Fatal("Start Over exposed as ordinary Delete", w.Code, w.Body.String())
+	}
+}
+
+func TestStartOverArchiveKeepsStrictNetworkInventory(t *testing.T) {
+	x := newStartOverFixture(t, 0)
+	b := x.f.x.b
+	resetNetworkFixture(t, b)
+	if _, err := b.planStartOver(context.Background()); err == nil {
+		t.Fatal("Start Over adopted the Reset Minecraft Network policy")
+	}
+	if _, err := b.startOverConfiguration(nil); err == nil {
+		t.Fatal("Start Over archive skipped its existing ownership and size checks")
+	}
+	if plan, err := b.planApplianceRetirement(context.Background(), "reset_all", x.s.operations); err != nil || len(plan.entries) != 0 {
+		t.Fatal("zero-instance Reset Minecraft refused preserved Network state", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"time"
+	"unicode/utf8"
 )
 
 const adminSetupStorageTransactionHelper = "/usr/libexec/justvoxel/mjust/admin-setup-storage-transaction-json"
@@ -19,16 +20,17 @@ var (
 	setupStorageRollbackTimeout = 45 * time.Second
 )
 
-var runAdminSetupStorageTransactionHelper = func(ctx context.Context, action string, request []byte) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, adminSetupStorageTransactionHelper, action)
+var runAdminSetupStorageTransactionHelper = func(ctx context.Context, action string, request []byte) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", adminSetupStorageTransactionHelper, action)
 	cmd.Stdin = bytes.NewReader(request)
+	cmd.WaitDelay = time.Second
 	finish, err := attachOperationTrace(ctx, cmd)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	output, err := cmd.CombinedOutput()
+	output, stderr, err := captureSetupRuntimeTransactionOutput(cmd)
 	finish(err)
-	return output, err
+	return output, stderr, err
 }
 
 type setupStorageTransactionTarget struct {
@@ -118,57 +120,50 @@ func setupStorageTransactionRequestForOperation(operation operationJournal, plan
 }
 
 func runSetupStorageTransactionAction(parent context.Context, action string, timeout time.Duration, request setupStorageTransactionRequest) (setupStorageTransactionResponse, error) {
-	var response setupStorageTransactionResponse
 	if action != "validate" && action != "apply" && action != "rollback" {
-		return response, errors.New("invalid setup storage transaction action")
+		return setupStorageTransactionResponse{}, errors.New("invalid setup storage transaction action")
 	}
 	payload, err := json.Marshal(request)
 	if err != nil {
-		return response, err
+		return setupStorageTransactionResponse{}, err
 	}
+	return runSetupStorageTransactionPayload(parent, action, timeout, payload, request.SMBPassword)
+}
+
+func runSetupStorageRecoveryAction(parent context.Context, request []byte) (setupStorageTransactionResponse, error) {
+	return runSetupStorageTransactionPayload(parent, "recover", setupStorageRollbackTimeout, request, "")
+}
+
+func runSetupStorageTransactionPayload(parent context.Context, action string, timeout time.Duration, payload []byte, smbPassword string) (setupStorageTransactionResponse, error) {
+	var response setupStorageTransactionResponse
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	output, err := runAdminSetupStorageTransactionHelper(ctx, action, payload)
+	output, stderr, err := runAdminSetupStorageTransactionHelper(ctx, action, payload)
+	diagnostic := sanitizeOperationTrace(boundedSetupDiagnosticHelperOutput(stderr), []string{smbPassword})
+	diagnostic = sanitizeSetupDiagnosticText(diagnostic, "")
 	if err != nil {
-		return response, newSetupHelperExecutionError("storage", action, err, output)
+		return response, newSetupHelperExecutionError("storage", action, err, []byte(diagnostic))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&response); err != nil {
-		return response, errors.New("setup storage transaction helper returned invalid data")
+	if !utf8.Valid(output) || decoder.Decode(&response) != nil {
+		return setupStorageTransactionResponse{}, newSetupHelperExecutionError("storage", action, errors.New("helper returned invalid data"), []byte(diagnostic))
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
-		return response, errors.New("setup storage transaction helper returned invalid data")
+		return setupStorageTransactionResponse{}, newSetupHelperExecutionError("storage", action, errors.New("helper returned invalid data"), []byte(diagnostic))
 	}
 	if response.Phase == "" || response.RollbackState == "" {
-		return response, errors.New("setup storage transaction helper returned incomplete data")
+		return setupStorageTransactionResponse{}, newSetupHelperExecutionError("storage", action, errors.New("helper returned incomplete data"), []byte(diagnostic))
 	}
 	if response.Error != "" && (len(response.Error) > 512 || bytes.ContainsAny([]byte(response.Error), "\r\n")) {
 		response.Error = "setup storage transaction failed"
 	}
-	return response, nil
-}
-
-func runSetupStorageRecoveryAction(parent context.Context, request []byte) (setupStorageTransactionResponse, error) {
-	var response setupStorageTransactionResponse
-	ctx, cancel := context.WithTimeout(parent, setupStorageRollbackTimeout)
-	defer cancel()
-	output, err := runAdminSetupStorageTransactionHelper(ctx, "recover", request)
-	if err != nil {
-		return response, newSetupHelperExecutionError("storage", "recover", err, output)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&response); err != nil {
-		return response, errors.New("setup storage recovery helper returned invalid data")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF || response.Phase == "" || response.RollbackState == "" {
-		return response, errors.New("setup storage recovery helper returned invalid data")
-	}
-	if len(response.Error) > 512 || bytes.ContainsAny([]byte(response.Error), "\r\n") {
-		response.Error = "storage recovery failed"
+	if diagnostic != "" {
+		if response.Evidence == nil {
+			response.Evidence = make(map[string]string)
+		}
+		response.Evidence["helper_stderr"] = diagnostic
 	}
 	return response, nil
 }

@@ -65,17 +65,43 @@ jv_storage_identity_matches() {
 }
 
 jv_storage_remove_entry() {
-    local fstab="$1" point="$2" tmp
+    local fstab="$1" point="$2" exact_line="${3:-}" tmp
     [[ -f ${fstab} && ! -L ${fstab} ]] || return 1
     tmp="$(mktemp "$(dirname -- "${fstab}")/.fstab.lifecycle.XXXXXX")" || return 1
     # Prepare contents and original metadata without touching the live fstab.
-    if ! awk -v mp="${point}" '/^[[:space:]]*#/ || NF < 2 || $2 != mp {print}' "${fstab}" > "${tmp}" ||
+    if ! {
+        if [[ -n ${exact_line} ]]; then
+            jv_storage_copy_without_exact_line "${exact_line}" < "${fstab}"
+        else
+            awk -v mp="${point}" '/^[[:space:]]*#/ || NF < 2 || $2 != mp {print}' "${fstab}"
+        fi
+    } > "${tmp}" ||
        ! cp --attributes-only --preserve=all -- "${fstab}" "${tmp}" ||
        ! sync -f -- "${tmp}" ||
        ! mv -fT -- "${tmp}" "${fstab}"; then
         rm -f -- "${tmp}"
         return 1
     fi
+}
+
+jv_storage_copy_without_exact_line() {
+    local expected="$1" line count=0
+    while true; do
+        if ! IFS= read -r line; then
+            if [[ ${line} == "${expected}" ]]; then
+                count=$((count + 1))
+            else
+                printf '%s' "${line}" || return 1
+            fi
+            break
+        fi
+        if [[ ${line} == "${expected}" ]]; then
+            count=$((count + 1))
+        else
+            printf '%s\n' "${line}" || return 1
+        fi
+    done
+    (( count == 1 ))
 }
 
 jv_storage_clear_retired_failure() {

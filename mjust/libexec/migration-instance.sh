@@ -75,14 +75,38 @@ jv_migration_players_json() {
 # These migration-local interruption functions preserve the established bounded
 # countdown while targeting only the immutable selected unit/container.
 jv_player_list_raw() { podman exec "${JV_INSTANCE_CONTAINER}" rcon-cli list; }
+jv_migration_instance_terminally_stopped() {
+    local state container_state exists_rc=0
+    state="$(systemctl show --property=ActiveState --value "${JV_INSTANCE_UNIT}" 2>/dev/null)" || return 1
+    case "${state}" in
+        inactive|failed) ;;
+        *) return 1 ;;
+    esac
+
+    if container_state="$(podman inspect --type container --format '{{.State.Status}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null)"; then
+        case "${container_state}" in
+            exited|stopped|created) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    # Quadlet can remove the container on stop. Only exit 1 proves absence.
+    podman container exists "${JV_INSTANCE_CONTAINER}" >/dev/null 2>&1 || exists_rc=$?
+    [[ ${exists_rc} == 1 ]]
+}
 jv_minecraft_still_running() {
-    systemctl is-active --quiet "${JV_INSTANCE_UNIT}" || [[ $(podman inspect --format '{{.State.Running}}' "${JV_INSTANCE_CONTAINER}" 2>/dev/null) == true ]]
+    # Keep waiting through non-terminal states and observation failures.
+    ! jv_migration_instance_terminally_stopped
 }
 jv_minecraft_announce_shutdown() { podman exec "${JV_INSTANCE_CONTAINER}" rcon-cli "say Server shutting down in $1 seconds" >/dev/null; }
+jv_migration_bedrock_console() {
+    [[ ${MINECRAFT_UID:-} =~ ^[1-9][0-9]{0,9}$ && ${MINECRAFT_GID:-} =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    (( MINECRAFT_UID < 4294967295 && MINECRAFT_GID < 4294967295 )) || return 1
+    podman exec --user "${MINECRAFT_UID}:${MINECRAFT_GID}" "${JV_INSTANCE_CONTAINER}" send-command "$1"
+}
 jv_begin_minecraft_stop() {
     JV_MIGRATION_STOP_REQUESTED=yes
     if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
-        podman exec "${JV_INSTANCE_CONTAINER}" send-command stop >/dev/null || return 1
+        jv_migration_bedrock_console stop >/dev/null || return 1
     fi
     if declare -F jv_trace_run >/dev/null; then
         jv_trace_run systemctl --no-block stop "${JV_INSTANCE_UNIT}"
@@ -124,7 +148,7 @@ jv_stop_minecraft_adaptive() {
     if (( online > 0 )); then
         jv_player_check_before_interrupt "$1" || return $?
         if [[ ${MINECRAFT_SERVER_TYPE} == bedrock ]]; then
-            podman exec "${JV_INSTANCE_CONTAINER}" send-command 'say Server shutting down in 60 seconds' || return 1
+            jv_migration_bedrock_console 'say Server shutting down in 60 seconds' || return 1
             sleep 60
             jv_begin_minecraft_stop || return 1
             jv_wait_minecraft_stopped
@@ -142,8 +166,8 @@ jv_stop_minecraft_adaptive() {
 jv_migration_validate_current() {
     local was_running=no valid=yes
     systemctl is-active --quiet "${JV_INSTANCE_UNIT}" && was_running=yes
-    if ! systemctl start "${JV_INSTANCE_UNIT}"; then
-        if [[ ${was_running} != yes ]]; then systemctl stop "${JV_INSTANCE_UNIT}" || true; fi
+    if ! jv_migration_start_with_maintenance_handoff; then
+        if [[ ${jv_migration_handoff_pending} == no && ${was_running} != yes ]]; then systemctl stop "${JV_INSTANCE_UNIT}" || true; fi
         return 1
     fi
     jv_migration_validate_runtime || valid=no

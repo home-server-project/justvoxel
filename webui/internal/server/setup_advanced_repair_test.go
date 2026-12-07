@@ -85,3 +85,20 @@ func TestSetupStorageBrowserFormSubmission(t *testing.T) {
 		t.Fatalf("rendered Setup DOM submission: %v\n%s", err, output)
 	}
 }
+
+func TestAdvancedStartupControlsFollowMemorySummary(t *testing.T) {
+	markup := correctionSource(t, "templates/setup_wizard.html")
+	_, memory, _ := strings.Cut(markup, "{{else if eq .CurrentStep 3}}")
+	memory, _, _ = strings.Cut(memory, "{{else if eq .CurrentStep 4}}")
+	if strings.Count(markup, `name="start_after_setup"`) != 1 || strings.Count(markup, `name="start_on_boot"`) != 1 {
+		t.Fatal("startup controls must appear exactly once in the wizard")
+	}
+	previous := -1
+	for _, want := range []string{`/resources"`, `class="setup-memory-summary"`, `id="memory-status"`, `class="setup-startup-grid"`, `name="start_after_setup"`, `name="start_on_boot"`, `class="setup-step-actions"`} {
+		if index := strings.Index(memory, want); index <= previous {
+			t.Fatalf("Memory step order broken at %q", want)
+		} else {
+			previous = index
+		}
+	}
+}

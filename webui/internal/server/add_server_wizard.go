@@ -224,17 +224,12 @@ func (a *App) newAddServerDraft(ctx context.Context, session string, client admi
 		return setupDraft{}, err
 	}
 	draft := draftFromSetupDefaults(defaults, inventory)
-	draft.AddServer, draft.StartOnBoot = true, true
+	draft.AddServer, draft.StartOnBoot, draft.StartAfterSetup = true, true, true
 	draft.BackupAvailable = true
 	javaUsed := map[int]bool{configuration.Minecraft.JavaPort: true}
 	bedrockUsed := map[int]bool{}
 	if configuration.Minecraft.BedrockEnabled {
 		bedrockUsed[configuration.Minecraft.BedrockPort] = true
-	}
-	if len(ids) == 0 && configuration.Configured {
-		draft.OtherMemoryMiB, _ = setupMemoryMiB(configuration.Minecraft.ContainerMemory)
-		// Legacy runtime evidence is not sufficient to promise a simultaneous start.
-		draft.StartAfterUnavailable, draft.StartBootUnavailable = true, true
 	}
 	schedules := []string{}
 	if configuration.Backup.TimerEnabled {
@@ -267,33 +262,6 @@ func (a *App) newAddServerDraft(ctx context.Context, session string, client admi
 		if runtime.BedrockEnabled {
 			bedrockUsed[runtime.BedrockPort] = true
 		}
-		memory, valid := setupMemoryMiB(runtime.ContainerMemory)
-		if !valid {
-			return setupDraft{}, errors.New(uiText("ui.83cddf6b5d84"))
-		}
-		draft.OtherMemoryMiB += memory
-		if runtime.StartOnBoot {
-			draft.BootMemoryMiB += memory
-		}
-		statusClient, ok := a.api.(interface {
-			MinecraftInstanceStatus(context.Context, string, string) (api.MinecraftInstanceStatus, error)
-		})
-		if !ok {
-			draft.StartAfterUnavailable = true
-		} else {
-			status, err := statusClient.MinecraftInstanceStatus(ctx, session, id)
-			if err != nil || status.ID != id {
-				draft.StartAfterUnavailable = true
-			} else {
-				switch status.State {
-				case "running", "starting":
-					draft.RunningMemoryMiB += memory
-				case "stopped", "configured", "failed":
-				default:
-					draft.StartAfterUnavailable = true
-				}
-			}
-		}
 		backup, err := instances.MinecraftInstanceBackupSettings(ctx, session, id)
 		if err != nil {
 			return setupDraft{}, err
@@ -305,12 +273,6 @@ func (a *App) newAddServerDraft(ctx context.Context, session string, client admi
 			schedules = append(schedules, backup.Time)
 		}
 	}
-	draft.StartCapacityUnknown, draft.BootCapacityUnknown = draft.StartAfterUnavailable, draft.StartBootUnavailable
-	candidate, valid := setupMemoryMiB(draft.Minecraft.ContainerMemory)
-	draft.StartAfterUnavailable = draft.StartAfterUnavailable || !valid || defaults.SystemMemoryMiB <= 0 || draft.RunningMemoryMiB+candidate+1024 > defaults.SystemMemoryMiB
-	draft.StartBootUnavailable = draft.StartBootUnavailable || !valid || defaults.SystemMemoryMiB <= 0 || draft.BootMemoryMiB+candidate+1024 > defaults.SystemMemoryMiB
-	draft.StartAfterSetup, draft.StartOnBoot = !draft.StartAfterUnavailable, !draft.StartBootUnavailable
-
 	// Geyser reserves TCP as well as UDP; defaults must respect both.
 	for port := range bedrockUsed {
 		javaUsed[port] = true
@@ -357,4 +319,47 @@ func (a *App) newAddServerDraft(ctx context.Context, session string, client admi
 		}
 	}
 	return draft, nil
+}
+
+// Refresh only discovery evidence. User preferences and memory values belong to
+// the draft and are independent of the current reservations.
+func (a *App) refreshSetupMemory(ctx context.Context, session string, client adminDiscoveryAPI, draft *setupDraft) {
+	if !draft.AddServer {
+		defaults, err := client.AdminSetupDefaults(ctx, session)
+		draft.Defaults.SystemMemoryMiB = 0
+		if err == nil {
+			draft.Defaults.SystemMemoryMiB = defaults.SystemMemoryMiB
+		}
+		return
+	}
+	draft.MemoryReservations = api.SetupMemoryReservations{}
+	draft.Defaults.SystemMemoryMiB = 0
+	discovery, ok := client.(interface {
+		AdminSetupMemory(context.Context, string) (api.AdminSetupDefaults, error)
+	})
+	if !ok {
+		return
+	}
+	defaults, err := discovery.AdminSetupMemory(ctx, session)
+	if err != nil {
+		return
+	}
+	draft.Defaults.SystemMemoryMiB = defaults.SystemMemoryMiB
+	if defaults.Reservations == nil {
+		return
+	}
+	draft.MemoryReservations = *defaults.Reservations
+	if installed := draft.MemoryReservations.InstalledMiB; installed != nil && *installed == 0 {
+		// A pre-instance installation has a legacy limit but no managed
+		// runtime evidence on which to base either startup decision.
+		configuration, err := client.AdminConfiguration(ctx, session)
+		if err != nil || configuration.Configured {
+			draft.MemoryReservations = api.SetupMemoryReservations{}
+			if err == nil {
+				if limit, valid := setupMemoryMiB(configuration.Minecraft.ContainerMemory); valid {
+					draft.MemoryReservations.InstalledMiB = &limit
+				}
+			}
+		}
+	}
 }

@@ -11,23 +11,13 @@
 
   const showPortForwarding = async (card, id) => {
     const dialog = document.createElement('dialog');
-    dialog.className = 'system-action-dialog';
+    dialog.className = 'jv-popup';
     const content = document.createElement('div');
-    content.className = 'system-action-dialog-content';
     const title = document.createElement('h2');
     title.id = 'port-forwarding-title-' + id;
-    title.className = 'system-action-dialog-title';
-    const eyebrow = document.createElement('span');
-    eyebrow.className = 'eyebrow';
-    eyebrow.textContent = 'JUSTVOXEL';
-    const separator = document.createElement('span');
-    separator.textContent = '·';
-    separator.setAttribute('aria-hidden', 'true');
-    const actionTitle = document.createElement('span');
-    actionTitle.textContent = jvT("network.router.port_forwarding");
-    const name = document.createElement('span');
+    title.textContent = jvT("network.router.port_forwarding");
+    const name = document.createElement('p');
     name.textContent = card.dataset.serverName;
-    title.append(eyebrow, separator, actionTitle, separator.cloneNode(true), name);
     dialog.setAttribute('aria-labelledby', title.id);
     const state = document.createElement('p');
     state.setAttribute('role', 'status');
@@ -40,9 +30,10 @@
     close.className = 'secondary';
     close.textContent = jvT("ui.7d9eb7acb13e");
     actions.appendChild(close);
-    content.append(title, state, summary, actions);
+    jvPopupFrame(content, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, name, state, summary);
     dialog.appendChild(content);
     const controller = new AbortController();
+    close.dataset.popupDismiss = "";
     close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
       controller.abort();
@@ -50,7 +41,7 @@
       card.querySelector('summary')?.focus();
     });
     document.body.appendChild(dialog);
-    dialog.showModal();
+    jvOpenPopup(dialog);
     const paragraph = (text) => {
       const p = document.createElement('p');
       p.textContent = text;
@@ -252,7 +243,7 @@
   const openRecovery = ({recovery, id, csrf, selected, request, refresh, isCurrent = () => true}) => {
     const operationID = recovery.recovery_operation_id;
     const dialog = document.createElement('dialog');
-    dialog.className = 'minecraft-server-invitation';
+    dialog.className = 'jv-popup minecraft-server-invitation';
     dialog.setAttribute('aria-label', jvT("plugins.recovery.title"));
     const title = document.createElement('h2');
     title.textContent = jvT("plugins.recovery.title");
@@ -271,6 +262,7 @@
     close.type = 'button';
     close.className = 'secondary';
     close.textContent = jvT("ui.7d9eb7acb13e");
+    close.dataset.popupDismiss = "";
     close.addEventListener('click', () => dialog.close());
     const render = () => {
       const start = recovery.recovery_action === 'start';
@@ -278,9 +270,9 @@
       const confirmPlayers = !start && recovery.confirmation_required === true;
       apply.textContent = start ? jvT("plugins.recovery.start") :
         confirmPlayers ? jvT("plugins.recovery.confirm_stop") : jvT("plugins.recovery.stop");
-      status.textContent = confirmPlayers
+      jvNotify(status, confirmPlayers ? 'error' : '', confirmPlayers
         ? jvT("plugins.recovery.players", {count: (recovery.online)}) + (recovery.players?.length ? ' ' + recovery.players.join(', ') : '')
-        : '';
+        : '');
     };
     const dismissIfStale = () => {
       if (isCurrent()) return false;
@@ -291,7 +283,7 @@
     apply.addEventListener('click', async () => {
       if (!dialog.open || busy || dismissIfStale()) return;
       busy = apply.disabled = close.disabled = true;
-      status.textContent = jvT("ui.76811ca2ebdb");
+      jvNotify(status, "busy", jvT("ui.76811ca2ebdb"));
       try {
         const body = new URLSearchParams({csrf, operation_id: operationID, restore_runtime: 'true'});
         if (recovery.recovery_action === 'stop' && recovery.confirmation_required === true) body.set('confirm_players', 'true');
@@ -308,25 +300,28 @@
         await refresh();
         if (dialog.open) dialog.close();
       } catch (error) {
-        if (!dismissIfStale()) status.textContent = error.message;
+        if (!dismissIfStale()) jvNotify(status, "error", error.message);
       } finally {
         busy = apply.disabled = close.disabled = false;
       }
     });
     details.addEventListener('click', event => { if (busy || dismissIfStale()) event.preventDefault(); });
-    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     dialog.addEventListener('close', () => {
       window.removeEventListener('justvoxel:server-selection-changed', dismissIfStale);
       dialog.remove();
     });
     window.addEventListener('justvoxel:server-selection-changed', dismissIfStale);
-    actions.append(apply, details, close);
-    dialog.append(title, description, status, actions);
+    actions.append(close, details, apply);
+    const card = document.createElement('div');
+    jvPopupFrame(card, jvPopupHeader(jvT("ui.3744cc428389"), title), actions, description, status);
+    dialog.append(card);
     render();
     document.body.appendChild(dialog);
-    dialog.showModal();
+    jvOpenPopup(dialog);
   };
   globalThis.justVoxelPluginRuntimeRecovery = {matches: matchesRecovery, open: openRecovery};
+
+  const cardOperations = new WeakMap();
 
   function initializeLiveMemory(list, cards) {
     const history = new Map();
@@ -334,14 +329,17 @@
     const format = bytes => bytes >= 1024 ** 3
       ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
       : `${Math.round(bytes / 1024 ** 2)} MB`;
-    const update = rows => {
+    const update = (rows, operations) => {
       const byID = new Map(rows.filter(row => row && /^jv-[a-z0-9]{6,12}$/.test(row.id)).map(row => [row.id, row]));
       const now = Date.now();
       for (const card of cards()) {
         const row = byID.get(card.dataset.serverId);
         const tile = card.querySelector('[data-server-ram]');
-        if (row && typeof row.state === 'string' && typeof row.state_class === 'string'
-            && typeof row.running === 'boolean' && typeof row.can_switch === 'boolean') {
+        const operation = cardOperations.get(card);
+        if (operations.has(card) && operations.get(card) === operation && !operation?.pending
+            && row && typeof row.state === 'string' && typeof row.runtime_state === 'string' && typeof row.state_class === 'string'
+            && typeof row.running === 'boolean' && typeof row.can_switch === 'boolean'
+            && typeof row.can_start === 'boolean' && typeof row.can_restart === 'boolean' && typeof row.recovery_stop === 'boolean') {
           if (['neutral', 'success', 'warning', 'error'].includes(row.card_health)) {
             for (const health of ['neutral', 'success', 'warning', 'error']) card.classList.toggle(`minecraft-server-health-${health}`, health === row.card_health);
           }
@@ -350,12 +348,24 @@
             status.textContent = jvS(row.state);
             status.className = `minecraft-server-state ${row.state_class}`;
           }
+          const configured = card.dataset.serverConfigured === 'true';
+          const recoveryStop = configured && row.recovery_stop;
           const running = card.querySelector('[data-server-running]');
           if (running) {
             running.checked = row.running;
-            running.disabled = !(row.can_switch || (card.dataset.networkMember === 'true' && row.state === 'Failed'));
+            running.disabled = !configured || !(row.can_switch || (card.dataset.networkMember === 'true' && row.can_start));
+            if (recoveryStop) running.dataset.recoveryStop = '';
+            else delete running.dataset.recoveryStop;
+            const stopSwitch = recoveryStop && row.running;
+            const label = card.querySelector('[data-server-running-label]');
+            if (label) label.textContent = stopSwitch ? jvT("ui.cae7d57bc067") : jvT("ui.06b0ab106202");
+            running.ariaLabel = stopSwitch ? jvT("ui.cae7d57bc067") : jvT("ui.17e2f3cb13b3", {name: card.dataset.serverName});
           }
-          if (tile) tile.dataset.serverState = row.state;
+          const stop = card.querySelector('[data-server-recovery-stop]');
+          if (stop) stop.hidden = !(recoveryStop && row.can_start);
+          const restart = card.querySelector('[data-server-restart]');
+          if (restart) restart.hidden = !(configured && row.can_restart);
+          if (tile) tile.dataset.serverState = row.runtime_state;
         }
         if (!tile) continue;
         const value = tile.querySelector('[data-server-ram-value]');
@@ -363,7 +373,7 @@
         const id = card.dataset.serverId;
         graph.replaceChildren();
         // Only authoritative lifecycle state can declare a stop.
-        if (tile.dataset.serverState === 'Stopped') {
+        if (tile.dataset.serverState === 'stopped') {
           value.textContent = '---';
           history.delete(id);
           continue;
@@ -393,6 +403,8 @@
       if (!list.isConnected) { clearInterval(timer); return; }
       if (pending) return;
       pending = true;
+      // A response can arrive after a control operation or a card replacement.
+      const operations = new Map(cards().map(card => [card, cardOperations.get(card)]));
       try {
         const response = await fetch('/api/minecraft/servers/live-memory', {
           credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'},
@@ -400,9 +412,9 @@
         if (!response.ok || response.redirected) throw new Error(jvT("ui.dbcb2af9750b"));
         const rows = await response.json();
         if (!Array.isArray(rows)) throw new Error(jvT("ui.a0910cc5d920"));
-        if (list.isConnected) update(rows);
+        if (list.isConnected) update(rows, operations);
       } catch (_) {
-        if (list.isConnected) update([]);
+        if (list.isConnected) update([], operations);
       } finally {
         pending = false;
         if (!list.isConnected) clearInterval(timer);
@@ -415,15 +427,16 @@
     const id = card.dataset.serverId;
     const inventory = root.querySelector('[data-server-csrf]');
     if (!inventory || !/^jv-[a-z0-9]{6,12}$/.test(id)) return;
+    const isCurrent = () => card.isConnected && card.dataset.serverId === id && !isArranging();
     const csrf = inventory.dataset.serverCsrf;
     const selected = path => path + (path.includes('?') ? '&' : '?') + new URLSearchParams({server: id});
     const settingsURL = selected('/?workspace=minecraft');
     const connectURL = selected('/minecraft/how-to-connect');
-    const feedback = (message, connect = false, review = false, warning = false) => {
+    const feedback = (message, connect = false, review = false, warning = false, pending = false) => {
       const node = root.querySelector('[data-server-feedback]');
       if (!node) return;
       node.className = warning ? 'notice warning' : 'notice error';
-      node.textContent = message;
+      jvNotify(node, pending ? 'busy' : warning ? '' : 'error', message);
       node.hidden = !message;
       if (connect || review) {
         const link = document.createElement('a');
@@ -445,16 +458,20 @@
     };
     let pending = false;
     const controls = Array.from(card.querySelectorAll('input, button'));
-    const originalDisabled = new Map(controls.map(control => [control, control.disabled]));
     const operation = async (action, {connect = false} = {}) => {
       if (pending || isArranging()) return;
       pending = true;
+      cardOperations.set(card, {pending: true});
+      const originalDisabled = new Map(controls.map(control => [control, control.disabled]));
       controls.forEach(control => { control.disabled = true; });
-      feedback('');
+      feedback(jvT("ui.3329a9bb48b9"), false, false, false, true);
       try { await action(); }
       catch (error) { feedback(error.message, connect); }
       finally {
+        const notice = root.querySelector('[data-server-feedback]');
+        if (notice?.dataset?.notification === "busy") feedback('');
         pending = false;
+        cardOperations.set(card, {pending: false});
         controls.forEach(control => { control.disabled = originalDisabled.get(control); });
       }
     };
@@ -469,7 +486,9 @@
     running?.addEventListener('change', () => {
       const requested = running.checked;
       running.checked = !requested;
-      if (!requested && card.dataset.networkMember === 'true') {
+      if (running.disabled || !isCurrent()) return;
+      const recoveryStop = !requested && Object.hasOwn(running.dataset, 'recoveryStop');
+      if (!requested && card.dataset.networkMember === 'true' && !recoveryStop) {
         feedback(jvT("ui.ceadef34e4b9"), false, false, true);
         return;
       }
@@ -481,9 +500,12 @@
             status.textContent = requested ? jvT("ui.aeed4d26bb5f") : jvT("ui.a71ee1d4ac5c");
             status.className = 'minecraft-server-state warning';
           }
-          const result = await request('/api/minecraft/servers/lifecycle', {method: "POST", body: new URLSearchParams({csrf, action: requested ? 'start' : 'stop'})}, '');
-          if (result.recovery) recovery = result.recovery;
-          else if (!result.ok) throw new Error(jvT("ui.bd44764996e3"));
+          const lifecycle = body => request('/api/minecraft/servers/lifecycle', {method: "POST", body}, '');
+          const result = recoveryStop
+            ? await globalThis.justVoxelStopServer({id, csrf, isCurrent, request: lifecycle})
+            : await lifecycle(new URLSearchParams({csrf, action: requested ? 'start' : 'stop'}));
+          if (result?.recovery) recovery = result.recovery;
+          else if (result && !result.ok) throw new Error(jvT("ui.bd44764996e3"));
         });
         if (recovery) openRecovery({recovery, id, csrf, selected, request, refresh});
       });
@@ -507,6 +529,12 @@
         });
         if (review) feedback(jvT("ui.35de87951c7e"), false, true);
       });
+    });
+    const stop = card.querySelector('[data-server-recovery-stop]');
+    stop?.addEventListener('click', () => {
+      if (stop.hidden || stop.disabled || !isCurrent()) return;
+      closeMenu();
+      operation(() => mutate(() => globalThis.justVoxelStopServer({id, csrf, isCurrent})));
     });
     card.querySelector('[data-server-restart]')?.addEventListener('click', () => {
       closeMenu();
@@ -536,7 +564,7 @@
         if (!card.isConnected || isArranging()) return;
         if (!payload.invitation) throw new Error(jvT("ui.619158e764df"));
         const dialog = document.createElement('dialog');
-        dialog.className = 'minecraft-server-invitation';
+        dialog.className = 'jv-popup minecraft-server-invitation';
         dialog.setAttribute('aria-label', jvT("ui.2614b42d8452"));
         const title = document.createElement('h2'); title.textContent = jvT("ui.2614b42d8452");
         const name = document.createElement('p'); name.textContent = payload.name;
@@ -547,19 +575,18 @@
         const actions = document.createElement('div'); actions.className = 'action-row';
         const close = document.createElement('button'); close.type = 'button'; close.className = 'secondary'; close.textContent = jvT("ui.7d9eb7acb13e");
         const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = jvT("ui.74554e40cdde");
+        close.dataset.popupDismiss = "";
         close.addEventListener('click', () => dialog.close());
         copy.addEventListener('click', async () => {
           try { await navigator.clipboard.writeText(text.value); status.textContent = jvT("ui.d249818eccab"); }
           catch (_) { status.textContent = jvT("ui.e30e3a48556a"); }
         });
-        actions.append(close, copy); dialog.append(title, name, label, status, actions);
-        dialog.addEventListener('click', event => {
-          if (event.target !== dialog) return;
-          const rect = dialog.getBoundingClientRect();
-          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-        });
+        actions.append(close, copy);
+        const popupCard = document.createElement('div');
+        jvPopupFrame(popupCard, jvPopupHeader(jvT("ui.3744cc428389"), title), actions, name, label, status);
+        dialog.append(popupCard);
         dialog.addEventListener('close', () => dialog.remove());
-        document.body.appendChild(dialog); dialog.showModal();
+        document.body.appendChild(dialog); jvOpenPopup(dialog);
       }, {connect: true});
     });
     for (const link of card.querySelectorAll('a[data-server-workspace]')) {

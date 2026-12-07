@@ -107,7 +107,11 @@ const otherOperationID = "12345678-1234-4123-8123-123456789def", otherID = "jv-f
 class Node {
   constructor(tag) { Object.assign(this, {tag, children: [], events: {}, dataset: {}, checked: false, disabled: false}); }
   addEventListener(name, fn) { this.events[name] = fn; }
-  setAttribute() {}
+  setAttribute(key, value) { (this.attrs ??= {})[key] = value; }
+  find(predicate) {
+    if (predicate(this)) return this;
+    return this.children.map(node => node.find(predicate)).find(Boolean);
+  }
   append(...nodes) { nodes.forEach(node => { node.parent = this; this.children.push(node); }); }
   appendChild(node) { this.append(node); }
   remove() { this.parent.children = this.parent.children.filter(node => node !== this); }
@@ -115,6 +119,7 @@ class Node {
   close() { this.open = false; this.events.close(); }
 }
 const document = { body: new Node("body"), createElement: tag => new Node(tag), querySelector: () => null };
+globalThis.document = document;
 const window = {addEventListener() {}, removeEventListener() {}};
 const setInterval = () => 1, clearInterval = () => {};
 const response = (status, payload) => ({ok: status < 400, status, json: async () => payload});
@@ -132,7 +137,7 @@ const fetch = async (url, options) => { requests.push([url, Object.fromEntries(o
       "[data-server-running]": running, ".minecraft-server-state": status,
       "[data-server-move-earlier]": new Node("button"), "[data-server-move-later]": new Node("button"),
     };
-    const card = {dataset: {serverId: id}, querySelectorAll: selector => selector === "input, button" ? [running] : [],
+    const card = {isConnected: true, dataset: {serverId: id}, querySelectorAll: selector => selector === "input, button" ? [running] : [],
                   querySelector: selector => selectors[selector] || null};
     const nodes = {
       ".minecraft-server-entries": {isConnected: false, querySelectorAll: () => [card]},
@@ -171,9 +176,13 @@ const fetch = async (url, options) => { requests.push([url, Object.fromEntries(o
     }
     const dialog = document.body.children[0];
     assert.equal(dialog.open, true);
-    assert.equal(dialog.children[0].textContent, "Minecraft recovery required");
-    const [apply, details, close] = dialog.children[3].children;
-    assert.equal(apply.textContent, (stop ? "Stop" : "Start") + " Minecraft and re-check");
+    assert.equal(dialog.find(node => node.tag === "h2").textContent, "Minecraft recovery required");
+    const action = (stop ? "Stop" : "Start") + " Minecraft and re-check";
+    const apply = dialog.find(node => node.tag === "button" && node.textContent === action);
+    const details = dialog.find(node => node.tag === "a");
+    const close = dialog.find(node => node.tag === "button" && node.textContent === "Close");
+    const recoveryStatus = dialog.find(node => node.attrs?.role === "status");
+    assert.equal(apply.textContent, action);
     assert.equal(details.href, "/?workspace=plugins&server=" + id);
     assert.equal(details.textContent, "Open recovery details");
     assert.equal(close.textContent, "Close");
@@ -185,7 +194,7 @@ const fetch = async (url, options) => { requests.push([url, Object.fromEntries(o
     if (scenario.startsWith("wrong ")) {
       assert.equal(dialog.open, true);
       assert.equal(apply.textContent, "Start Minecraft and re-check");
-      assert.notEqual(dialog.children[2].textContent, "");
+      assert.notEqual(recoveryStatus.textContent, "");
       assert.equal(refreshes, 1);
       assert.equal(requests.length, 2);
       close.events.click();
@@ -195,7 +204,7 @@ const fetch = async (url, options) => { requests.push([url, Object.fromEntries(o
     if (stop) {
       assert.equal(dialog.open, true);
       assert.equal(apply.textContent, "Confirm stop and re-check");
-      assert.match(dialog.children[2].textContent, /Players online \(1\).*Alex/);
+      assert.match(recoveryStatus.textContent, /Players online \(1\).*Alex/);
       assert.equal(requests.length, 2);
       await apply.events.click();
       assert.deepEqual(requests[2], ["/api/plugins/workspace/install/restore-runtime?server=" + id, {csrf: "csrf-token", operation_id: operationID, restore_runtime: "true", confirm_players: "true"}]);
@@ -220,7 +229,7 @@ func TestPluginsWorkspaceExplicitRuntimeRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(raw)
-	request := pluginScriptSection(t, script, "  const pluginRequest =", "  const pluginDiagnosticLink =")
+	request := pluginScriptSection(t, script, "  const pluginRequest =", "  const resumePluginDiagnostic =")
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const pollOperation =")
 	program := `
 const assert = require("node:assert/strict");
@@ -237,6 +246,8 @@ let operationViewID, operationIdentity, installGeneration = 1, installController
 const showPanel = () => { panel.hidden = false; panelBody.replaceChildren(); };
 const overlayHeader = value => { heading = value; };
 const panelAction = (label, click) => Object.assign(node(label), {click});
+const panelDismiss = (label = "Close", click = closePanel) => panelAction(label, click);
+const popupTitle = {set textContent(value) { heading = value; }};
 const overlayActions = (...buttons) => { footer = node(); footer.append(...buttons); return footer; };
 const text = (_, value) => node(value);
 const load = () => { loads++; }, closePanel = () => {}, pluginDiagnosticLink = () => {};
@@ -255,18 +266,24 @@ const fetch = async (url, options) => {
       [200, {operation: {...persisted, state: "resolved", status: "Verified."}}]];
     showOperation(persisted);
     assert.equal(heading, "Administrator attention required");
-    assert.equal(footer.children[0].textContent, "Re-check recovery");
-    await footer.children[0].click();
+    assert.equal(footer.children[0].textContent, "Close");
+    assert.equal(footer.children[1].textContent, "Re-check recovery");
+    const rechecking = footer.children[1].click();
+    assert.equal(footer.children[0].disabled, true);
+    await rechecking;
+    assert.equal(footer.children[0].disabled, false);
     assert.deepEqual(requests, [["/api/plugins/workspace/install/acknowledge?server=" + id, {csrf: "csrf-token", operation_id: operationID}]]);
-    assert.equal(footer.children[0].textContent, (action === "start" ? "Start" : "Stop") + " Minecraft and re-check");
+    assert.equal(footer.children[1].textContent, (action === "start" ? "Start" : "Stop") + " Minecraft and re-check");
     assert.match(panelBody.children.at(-1).textContent, action === "start" ? /was running.*currently stopped/ : /was stopped.*currently running/);
-    await footer.children[0].click();
+    const restoring = footer.children[1].click();
+    assert.equal(footer.children[0].disabled, true);
+    await restoring;
     assert.deepEqual(requests[1], ["/api/plugins/workspace/install/restore-runtime?server=" + id, {csrf: "csrf-token", operation_id: operationID, restore_runtime: "true"}]);
     if (action === "stop") {
-      assert.equal(footer.children[0].textContent, "Confirm stop and re-check");
+      assert.equal(footer.children[1].textContent, "Confirm stop and re-check");
       assert.match(panelBody.children.at(-1).textContent, /Players online \(1\).*Alex/);
       assert.equal(requests.length, 2);
-      await footer.children[0].click();
+      await footer.children[1].click();
       assert.equal(requests[2][1].confirm_players, "true");
     }
     assert.equal(loads, 1);

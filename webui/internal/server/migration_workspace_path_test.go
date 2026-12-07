@@ -107,8 +107,9 @@ func TestMigrationWorkspaceStatusAndChoiceStyling(t *testing.T) {
 	}
 	css := string(styles)
 	for _, want := range []string{
-		".migration-workspace-state.is-error",
-		".migration-workspace-state.is-info",
+		`.workspace-notification:is([data-notification="error"],[data-notification="warning"])`,
+		`.workspace-notification:is([data-notification="busy"],[data-notification="success"])`,
+		`.workspace-notification[data-notification="busy"]::before`,
 		".migration-choice:has(input:checked)",
 		".migration-choice input[type=\"radio\"]{position:absolute!important",
 		".migration-workspace-content [hidden]{display:none!important}",

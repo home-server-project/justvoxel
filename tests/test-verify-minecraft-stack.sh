@@ -12,9 +12,76 @@ require_config() { :; }
 JV_MAINTENANCE_LOCK="${DATA_PATH}/lock"
 fixture_ownership() { [[ ${OWNERSHIP_FAIL:-no} != yes ]]; }
 systemctl() { [[ ${ACTIVE:-yes} == yes ]]; }
-wait_for_rcon() { [[ ${READY:-yes} == yes ]]; }
+wait_for_rcon() {
+    [[ ${ACTIVE:-yes} == yes ]] || return 2
+    [[ ${READY:-yes} == yes ]]
+}
 sleep() { printf '%s\n' "$1" >> "${DATA_PATH}/sleeps"; }
+session_id=06cfb682ddd8af5effcb62288b093e39d047cc8d10c885c66b2b261ca76453db
+session_start="${SESSION_START:-2026-11-26T21:26:24.041767168-05:00}"
+image_id=564597b966776244baa18d71a7bcc862663879eb93f24cc610b0bb6cb07702b0
+timeout() {
+    if [[ ${3:-} == podman && ${4:-} == logs ]]; then
+        [[ $1 == --kill-after=2s && $2 == 15s ]] || return 1
+        shift 2
+        "$@" || return "$?"
+        [[ ${SESSION_LOG_TIMEOUT:-no} != yes ]] || return 124
+    else
+        command timeout "$@"
+    fi
+}
 podman() {
+    if [[ $* == 'container inspect minecraft-jv-aaaaaa' || $* == 'container inspect minecraft' ]]; then
+        [[ ${INSPECT_FAIL:-no} != yes ]] || return 125
+        if [[ -v FINAL_INSPECT_JSON ]]; then
+            if [[ -f ${DATA_PATH}/inspect-called ]]; then
+                printf '%s\n' "${FINAL_INSPECT_JSON}"
+                return
+            fi
+            touch "${DATA_PATH}/inspect-called"
+        fi
+        if [[ -v INSPECT_JSON ]]; then
+            printf '%s\n' "${INSPECT_JSON}"
+        else
+            printf '[{"Id":"%s","State":{"Status":"running","Running":true,"StartedAt":"%s","FinishedAt":"0001-01-01T00:00:00Z"},"Image":"%s"}]\n' \
+                "${session_id}" "${session_start}" "${image_id}"
+        fi
+        return
+    fi
+    if [[ $* == "inspect ${session_id} --format {{.Image}}" ]]; then
+        printf '%s\n' "${image_id}"
+        return
+    fi
+    if [[ $* == "image inspect ${image_id} --format {{.Digest}}" ]]; then
+        printf '%s\n' "${IMAGE_DIGEST:-${JV_INSTANCE_IMAGE_DIGEST}}"
+        return
+    fi
+    if [[ $1 == logs ]]; then
+        case "$*" in
+            "logs --since ${session_start} --tail 4096 ${session_id}")
+                [[ ${NORMAL_LOADER_VERIFICATION:-no} != yes ]] || return 1
+                ;;
+            "logs --since ${session_start} ${session_id}")
+                [[ ${NORMAL_LOADER_VERIFICATION:-no} == yes ]] || return 1
+                ;;
+            "logs ${session_id}")
+                [[ -v PREVIOUS_SESSION_LOG ]] || return 1
+                printf '%s\n' "${PREVIOUS_SESSION_LOG}"
+                ;;
+            *) return 1 ;;
+        esac
+        printf '%s\n' "${SESSION_LOG-Done (7.5s)! For help, type help}"
+        if [[ ${LONG_SESSION_LOG:-no} == yes ]]; then
+            awk 'BEGIN { for (i = 0; i < 5000; i++) print "[Server thread/INFO]: Later server activity" }'
+        fi
+        return
+    fi
+    [[ $1 == exec ]] || return 1
+    if [[ ${REQUIRE_SESSION_ID:-no} == yes ]]; then [[ $2 == "${session_id}" ]] || return 1; fi
+    if [[ $1 == exec && $3 == sh && $4 == -c ]]; then
+        [[ ${NO_BEDROCK_LISTENER:-no} != yes ]]
+        return
+    fi
     case "${*: -1}" in
         --json)
             printf 'probe\n' >> "${DATA_PATH}/monitor-probes"
@@ -31,7 +98,7 @@ podman() {
             printf '%s' "$((count + 1))" > "${DATA_PATH}/probes"
             if (( count < ${TRANSIENT_COUNT:-1} )); then printf '%s' "${TRANSIENT_RESPONSE:-Checking version, please wait...}"; return 0; fi
         fi; printf '%s' "${VERSION_RESPONSE:-This server is running Paper version 26.2-19-main (Implementing API version 26.2-R0.1-SNAPSHOT)}" ;;
-        plugins) case "${MINECRAFT_SERVER_TYPE:-paper}" in paper|purpur) ;; *) echo 'Unexpected plugins command' >&2; return 1 ;; esac; printf '%s' "${PLUGIN_RESPONSE:-Plugins (3): Geyser-Spigot, floodgate, ViaVersion}" ;;
+        plugins) case "${MINECRAFT_SERVER_TYPE:-paper}" in paper|purpur|pufferfish|leaf) ;; *) echo 'Unexpected plugins command' >&2; return 1 ;; esac; printf '%s' "${PLUGIN_RESPONSE:-Plugins (3): Geyser-Spigot, floodgate, ViaVersion}" ;;
         'geyser version')
             printf 'geyser\n' >> "${DATA_PATH}/geyser-probes"
             printf '%s' "${GEYSER_RESPONSE-This server is running Geyser version fixture}"
@@ -42,6 +109,7 @@ podman() {
 }
 STUB
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|^    source /usr/libexec/justvoxel/mjust/instance-context.sh$|    source ${fixture_dir}/instance-context.sh|" \
     -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership|fixture_ownership|g" \
     "${repo_root}/mjust/libexec/verify-minecraft-stack" > "${fixture_dir}/verify"
 bash "${fixture_dir}/verify" 26.2
@@ -53,6 +121,158 @@ printf 'auth-type: online\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
 if bash "${fixture_dir}/verify" 26.2; then echo 'Unverified authentication accepted' >&2; exit 1; fi
 
 MINECRAFT_SERVER_TYPE=purpur BEDROCK_ENABLED=no VERSION_RESPONSE='This server is running Purpur version 26.2-19-main' bash "${fixture_dir}/verify" 26.2
+(
+    export BEDROCK_ENABLED=no
+    verify_banner() {
+        MINECRAFT_SERVER_TYPE="$1" MINECRAFT_VERSION="$2" VERSION_RESPONSE="$3" bash "${fixture_dir}/verify"
+    }
+    verify_banner leaf 26.3 'This server is running Leaf version 26.3-39-ver/26.3@dde98e9 (2026-11-27T21:38:20Z) (Implementing API version 26.3.build.39-alpha)'
+    verify_banner pufferfish 1.21.8 'This server is running Pufferfish version 1.21.8-42-main (Implementing API version 1.21.8-R0.1-SNAPSHOT)'
+    verify_banner paper 30.7.2 'This server is running Paper version 30.7.2-81-main'
+    verify_banner purpur 28.4 'This server is running Purpur version 28.4-2660-ver/28.4'
+    verify_banner purpur 1.20.4 $'This server is running Purpur version git-Purpur-2176 (MC: 1.20.4) (Implementing API version 1.20.4-R0.1-SNAPSHOT)\nA newer build is available.'
+    verify_banner pufferfish 27.5 'This server is running Pufferfish (MC: 27.5)'
+    verify_banner paper 27.6 'This server is running Paper Minecraft version 27.6 (Implementing API version 27.6-R0.1-SNAPSHOT)'
+    verify_banner leaf LATEST 'This server is running Leaf version 28.1-44-ver/28.1'
+
+    expect_banner_failure() {
+        local diagnostic="$1" response="$2" status=0
+        verify_banner leaf 26.3 "${response}" 2>"${fixture_dir}/version-error" || status=$?
+        if [[ ${status} != 1 ]] || ! grep -Fxq "ERROR: Minecraft ${diagnostic}." "${fixture_dir}/version-error"; then
+            printf 'Unexpected verification result (%s) for %s\n' "${status}" "${response}" >&2
+            cat "${fixture_dir}/version-error" >&2
+            exit 1
+        fi
+    }
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.30-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.3-rc1-39-main'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf (MC: 26.30)'
+    expect_banner_failure 'is not running the selected server software' $'This server is running Paper version 26.3-39-main\nUpdate available: Leaf version 26.3-42-main'
+    expect_banner_failure 'is not running the selected game version' $'This server is running Leaf (MC: 26.2)\nUpdate available: Leaf version 26.3-42-main (MC: 26.3)'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main. Update available: Minecraft version 26.3 (MC: 26.3)'
+    expect_banner_failure 'is not running the selected game version' 'This server is running Leaf version 26.2-39-main (Implementing API version 26.3.build.39-alpha)'
+    expect_banner_failure 'version response could not be verified' 'This server is running Leaf (MC: 26.3'
+    expect_banner_failure 'version response could not be verified' 'This server is running Leaf version 26.3-39-main (MC: unknown)'
+    expect_banner_failure 'version response could not be verified' $'Checking for updates...\nThis server is running Leaf version 26.3-39-main'
+)
+cat > "${fixture_dir}/instance-context.sh" <<'STUB'
+jv_load_instance() {
+    [[ $1 == jv-aaaaaa ]] || return 1
+    JV_INSTANCE_ID=$1
+    JV_INSTANCE_CONTAINER=minecraft-$1
+    JV_INSTANCE_UNIT=minecraft-$1.service
+    JV_NETWORK_MEMBER=no
+}
+STUB
+printf 'auth-type: floodgate\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
+(
+    export MINECRAFT_VERSION=26.3 MINECRAFT_SERVER_TYPE=purpur
+    export VERSION_RESPONSE='This server is running Purpur version 26.3-2660 (MC: 26.3)'
+    clone_verify() { bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch-clone "$@"; }
+    BEDROCK_ENABLED=no PLUGIN_RESPONSE='Plugins (0):' clone_verify 26.3
+    BEDROCK_ENABLED=no PLUGIN_RESPONSE='Plugins (0):' clone_verify LATEST
+    if BEDROCK_ENABLED=no VERSION_RESPONSE='This server is running Purpur version 26.2-2660 (MC: 26.2)' \
+        SESSION_LOG=$'Starting minecraft server version 26.2\nDone (7.5s)! For help, type help' clone_verify LATEST; then
+        echo 'Switch accepted a session version that disagrees with the committed exact definition' >&2; exit 1
+    fi
+    BEDROCK_ENABLED=no PLUGIN_RESPONSE='Plugins (0):' \
+        VERSION_RESPONSE='This server is running Purpur version 26.3-2660-ver/26.3' clone_verify 26.3
+    BEDROCK_ENABLED=yes clone_verify 26.3
+    for plugins in 'Plugins (0):' 'Plugins (2): Geyser-Spigot, floodgate' 'Plugins (3): §cGeyser-Spigot, floodgate, ViaVersion'; do
+        if BEDROCK_ENABLED=yes PLUGIN_RESPONSE="${plugins}" clone_verify 26.3; then
+            echo 'Cross-play clone accepted an incomplete or disabled plugin stack' >&2; exit 1
+        fi
+    done
+    if BEDROCK_ENABLED=yes NO_BEDROCK_LISTENER=yes clone_verify 26.3; then
+        echo 'Switch accepted a cross-play stack without its UDP listener' >&2; exit 1
+    fi
+    if BEDROCK_ENABLED=yes GEYSER_RESPONSE='Unknown command' clone_verify 26.3; then
+        echo 'Cross-play clone accepted an invalid Geyser version response' >&2; exit 1
+    fi
+    for failure in 'ACTIVE=no' 'READY=no' 'LIST_FAIL=yes' \
+        'VERSION_RESPONSE=This server is running Purpur (MC: 26.30)' \
+        'VERSION_RESPONSE=This server is running Paper (MC: 26.3) compatible with Purpur'; do
+        if env BEDROCK_ENABLED=no "${failure}" bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch-clone 26.3; then
+            echo "Invalid Java-only clone runtime accepted: ${failure}" >&2; exit 1
+        fi
+    done
+)
+# The Podman 6.1.4 inspect array uses an RFC3339Nano string under State.
+(
+    export MINECRAFT_SERVER_TYPE=vanilla MINECRAFT_VERSION=26.3 BEDROCK_ENABLED=no REQUIRE_SESSION_ID=yes
+    export MONITOR_RESPONSE='{"host":"localhost","port":25565,"server_info":{"version":{"name":"26.3","protocol":776},"players":{"max":1,"online":0}}}'
+    printf -v digest 'sha256:%064d' 1
+    export JV_INSTANCE_IMAGE_DIGEST="${digest}"
+    verify_switch() { bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch 26.3; }
+    expect_switch_failure() {
+        local expected="$1" status=0
+        shift
+        rm -f "${DATA_PATH}/inspect-called"
+        env "$@" bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch 26.3 || status=$?
+        if [[ ${status} != "${expected}" ]]; then
+            echo "Expected Switch verification exit ${expected}, got ${status}" >&2
+            exit 1
+        fi
+    }
+    for started in '2026-11-26T21:26:24.041767168-05:00' '2026-11-27T02:26:24Z' \
+        '2026-11-27T02:26:24.1Z' '2026-11-27T02:26:24.041+00:00'; do
+        SESSION_START="${started}" verify_switch
+    done
+
+    id=06cfb682ddd8af5effcb62288b093e39d047cc8d10c885c66b2b261ca76453db
+    replacement=af45ca8e00194d6e94b323c069a9f99c200ec93f8afd948c5b900dd88ce31dbe
+    started='2026-11-26T21:26:24.041767168-05:00'
+    inspect_record() {
+        printf '{"Id":"%s","State":{"Running":%s,"StartedAt":"%s"}}' "$1" "$2" "$3"
+    }
+    record="$(inspect_record "${id}" true "${started}")"
+    expect_switch_failure 43 "FINAL_INSPECT_JSON=[$(inspect_record "${replacement}" true "${started}")]"
+    expect_switch_failure 43 "FINAL_INSPECT_JSON=[$(inspect_record "${id}" true '2026-11-26T21:26:25.041767168-05:00')]"
+    expect_switch_failure 43 "FINAL_INSPECT_JSON=[$(inspect_record "${id}" false "${started}")]"
+    MINECRAFT_SERVER_TYPE=spigot VERSION_RESPONSE='This server is running CraftBukkit version fixture-Spigot-build (MC: 26.3)' \
+        verify_switch
+    expect_switch_failure 43 MINECRAFT_SERVER_TYPE=spigot \
+        'VERSION_RESPONSE=This server is running CraftBukkit version fixture-Spigot-build (MC: 26.3)' \
+        "FINAL_INSPECT_JSON=[$(inspect_record "${replacement}" true "${started}")]"
+    expect_switch_failure 41 INSPECT_FAIL=yes
+    expect_switch_failure 51 ACTIVE=no
+    expect_switch_failure 49 READY=no
+    for invalid in 'not JSON' '[]' "[${record},${record}]" "[${record}] [${record}]" \
+        "[$(inspect_record "${id}" false "${started}")]"; do
+        expect_switch_failure 41 "INSPECT_JSON=${invalid}"
+    done
+    expect_switch_failure 41 'FINAL_INSPECT_JSON=not JSON'
+    expect_switch_failure 42 "INSPECT_JSON=[{\"Id\":\"${id}\",\"State\":{\"Running\":true}}]"
+    expect_switch_failure 42 "FINAL_INSPECT_JSON=[{\"Id\":\"${id}\",\"State\":{\"Running\":true}}]"
+    expect_switch_failure 42 "INSPECT_JSON=[$(inspect_record "${id:0:12}" true "${started}")]"
+    for invalid in '' '2026-11-26 21:26:24.041767168 -0500 EST' '2026-02-30T21:26:24Z' \
+        '2026-11-26T21:26:24' '2026-11-26T21:26:24-0500' '0001-01-01T00:00:00Z'; do
+        expect_switch_failure 42 "INSPECT_JSON=[$(inspect_record "${id}" true "${invalid}")]"
+    done
+    expect_switch_failure 44 SESSION_LOG=
+    printf -v wrong_digest 'sha256:%064d' 2
+    expect_switch_failure 45 "IMAGE_DIGEST=${wrong_digest}"
+    expect_switch_failure 46 MONITOR_FAIL=yes
+    expect_switch_failure 47 'MONITOR_RESPONSE={"server_info":{"version":{"name":"26.2"}}}'
+    expect_switch_failure 49 LIST_FAIL=yes
+)
+# Copied latest.log may describe an earlier successful session. Only the
+# selected active container's new session can prove this startup.
+mkdir -p "${DATA_PATH}/logs"
+printf '%s\n' 'Loading Minecraft 26.3 with Fabric Loader 0.18.4' 'Done (3.0s)! For help, type help' > "${DATA_PATH}/logs/latest.log"
+(
+    export MINECRAFT_SERVER_TYPE=fabric MINECRAFT_VERSION=26.3 MINECRAFT_LOADER_VERSION=0.18.4 BEDROCK_ENABLED=no
+    export MONITOR_RESPONSE='{"server_info":{"version":{"name":"26.3"}}}'
+    export SESSION_LOG=$'Loading Minecraft 26.3 with Fabric Loader 0.18.4\nDone (3.0s)! For help, type help'
+    bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch 26.3
+    for stale in '' 'Done (3.0s)! For help, type help' $'Loading Minecraft 26.3 with Fabric Loader 0.18.40\nDone (3.0s)! For help, type help'; do
+        rm -f "${DATA_PATH}/monitor-probes"
+        if SESSION_LOG="${stale}" bash "${fixture_dir}/verify" --instance jv-aaaaaa --switch 26.3; then
+            echo 'Switch used copied or nonmatching startup evidence' >&2; exit 1
+        fi
+    done
+)
 MINECRAFT_SERVER_TYPE=vanilla BEDROCK_ENABLED=no MONITOR_RESPONSE='{"server_info":{"version":{"name":"26.2"}}}' bash "${fixture_dir}/verify" 26.2
 for response in '{"server_info":{"version":{"name":"26.3"}}}' '{}' 'not JSON'; do
     if MINECRAFT_SERVER_TYPE=vanilla BEDROCK_ENABLED=no MONITOR_RESPONSE="${response}" bash "${fixture_dir}/verify" 26.2; then
@@ -151,6 +371,8 @@ if MINECRAFT_SERVER_TYPE=spigot BEDROCK_ENABLED=no \
     echo 'Spigot accepted another implementation' >&2; exit 1
 fi
 mkdir -p "${DATA_PATH}/logs"
+export NORMAL_LOADER_VERIFICATION=yes REQUIRE_SESSION_ID=yes
+: > "${DATA_PATH}/logs/latest.log"
 for software in forge neoforge fabric quilt; do
     loader=0.16.10
     case "${software}" in
@@ -159,9 +381,10 @@ for software in forge neoforge fabric quilt; do
         forge) marker="Forge mod loading, version ${loader}, for MC 1.21.1" ;;
         neoforge) marker="NeoForge mod loading, version ${loader}, for MC 1.21.1" ;;
     esac
-    printf '[main/INFO]: %s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
+    export SESSION_LOG="[main/INFO]: ${marker}"
+    printf '%s\n' "${SESSION_LOG}" > "${DATA_PATH}/logs/archived.log"
     MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
-        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1
+        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" --instance jv-aaaaaa 1.21.1
     # RCON is already ready, but status can lag behind mod-loader startup.
     rm -f "${DATA_PATH}/monitor-probes" "${DATA_PATH}/sleeps"
     READY=yes MONITOR_FAILURES=2 MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
@@ -196,12 +419,41 @@ for software in forge neoforge fabric quilt; do
         MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.10"}}}' bash "${fixture_dir}/verify" 1.21.1; then
         echo 'Wrong game version accepted' >&2; exit 1
     fi
-    printf 'Loading Minecraft 1.21.1 with Another Loader %s\n' "${loader}" > "${DATA_PATH}/logs/latest.log"
-    if MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
-        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1; then
-        echo 'Wrong loader implementation accepted' >&2; exit 1
-    fi
+    for evidence in '' "${marker/1.21.1/1.21.10}" "Loading Minecraft 1.21.1 with Another Loader ${loader}"; do
+        if SESSION_LOG="${evidence}" MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
+            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1; then
+            echo "Invalid ${software} startup evidence accepted: ${evidence}" >&2; exit 1
+        fi
+    done
 done
+(
+    export MINECRAFT_SERVER_TYPE=fabric MINECRAFT_VERSION=26.3 MINECRAFT_LOADER_VERSION=0.20.1 BEDROCK_ENABLED=no
+    export MONITOR_RESPONSE='{"server_info":{"version":{"name":"26.3"}}}'
+    export SESSION_LOG='[23:54:55] [main/INFO]: Loading Minecraft 26.3 with Fabric Loader 0.20.1'
+    export SESSION_START='2026-11-26T18:54:15.041767168-05:00'
+    verify_fabric() { bash "${fixture_dir}/verify" --instance jv-aaaaaa; }
+    LONG_SESSION_LOG=yes verify_fabric
+    # A matching line retained by Podman from a prior start cannot prove this session.
+    printf '%s\n' "${SESSION_LOG}" > "${DATA_PATH}/logs/latest.log"
+    if PREVIOUS_SESSION_LOG="${SESSION_LOG}" SESSION_LOG= verify_fabric; then
+        echo 'Previous-session Fabric startup evidence accepted' >&2; exit 1
+    fi
+    : > "${DATA_PATH}/logs/latest.log"
+    for failure in SESSION_LOG_TIMEOUT=yes LIST_FAIL=yes SESSION_START='invalid'; do
+        if env "${failure}" bash "${fixture_dir}/verify" --instance jv-aaaaaa; then
+            echo "Fabric verification accepted ${failure}" >&2; exit 1
+        fi
+    done
+    id=06cfb682ddd8af5effcb62288b093e39d047cc8d10c885c66b2b261ca76453db
+    replacement=af45ca8e00194d6e94b323c069a9f99c200ec93f8afd948c5b900dd88ce31dbe
+    for final in "${id}|2026-11-26T18:54:16.041767168-05:00" "${replacement}|${SESSION_START}"; do
+        IFS='|' read -r final_id final_start <<< "${final}"
+        rm -f "${DATA_PATH}/inspect-called"
+        if FINAL_INSPECT_JSON="[{\"Id\":\"${final_id}\",\"State\":{\"Running\":true,\"StartedAt\":\"${final_start}\"}}]" verify_fabric; then
+            echo 'Fabric verification accepted a container restart or replacement' >&2; exit 1
+        fi
+    done
+)
 # Geyser mod commands can succeed with empty or nonstandard RCON responses.
 for software in fabric neoforge; do
     platform=Geyser-Fabric
@@ -213,14 +465,13 @@ for software in fabric neoforge; do
     mkdir -p "${DATA_PATH}/config/${platform}"
     verify_crossplay_mod() {
         env JV_INSTANCE_ID=jv-aaaaaa MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION=0.16.10 BEDROCK_ENABLED=yes \
-            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' GEYSER_RESPONSE= \
+            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' GEYSER_RESPONSE= SESSION_LOG="${marker}" \
             "$@" bash "${fixture_dir}/verify" "${verify_args[@]}" 1.21.1
     }
     for mode in normal content-install; do
         verify_args=()
         if [[ ${mode} == content-install ]]; then verify_args=(--content-install); fi
         printf 'auth-type: floodgate\n' > "${DATA_PATH}/config/${platform}/config.yml"
-        printf '%s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
         for response in '' 'Información del puente: edición actual'; do
             rm -f "${DATA_PATH}/geyser-probes"
             verify_crossplay_mod "GEYSER_RESPONSE=${response}"
@@ -233,54 +484,85 @@ for software in fabric neoforge; do
         for failure in 'OWNERSHIP_FAIL=yes' 'ACTIVE=no' 'READY=no' 'LIST_FAIL=yes' 'MINECRAFT_LOADER_VERSION=wrong' 'MONITOR_RESPONSE={"server_info":{"version":{"name":"1.21.2"}}}'; do
             if verify_crossplay_mod "${failure}"; then echo "Invalid ${software} ${mode} runtime accepted: ${failure}" >&2; exit 1; fi
         done
-        printf 'Another Loader 0.16.10\n' > "${DATA_PATH}/logs/latest.log"
-        if verify_crossplay_mod; then echo "Wrong ${software} ${mode} loader marker accepted" >&2; exit 1; fi
-        printf '%s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
+        if verify_crossplay_mod 'SESSION_LOG=Another Loader 0.16.10'; then
+            echo "Wrong ${software} ${mode} loader marker accepted" >&2; exit 1
+        fi
         printf 'auth-type: online\n' > "${DATA_PATH}/config/${platform}/config.yml"
         if verify_crossplay_mod; then echo "Wrong ${software} ${mode} auth config accepted" >&2; exit 1; fi
     done
 done
-# Enrollment overrides saved standalone cross-play settings for Paper/Purpur.
-for software in paper purpur; do
+unset SESSION_LOG NORMAL_LOADER_VERIFICATION REQUIRE_SESSION_ID
+# Enrollment overrides saved standalone cross-play settings for Paper-family servers.
+for software in paper purpur pufferfish leaf; do
+    case "${software}" in
+        pufferfish)
+            game_version=1.21.10
+            version_response='This server is running Pufferfish version 1.21.10-39-HEAD@b98b265'
+            network_plugins=$'Server Plugins (4):\nChunky, floodgate, ViaBackwards, ViaVersion'
+            ;;
+        leaf)
+            game_version=1.21.11
+            version_response='This server is running Leaf version 1.21.11-185-ver/1.21.11@be0714f'
+            network_plugins=$'Server Plugins (3):\nfloodgate, ViaBackwards, ViaVersion'
+            ;;
+        *)
+            game_version=26.2
+            version_response="This server is running ${software^} version 26.2-19-main"
+            network_plugins='Plugins (3): floodgate, ViaBackwards, ViaVersion'
+            ;;
+    esac
     for bedrock in yes no; do
         rm -f "${DATA_PATH}/geyser-probes"
         # No standalone Geyser config exists, and a Geyser command would fail.
         rm -f "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
         JV_NETWORK_MEMBER=yes BEDROCK_ENABLED="${bedrock}" MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            PLUGIN_RESPONSE='Plugins (3): floodgate, ViaBackwards, ViaVersion' GEYSER_RESPONSE='Unknown command' bash "${fixture_dir}/verify" 26.2
-        [[ ! -e ${DATA_PATH}/geyser-probes ]]
-        for plugins in 'Plugins: Geyser-Spigot, floodgate, ViaVersion' 'Plugins: ViaVersion' 'Plugins: §cfloodgate, ViaVersion' 'Plugins: floodgate'; do
+            VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${network_plugins}" GEYSER_FAIL=yes \
+            bash "${fixture_dir}/verify" "${game_version}"
+        for invalid in \
+            'Plugins: Geyser-Spigot, floodgate, ViaVersion|Backend Geyser must be absent while enrolled in Minecraft Network.' \
+            'Plugins: ViaVersion|Network Floodgate could not be verified.' \
+            'Plugins: §cfloodgate, ViaVersion|Network Floodgate could not be verified.' \
+            'Plugins: floodgate|ViaVersion could not be verified.'; do
+            IFS='|' read -r plugins diagnostic <<< "${invalid}"
             if JV_NETWORK_MEMBER=yes BEDROCK_ENABLED="${bedrock}" MINECRAFT_SERVER_TYPE="${software}" \
-                VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-                PLUGIN_RESPONSE="${plugins}" bash "${fixture_dir}/verify" 26.2; then
-                echo "Invalid Network member accepted: ${plugins}" >&2; exit 1
+                VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${plugins}" GEYSER_FAIL=yes \
+                bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/network-error"; then
+                echo "${software} accepted invalid Network plugins: ${plugins}" >&2; exit 1
             fi
+            grep -Fxq "ERROR: ${diagnostic}" "${fixture_dir}/network-error"
         done
+        [[ ! -e ${DATA_PATH}/geyser-probes ]]
     done
-    # Standalone retains both plugin requirements and Geyser/config verification.
+    # Standalone retains the plugin requirements and Geyser/config verification.
     printf 'auth-type: floodgate\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
     JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-        VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" bash "${fixture_dir}/verify" 26.2
+        VERSION_RESPONSE="${version_response}" bash "${fixture_dir}/verify" "${game_version}"
+    grep -Fxq 'geyser' "${DATA_PATH}/geyser-probes"
     for response in '' 'Información del puente: edición actual' 'Geyser version: Unknown command'; do
         if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            GEYSER_RESPONSE="${response}" bash "${fixture_dir}/verify" 26.2 2>"${fixture_dir}/geyser-error"; then
+            VERSION_RESPONSE="${version_response}" GEYSER_RESPONSE="${response}" \
+            bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/geyser-error"; then
             echo "${software} accepted an invalid Geyser response" >&2; exit 1
         fi
         grep -Fxq 'ERROR: Geyser version response could not be verified.' "${fixture_dir}/geyser-error"
     done
-    for plugins in 'Plugins: floodgate, ViaVersion' 'Plugins: Geyser-Spigot, ViaVersion'; do
+    for plugins in 'Plugins: floodgate, ViaVersion' 'Plugins: Geyser-Spigot, ViaVersion' 'Plugins: Geyser-Spigot, floodgate'; do
         if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            PLUGIN_RESPONSE="${plugins}" bash "${fixture_dir}/verify" 26.2; then
+            VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${plugins}" \
+            bash "${fixture_dir}/verify" "${game_version}"; then
             echo 'Standalone cross-play requirements weakened' >&2; exit 1
         fi
     done
+    printf 'auth-type: online\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
+    if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" VERSION_RESPONSE="${version_response}" \
+        bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/geyser-error"; then
+        echo "${software} accepted invalid standalone Geyser authentication" >&2; exit 1
+    fi
+    grep -Fxq 'ERROR: Geyser Floodgate authentication could not be verified.' "${fixture_dir}/geyser-error"
     rm -f "${DATA_PATH}/geyser-probes" "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
     JV_NETWORK_MEMBER=no BEDROCK_ENABLED=no MINECRAFT_SERVER_TYPE="${software}" \
-        VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-        PLUGIN_RESPONSE='Plugins: ViaVersion' bash "${fixture_dir}/verify" 26.2
+        VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE='Plugins: ViaVersion' \
+        bash "${fixture_dir}/verify" "${game_version}"
     [[ ! -e ${DATA_PATH}/geyser-probes ]]
 done
 

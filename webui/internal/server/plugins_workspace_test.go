@@ -204,7 +204,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		t.Fatal("compact plugin renderers missing")
 	}
 	info := behavior[start:project]
-	for _, want := range []string{`card.tabIndex = 0`, `card.setAttribute("role", "button")`, `card.setAttribute("aria-haspopup", "dialog")`, `card.setAttribute("aria-controls", "plugins-overlay")`, `event.key === "Enter" || event.key === " "`, `node.classList.toggle("is-selected", node === card)`, `card.addEventListener("click", open)`, "showPanel(`Info for ${name}`, true)", `renderInfo();`, `overlayActions(...actions, panelAction("Close", closePanel))`, `"plugins-icon-tile"`, `header.append(identityTile(name, projectID, iconURL, source), copy)`} {
+	for _, want := range []string{`card.tabIndex = 0`, `card.setAttribute("role", "button")`, `card.setAttribute("aria-haspopup", "dialog")`, `card.setAttribute("aria-controls", "plugins-overlay")`, `event.key === "Enter" || event.key === " "`, `node.classList.toggle("is-selected", node === card)`, `card.addEventListener("click", open)`, "showPanel(`Info for ${name}`)", `renderInfo();`, `overlayActions(panelDismiss(), ...actions)`, `"plugins-icon-tile"`, `header.append(identityTile(name, projectID, iconURL, source), copy)`} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("whole-card overlay behavior missing %s", want)
 		}
@@ -238,7 +238,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		}
 	}
 	style := string(css)
-	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `grid-template-columns:minmax(0,1fr)`, `@container(min-width:580px){.plugins-results{grid-template-columns:repeat(2,minmax(0,1fr))}}`, `@container(min-width:860px){.plugins-results{grid-template-columns:repeat(3,minmax(0,1fr))}}`, `@container(min-width:1140px){.plugins-results{grid-template-columns:repeat(4,minmax(0,1fr))}}`, `@container(min-width:1420px){.plugins-results{grid-template-columns:repeat(5,minmax(0,1fr))}}`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `max-width:1800px`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.plugins-overlay-actions{display:flex;flex-wrap:wrap;`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
+	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `grid-template-columns:minmax(0,1fr)`, `@container(min-width:580px){.plugins-results{grid-template-columns:repeat(2,minmax(0,1fr))}}`, `@container(min-width:860px){.plugins-results{grid-template-columns:repeat(3,minmax(0,1fr))}}`, `@container(min-width:1140px){.plugins-results{grid-template-columns:repeat(4,minmax(0,1fr))}}`, `@container(min-width:1420px){.plugins-results{grid-template-columns:repeat(5,minmax(0,1fr))}}`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `max-width:1800px`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.jv-popup .jv-popup-actions {`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("compact workspace styling missing %s", want)
 		}
@@ -267,15 +267,15 @@ func TestPluginsWorkspaceBoundedOverlay(t *testing.T) {
 		t.Fatal("plugin workspace missing")
 	}
 	behavior := string(script)[start:end]
-	for _, want := range []string{`panel.id = "plugins-overlay"`, `panel.setAttribute("aria-modal", "true")`, `panel.tabIndex = -1`, `workspaceShell.inert = true`, `workspaceShell.inert = false`, `returnFocus?.isConnected`, `event.key === "Escape"`, `event.key === "Tab"`, `focusedLabel`, `status.setAttribute("role", "status")`} {
+	for _, want := range []string{`panel.id = "plugins-overlay"`, `panel.setAttribute("aria-labelledby", popupTitle.id)`, `popupTitle.tabIndex = -1`, `workspaceShell.inert = true`, `workspaceShell.inert = false`, `returnFocus?.isConnected`, `jvOpenPopup(panel)`, `jvPopupFrame(popupCard, popupHeading, panelFooter)`, `focusedLabel`, `status.setAttribute("role", "status")`} {
 		if !strings.Contains(behavior, want) {
 			t.Fatalf("overlay contract missing %s", want)
 		}
 	}
-	if strings.Count(behavior, `panel.setAttribute("role", "dialog")`) != 1 {
+	if strings.Count(behavior, `const panel = document.createElement("dialog")`) != 1 {
 		t.Fatal("Info and installation must share one overlay")
 	}
-	for _, want := range []string{`.plugins-install-panel{position:absolute;inset:0`, `width:min(100%,760px);max-height:100%`, `min-width:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:.75rem;`} {
+	for _, want := range []string{`.plugins-install-content{container-type:inline-size}`, `dialog.jv-popup {`, `.jv-popup-body {`} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("bounded overlay style missing %s", want)
 		}
@@ -547,7 +547,7 @@ func TestPluginsAdditionalInfoAndStructuredInstallPresentation(t *testing.T) {
 		}
 	}
 	helpers := script[:project]
-	for _, want := range []string{`"plugins-overlay-header"`, `"plugins-overlay-identity"`, `identity.append(identityTile(name, projectID, iconURL, source), text("h3", name))`, `["required", "Required"]`, `["optional", "Optional"]`, `["incompatible", "Incompatible"]`, `["other", "Embedded / other"]`, `dependency.name || dependency.title || dependency.file_name`, `plugins-dependency-ids`} {
+	for _, want := range []string{`"plugins-overlay-header"`, `"plugins-overlay-identity"`, `identity.append(identityTile(name, projectID, iconURL, source))`, `["required", "Required"]`, `["optional", "Optional"]`, `["incompatible", "Incompatible"]`, `["other", "Embedded / other"]`, `dependency.name || dependency.title || dependency.file_name`, `plugins-dependency-ids`} {
 		if !strings.Contains(helpers, want) {
 			t.Fatal("overlay header or dependency grouping missing", want)
 		}
@@ -720,7 +720,7 @@ func TestPluginsWorkspaceSharedSameOriginLogoAndFallback(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`identity.append(identityTile(name, projectID, iconURL, source), text("h3", name))`,
+		`identity.append(identityTile(name, projectID, iconURL, source))`,
 		`header.append(identityTile(name, projectID, iconURL, source), copy)`,
 		`const iconProjectID = ["Modrinth", "Hangar", "CurseForge"].includes(project.source) ? project.project_id : undefined;`,
 		`overlayHeader(project.title, project.description, identityBadges, iconProjectID, project.installed && !managed ? installedStatus() : null, project.icon_url || "", project.source)`,
@@ -1038,37 +1038,27 @@ func TestPluginCorrectionReviewAndCursorStructure(t *testing.T) {
 			t.Fatal("rejected behavior remains", forbidden)
 		}
 	}
-	for _, want := range []string{`pageCursors = [firstCursor()]`, `previous.disabled = pageIndex === 0`, `next.disabled = !nextCursor`, `nextCursor = payload.next_cursor`, `pageCursors[pageIndex + 1] = nextCursor`, `cursor = pageCursors[--pageIndex]`, `const currentPage = pageIndex + 1`, `resetCursors();`, `form.elements.q.addEventListener("input"`, `readOnlyReview("The publisher lists Paper support, but this JAR is not a direct Paper/Bukkit plugin. It may require an external loader or a different installation path, so JustVoxel will not place it in the plugins directory.")`, `renderInfo();`, `"Supported platforms"`, `"Supported versions"`, `versions.join(" / ")`, `"plugins-publisher-dependency-row"`, `values.join(" / ")`, `text("li", artifact.filename, "plugins-file-row")`, `readableSize(artifact.size)`, `overlayActions(panelAction("Done", closePanel, true))`, `overlayActions(panelAction("Close", closePanel))`} {
+	for _, want := range []string{`pageCursors = [firstCursor()]`, `previous.disabled = pageIndex === 0`, `next.disabled = !nextCursor`, `nextCursor = payload.next_cursor`, `pageCursors[pageIndex + 1] = nextCursor`, `cursor = pageCursors[--pageIndex]`, `const currentPage = pageIndex + 1`, `resetCursors();`, `form.elements.q.addEventListener("input"`, `readOnlyReview("The publisher lists Paper support, but this JAR is not a direct Paper/Bukkit plugin. It may require an external loader or a different installation path, so JustVoxel will not place it in the plugins directory.")`, `renderInfo();`, `"Supported platforms"`, `"Supported versions"`, `versions.join(" / ")`, `"plugins-publisher-dependency-row"`, `values.join(" / ")`, `text("li", artifact.filename, "plugins-file-row")`, `readableSize(artifact.size)`, `overlayActions(panelDismiss("Done"))`, `overlayActions(panelDismiss())`} {
 		if !strings.Contains(script, want) {
 			t.Fatal("correction missing", want)
 		}
 	}
 	reviewStart, reviewEnd := strings.Index(script, "  const reviewPlugin ="), strings.Index(script, "  const resumePluginInstall =")
 	review := script[reviewStart:reviewEnd]
-	if strings.Contains(review, `panelAction("Cancel"`) {
-		t.Fatal("installation correction review must retain its existing close actions")
-	}
-	identity := strings.Index(review, `overlayHeader(plan.project_name`)
 	install := strings.Index(review, `panelAction("Install"`)
+	identity := strings.Index(review, `overlayHeader(plan.project_name`)
+	footer := strings.Index(review, `overlayActions(panelDismiss("Cancel"), install)`)
 	about := strings.Index(review, `overlaySection("About this version")`)
-	if identity < 0 || install <= identity || about <= install {
-		t.Fatal("Install must be passed to the identity header before details")
-	}
-	headerEnd := strings.Index(review[identity:], "\n") + identity
-	if headerEnd < install || !strings.Contains(review[identity:headerEnd], `plan.project_id, install = panelAction("Install", () => applyPlugin(plan, project, uploads))`) {
-		t.Fatal("Install must be the optional action passed within overlayHeader")
-	}
-	if strings.Count(review, `panelAction("Install"`) != 1 || strings.Contains(review, `overlayActions(panelAction("Install"`) {
-		t.Fatal("Install must only appear in the successful identity header")
-	}
-	if strings.Index(review, `pluginRequest("install/plan"`) >= install {
-		t.Fatal("Install shown before plan review")
+	plan := strings.Index(review, `pluginRequest("install/plan"`)
+	if plan < 0 || install <= plan || identity <= install || footer <= identity || about <= footer ||
+		strings.Count(review, `panelAction("Install"`) != 1 {
+		t.Fatal("only a successful reviewed plan may expose Install, after Cancel in the shared footer")
 	}
 	css, err := englishPresentationAsset("static/app.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`.plugins-overlay-actions{display:flex;flex-wrap:wrap;justify-content:flex-end`, `.plugins-file-row{display:flex;align-items:baseline;justify-content:space-between`, `.plugins-info-row{display:flex;align-items:baseline`, `width:min(100%,760px);max-height:100%;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:.75rem;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`, `.plugins-info-row dt{flex:none}`, `.plugins-publisher-dependency-row{display:flex;align-items:baseline;gap:.65rem;margin:.15rem 0}`, `@container(max-width:700px){.plugins-search-filters{flex-wrap:wrap}.plugins-file-row{flex-wrap:wrap}.plugins-publisher-dependency-row{flex-wrap:wrap}}`, `@container(max-width:450px){.plugins-info-row{flex-wrap:wrap}.plugins-info-row dt{flex-basis:100%}}`} {
+	for _, want := range []string{`.jv-popup .jv-popup-actions {`, `.plugins-file-row{display:flex;align-items:baseline;justify-content:space-between`, `.plugins-info-row{display:flex;align-items:baseline`, `.jv-popup-body {`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`, `.plugins-info-row dt{flex:none}`, `.plugins-publisher-dependency-row{display:flex;align-items:baseline;gap:.65rem;margin:.15rem 0}`, `@container(max-width:700px){.plugins-search-filters{flex-wrap:wrap}.plugins-file-row{flex-wrap:wrap}.plugins-publisher-dependency-row{flex-wrap:wrap}}`, `@container(max-width:450px){.plugins-info-row{flex-wrap:wrap}.plugins-info-row dt{flex-basis:100%}}`} {
 		if !strings.Contains(string(css), want) {
 			t.Fatal("compact overlay rule missing", want)
 		}
@@ -1165,7 +1155,7 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
         if (current !== generation) return;
         if (!pluginInventorySafe(installation.operation)) {
           resumeActiveOperation(installation.operation, installGeneration);
-          state.textContent = "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.";
+          jvNotify(state, "", "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.");
           inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
           return;
         }
@@ -1187,8 +1177,8 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`const refreshWorkspace = () => globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
-    .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) state.textContent = error.message; });`,
+		`return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
+      .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });`,
 		`pluginsDialog.querySelector("[data-plugins-refresh]").addEventListener("click", refreshWorkspace)`,
 		`pluginsDialog.querySelectorAll("[data-plugins-tab]").forEach((button) => button.addEventListener("click"`,
 		`setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }`,
@@ -1201,7 +1191,7 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
 
 func TestPluginsInstalledUnresolvedOperationSurfacesExistingRecovery(t *testing.T) {
 	script := pluginWorkspaceScript(t)
-	settled := pluginScriptSection(t, script, "  const pluginOperationSettled =", "  let overlayDismissible =")
+	settled := pluginScriptSection(t, script, "  const pluginOperationSettled =", "  const stopPolling =")
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const pollOperation =")
 	resume := pluginScriptSection(t, script, "  const resumeActiveOperation =", "  const blockPluginInstall =")
 	loader := pluginScriptSection(t, script, "  const load =", "  const discoverCapacity =")
@@ -1218,6 +1208,8 @@ let operationViewID = null, operationIdentity = null, heading = "";
 const showPanel = () => { panel.hidden = false; panelBody.children = []; };
 const overlayHeader = value => { heading = value; };
 const panelAction = (label,click) => Object.assign(text("button",label),{click});
+const panelDismiss = (label = "Close", click = closePanel) => panelAction(label, click);
+const popupTitle = {set textContent(value) { heading = value; }};
 const overlayActions = (...buttons) => panelBody.append(...buttons);
 const closePanel = () => { panel.hidden = true; };
 const pluginDiagnosticLink = () => {};
@@ -1282,7 +1274,7 @@ func TestPluginsWorkspaceVMCorrectionHeaderButtonsAndBackdrop(t *testing.T) {
 		return script[a:b]
 	}
 	header := between("  const overlayHeader =", "  const overlaySection =")
-	for _, want := range []string{`projectID, action = null`, `identity.append(identityTile(name, projectID, iconURL, source), text("h3", name));`, `if (action) identity.append(action);`, `header.append(identity);`} {
+	for _, want := range []string{`projectID, action = null`, `identity.append(identityTile(name, projectID, iconURL, source));`, `if (action) identity.append(action);`, `header.append(identity);`} {
 		if !strings.Contains(header, want) {
 			t.Fatal("shared top identity action missing", want)
 		}
@@ -1294,34 +1286,29 @@ func TestPluginsWorkspaceVMCorrectionHeaderButtonsAndBackdrop(t *testing.T) {
 	if strings.Contains(info, `panelAction("Install"`) || strings.Contains(info, `applyPlugin(`) {
 		t.Fatal("read-only information exposes Install")
 	}
-	for _, want := range []string{`showPanel(project.title, true)`, `renderInfo();`, `overlayActions(panelAction("Close", closePanel))`} {
+	for _, want := range []string{`showPanel(project.title)`, `renderInfo();`, `overlayActions(panelDismiss())`} {
 		if !strings.Contains(info, want) {
 			t.Fatal("read-only view missing", want)
 		}
 	}
-	panel := between("  let operationIdentity =", "  const panelAction =")
-	for _, want := range []string{`let overlayDismissible = false`, `dismissible = false`, `overlayDismissible = dismissible`, `overlayDismissible = false`, `returnFocus?.isConnected`, `returnFocus.focus()`} {
+	panel := between("  let operationIdentity =", "  const pluginAction =")
+	for _, want := range []string{`jvOpenPopup(panel)`, `button.dataset.popupDismiss = ""`, `returnFocus?.isConnected`, `returnFocus.focus()`} {
 		if !strings.Contains(panel, want) {
-			t.Fatal("overlay state/focus missing", want)
+			t.Fatal("shared popup state or focus missing", want)
 		}
 	}
-	click := between(`  panel.addEventListener("click"`, `  panel.addEventListener("keydown"`)
-	if !strings.Contains(click, `if (event.target === panel && overlayDismissible) closePanel();`) || strings.Count(click, "closePanel()") != 1 || strings.Contains(click, "contains(") || strings.Contains(click, "closest(") {
-		t.Fatal("backdrop must require direct target and dismissible state")
-	}
-	for _, want := range []string{"showPanel(`Info for ${name}`, true)", `event.key === "Escape"`, `event.stopPropagation(); closePanel();`} {
-		if !strings.Contains(script, want) {
-			t.Fatal("passive info / Esc behavior missing", want)
-		}
+	if !strings.Contains(script, "showPanel(`Info for ${name}`)") || strings.Contains(script, `overlayDismissible`) {
+		t.Fatal("passive information must use shared popup dismissal")
 	}
 	review := between("  const reviewPlugin =", "  const resumePluginInstall =")
-	if strings.Count(review, "showPanel(`${contentSingular() === \"mod\" ? \"Mod\" : \"Plugin\"} installation`, true)") != 2 {
-		t.Fatal("review preparation and review must allow backdrop dismissal")
-	}
-	for _, area := range []string{between("  const showOperation =", "  const pollOperation ="), between("  const applyPlugin =", "  const readableSize ="), between("  const panelError =", "  const showOperation =")} {
-		if (!strings.Contains(area, `showPanel();`) && !strings.Contains(area, "showPanel(lifecycle ? \"Plugin management\" : `${contentSingular() === \"mod\" ? \"Mod\" : \"Plugin\"} installation`, false, sameOperation);")) || strings.Contains(area, "showPanel(`${contentSingular() === \"mod\" ? \"Mod\" : \"Plugin\"} installation`, true)") || strings.Contains(area, "overlayDismissible = true") {
-			t.Fatal("operation rendering or submission allowed backdrop dismissal")
+	for _, want := range []string{`overlayActions(panelDismiss())`, `overlayActions(panelDismiss("Cancel"), install)`} {
+		if !strings.Contains(review, want) {
+			t.Fatal("review preparation and review need a real dismissal action", want)
 		}
+	}
+	apply := between("  const applyPlugin =", "  const readableSize =")
+	if !strings.Contains(apply, `showPanel();`) || strings.Contains(apply, `panelDismiss(`) {
+		t.Fatal("submission must remain protected from user dismissal")
 	}
 	rawCSS, err := englishPresentationAsset("static/app.css")
 	if err != nil {
@@ -1332,8 +1319,8 @@ func TestPluginsWorkspaceVMCorrectionHeaderButtonsAndBackdrop(t *testing.T) {
 		`.workspace-window :is(.workspace-header-refresh,.workspace-header-close){height:31px;min-height:31px;`,
 		`.workspace-window .workspace-header-close{width:31px;padding:0;font-size:inherit}`,
 		`:where(.workspace-window) :is(button,.button-link){padding:.5rem .75rem;border-radius:8px;line-height:1.25}`,
-		`.plugins-overlay-identity h3{flex:1;margin:0;min-width:0}`,
-		`.plugins-install-content .plugins-overlay-identity button{flex:none;margin:0 0 0 auto}`,
+		`.jv-popup .jv-popup-heading h2 {`,
+		`.jv-popup .jv-popup-actions {`,
 		`.plugins-pagination button{flex:none;margin:0}`,
 		`.plugins-search button{flex:none;margin:0}`,
 	} {
@@ -1370,7 +1357,7 @@ func TestPluginsWorkspaceVMCorrectionHeaderButtonsAndBackdrop(t *testing.T) {
 	}
 	for _, want := range []string{
 		`const button = text("button", label, secondary ? "secondary" : "");`,
-		`panelAction("Install"`, `panelAction("Close"`, `panelAction("Done"`,
+		`panelAction("Install"`, `const button = panelAction(label, action, secondary);`, `panelDismiss("Done"`,
 		`panelAction("View in Installed"`,
 		`panelAction("Re-check recovery"`,
 		`const card = document.createElement("article");`,
@@ -1465,7 +1452,7 @@ func TestPluginsWorkspaceApprovedLiveSearchAndSharedTabs(t *testing.T) {
 func TestPluginsWorkspaceStableOperationIdentity(t *testing.T) {
 	script := pluginWorkspaceScript(t)
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const pollOperation =")
-	for _, want := range []string{`const sameOperation = !panel.hidden && operationViewID === operation.operation_id`, "showPanel(lifecycle ? \"Plugin management\" : `${contentSingular() === \"mod\" ? \"Mod\" : \"Plugin\"} installation`, false, sameOperation)", `if (!sameOperation) {`, `operationViewID = operation.operation_id`} {
+	for _, want := range []string{`const sameOperation = !panel.hidden && operationViewID === operation.operation_id`, "showPanel(lifecycle ? \"Plugin management\" : \"Installation\", sameOperation)", `if (!sameOperation) {`, `operationViewID = operation.operation_id`} {
 		if !strings.Contains(operation, want) {
 			t.Fatal("operation identity lifecycle missing", want)
 		}
@@ -1498,7 +1485,7 @@ func TestPluginsWorkspaceOperationGatesAndInventoryRecheck(t *testing.T) {
 			t.Fatal("active operation gate must precede request", area.request)
 		}
 	}
-	resume := pluginScriptSection(t, script, "  const resumePluginInstall =", `  panel.addEventListener("click"`)
+	resume := pluginScriptSection(t, script, "  const resumePluginInstall =", `  const pluginInventorySafe`)
 	if !strings.Contains(resume, `pluginOperationSettled(payload.operation)`) {
 		t.Fatal("opening Plugins must skip settled operations")
 	}
@@ -1522,10 +1509,10 @@ func TestPluginsWorkspaceOperationGatesAndInventoryRecheck(t *testing.T) {
 // These checks establish frontend behavior, not real-VM visual acceptance.
 func TestPluginsWorkspaceOperationGateBehavior(t *testing.T) {
 	script := pluginWorkspaceScript(t)
-	settled := pluginScriptSection(t, script, "  const pluginOperationSettled =", "  let overlayDismissible =")
+	settled := pluginScriptSection(t, script, "  const pluginOperationSettled =", "  const stopPolling =")
 	gates := pluginScriptSection(t, script, "  const resumeActiveOperation =", "  const readableSize =")
 	review := pluginScriptSection(t, script, "  const reviewPlugin =", "  const resumePluginInstall =")
-	resume := pluginScriptSection(t, script, "  const resumePluginInstall =", `  panel.addEventListener("click"`)
+	resume := pluginScriptSection(t, script, "  const resumePluginInstall =", `  const pluginInventorySafe`)
 	inventory := pluginScriptSection(t, script, "  const pluginInventorySafe =", "  const load =")
 	program := `
 const assert = require("node:assert/strict");
@@ -1534,7 +1521,7 @@ let generation = 1, tab = "installed", inventoryTimer = null, controller = new A
 const setTimeout = (fn, delay) => { timers.set(++timerID, {fn, delay}); return timerID; };
 const clearTimeout = (id) => timers.delete(id);
 const pluginsDialog = {open:true}, panel = {hidden:true}, panelBody = {append(){}}, state = {textContent:""};
-const text = () => ({}), overlayActions = () => {}, overlayHeader = () => {}, panelAction = () => ({}), showPanel = () => {};
+const text = () => ({}), overlayActions = () => {}, overlayHeader = () => {}, panelAction = () => ({}), panelDismiss = () => ({}), showPanel = () => {};
 const closePanel = () => {}, panelError = () => {}, pollOperation = () => {}, load = () => { clearInventoryTimer(); loads++; };
 const stopPolling = () => { clearTimeout(pollTimer); installController?.abort(); ++installGeneration; };
 const clearInventoryTimer = () => { clearTimeout(inventoryTimer); inventoryTimer = null; };
@@ -1587,7 +1574,7 @@ func TestPluginsWorkspaceOperationKeepsLogoDOM(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Node {
- constructor(tag = "div") { this.tag = tag; this.children = []; this.hidden = false; this.textContent = ""; this.isConnected = true; this.classList = {add() {}}; }
+ constructor(tag = "div") { this.tag = tag; this.children = []; this.dataset = {}; this.hidden = false; this.textContent = ""; this.isConnected = true; this.classList = {add() {}}; }
  get lastElementChild() { return this.children.at(-1); }
  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
@@ -1598,18 +1585,27 @@ class Node {
 }
 const document = {activeElement:null, createElement: (tag) => new Node(tag)};
 const queueMicrotask = () => {};
-const panel = new Node(), panelBody = new Node(), workspaceShell = {}, pluginsDialog = {querySelector: () => null};
+const panel = new Node(), panelBody = new Node(), panelFooter = new Node(), popupTitle = new Node("h2"), workspaceShell = {}, pluginsDialog = {querySelector: () => null};
+const jvOpenPopup = dialog => { dialog.open = true; };
 panel.hidden = true;
-let overlayDismissible = false, returnFocus = null, operationViewID = null, operationIdentity = null, headerCount = 0;
+let returnFocus = null, operationViewID = null, operationIdentity = null, headerCount = 0;
 const text = (tag, value) => { const node = new Node(tag); node.textContent = value; return node; };
 const overlayHeader = (name) => { const header = new Node("header"), title = text("h3",name), logo = new Node("img"); header.append(title,logo); panelBody.append(header); headerCount++; };
-const overlayActions = (...buttons) => { const actions = new Node(); actions.append(...buttons); panelBody.append(actions); return actions; };
-const panelAction = (label) => text("button",label), closePanel = () => {}, load = () => {};
+const overlayActions = (...buttons) => { panelFooter.replaceChildren(...buttons); return panelFooter; };
+const panelAction = (label, click) => Object.assign(text("button",label), {click});
+const panelDismiss = (label = "Close") => Object.assign(panelAction(label), {popupDismiss: true});
+let closed = 0;
+const closePanel = () => { closed++; }, load = () => {};
 ` + panel + operation + `
 for (const operation_type of ["plugin_install","plugin_enable","plugin_disable","plugin_remove"]) {
 panel.hidden = true; headerCount = 0; operationViewID = null;
 const op = {operation_type,operation_id:"one",state:"running",stage:"backup",status:"Backing up"};
 showOperation(op);
+const close = panelFooter.children.find(node => node.textContent === "Close");
+assert.equal(close.popupDismiss, undefined, "the active operation can only be left through explicit Close");
+const previous = closed;
+close.click();
+assert.equal(closed, previous + 1);
 const header = panelBody.children[0], image = header.children[1];
 for (const stage of ["installing","restarting","verifying"]) {
  showOperation({...op,stage,status:stage});
@@ -1671,7 +1667,7 @@ func TestPluginWorkspaceApprovedPolish(t *testing.T) {
 	}
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const pollOperation =")
 	success := pluginScriptSection(t, operation, "    if (success) {", "    if (attention) {")
-	if strings.Count(success, "panelAction(") != 2 || !strings.Contains(success, `panelAction("View in Installed"`) || !strings.Contains(success, `}, true), panelAction("Done", () => { closePanel(); load(); }));`) || !strings.Contains(success, `pluginsDialog.querySelector('[data-plugins-tab="installed"]').click()`) {
+	if strings.Count(success, "panelAction(") != 1 || strings.Count(success, "panelDismiss(") != 1 || !strings.Contains(success, `panelAction("View in Installed"`) || !strings.Contains(success, `}, true), panelDismiss("Done", () => { closePanel(); load(); }, false));`) || !strings.Contains(success, `pluginsDialog.querySelector('[data-plugins-tab="installed"]').click()`) {
 		t.Fatal("success must offer secondary Installed and primary refreshing Done")
 	}
 	inventory := pluginScriptSection(t, script, "  const renderInstalled =", "  // Review, progress")
@@ -1920,9 +1916,10 @@ class Card {
 }
 const cards=[new Card(),new Card()],results={querySelectorAll:()=>cards};
 const document={createElement:()=>({append(){}})},identityTile=()=>({});
-let activations=0,stops=0,operationViewID="one",overlayDismissible=true,returnFocus=null;
+let activations=0,stops=0,operationViewID="one",returnFocus=null;
 const panel={hidden:false,dataset:{},classList:{contains:()=>false}},workspaceShell={inert:true},pluginsDialog={querySelector:()=>null};
 const stopPolling=()=>{stops++;};
+const panelFooter={replaceChildren(){}}, panelBody={replaceChildren(){}};
 ` + card + close + `
 for(const c of cards) {interactiveCard(c,"Example",()=>{activations++;});assert.equal(c.attrs["aria-pressed"],"false");assert.equal(c.classList.contains("is-selected"),false);}
 cards[0].events.click(); assert.equal(cards[0].classList.contains("is-selected"),true); assert.equal(cards[0].attrs["aria-pressed"],"true");
@@ -1976,7 +1973,7 @@ func TestManagedPluginLifecycleUIContract(t *testing.T) {
 			t.Fatal("managed mod Remove contract missing", want)
 		}
 	}
-	for _, want := range []string{`pluginRequest("manage/plan"`, `pluginRequest("manage"`, `slider.type = "range"`, `finalConfirm.className = "destructive-confirm-toggle"`, `Number(slider.value) !== 100 || !finalConfirm.checked`, `overlayActions(panelAction("Cancel", returnToInstalled, true), apply)`, `See System -> Logs -> Plugins for diagnostic details.`, `pluginRequest("operation"`, `["Prepare", "Backup", "Change", "Restart", "Verify"]`, `pluginsDialog.querySelector('[data-plugins-tab="installed"]').click()`} {
+	for _, want := range []string{`pluginRequest("manage/plan"`, `pluginRequest("manage"`, `slider.type = "range"`, `finalConfirm.className = "destructive-confirm-toggle"`, `Number(slider.value) !== 100 || !finalConfirm.checked`, `overlayActions(cancel, apply)`, `See System -> Logs -> Plugins for diagnostic details.`, `pluginRequest("operation"`, `["Prepare", "Backup", "Change", "Restart", "Verify"]`, `pluginsDialog.querySelector('[data-plugins-tab="installed"]').click()`} {
 		if !strings.Contains(script, want) {
 			t.Fatal("review or progress missing", want)
 		}
@@ -2115,8 +2112,9 @@ class Node {
  set src(value) { imageRequests.push(value); }
 }
 const document = {createElement:(tag)=>new Node(tag)};
-const results = new Node("div"), panelBody = new Node("div");
-const stopPolling=()=>{}, showPanel=()=>{panelBody.children=[]}, closePanel=()=>{};
+const results = new Node("div"), panelBody = new Node("div"), popupTitle = new Node("h2"), panelFooter = new Node("footer");
+panelFooter.replaceChildren = (...nodes) => {panelFooter.children = nodes;};
+const stopPolling=()=>{}, showPanel=()=>{panelBody.children=[];panelFooter.replaceChildren();}, closePanel=()=>{};
 const reviews=[]; const reviewPlugin=(id,version,project)=>{reviews.push(project.source)};
 ` + helpers + actions + pluginScriptSection(t, script, "  const renderInstalled =", "  // Review, progress") + `
 const server = {supported:true,minecraft_version:"1.21.8",server_type:"paper"};
@@ -2137,8 +2135,8 @@ for (const root of [hangar,panelBody]) {
  assert.equal(tiles.length,1); assert.equal(tiles[0].textContent,"SA");
  assert(tiles[0].children.some(n=>n.tag==="img"));
 }
-const close = nodes.find(n=>n.tag==="button" && n.textContent==="Close");
-assert(!close.className.includes("plugins-done-action")); assert(!close.className.includes("secondary"));
+const close = panelFooter.children.find(n=>n.tag==="button" && n.textContent==="Close");
+assert(!close.className.includes("plugins-done-action")); assert(close.className.includes("secondary"));
 for (const source of ["Modrinth","Hangar"]) {
  for (const state of ["enabled","disabled","attention"]) {
   const owned=renderProject({...base,source,install_available:true,installed:true,installed_state:state},server);
@@ -2172,7 +2170,7 @@ acceptedServer={content_kind:"mods"};
 for(const management of ["plugins","manual","justvoxel"]) for(const state of ["installed","attention"]) {
  const card=renderInstalled({name:"Mod",filename:"mod.jar",version:"1",management,state,update_status:state==="attention"?"Attention: changed mod":""});
  results.append(card);card.events.click();
- const nodes=flatten(panelBody), buttons=nodes.filter(n=>n.tag==="button" && ["Enable","Disable","Remove"].includes(n.textContent));
+ const nodes=flatten(panelBody), buttons=panelFooter.children.filter(n=>n.tag==="button" && ["Enable","Disable","Remove"].includes(n.textContent));
  assert.deepEqual(buttons.map(n=>n.textContent),management==="plugins" && state==="installed"?["Remove"]:[]);
  if(management==="plugins" && state==="installed") {
   assert(nodes.some(n=>n.textContent==="Managed by Plugins"));
@@ -2325,7 +2323,7 @@ func TestPluginsPageCursorInvalidationEvents(t *testing.T) {
 	script := pluginWorkspaceScript(t)
 	cursors := pluginScriptSection(t, script, "  const firstCursor =", "  const text =")
 	capacity := pluginScriptSection(t, script, "  const updateCapacity =", "  const capacityObserver =")
-	workspace := pluginScriptSection(t, script, "  const refreshWorkspace = () => globalThis.justVoxelServerSelection(pluginsDialog", "  // Role discovery")
+	workspace := pluginScriptSection(t, script, "  const refreshWorkspace = () => {", "  // Role discovery")
 	program := `
 const assert=require("node:assert/strict");
 const eventNode=()=>({setAttribute(){},events:{},addEventListener(event,fn){this.events[event]=fn}});
@@ -2337,6 +2335,8 @@ const previous=eventNode(),next=eventNode(),pluginsOpen=eventNode(),refresh=even
 const tabs=[{...eventNode(),dataset:{pluginsTab:"discover"},setAttribute:()=>{}},{...eventNode(),dataset:{pluginsTab:"installed"},setAttribute:()=>{}}];
 const selectorSlot={};let selectionRefreshes=0,curseForgeRefreshes=0;
 const pluginsDialog={open:true,querySelector:s=>s==="[data-server-selector-slot]"?selectorSlot:s.includes("refresh")?refresh:close,querySelectorAll:()=>tabs};
+const systemWorkspaceDialog=new EventTarget();
+const resumePluginDiagnostic=()=>{};
 globalThis.justVoxelServerSelection=(slot,refresh)=>{assert.equal(slot,selectorSlot);assert.equal(refresh,true);selectionRefreshes++;return Promise.resolve()};
 const state={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
 const curseForgeKey={value:"unsaved-private-key"};
@@ -2520,10 +2520,10 @@ func TestPluginsWorkspaceIconRoutesByAuthoritativeSource(t *testing.T) {
 
 func TestPluginDiagnosticLinksUseExactLogWithoutReload(t *testing.T) {
 	script := pluginWorkspaceScript(t)
-	link := pluginScriptSection(t, script, "  const pluginDiagnosticLink =", "  const panelError =")
+	link := pluginScriptSection(t, script, "  const resumePluginDiagnostic =", "  const panelError =")
 	panel := pluginScriptSection(t, script, "  const panelError =", "  const showAddonOperation =")
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const pollOperation =")
-	request := pluginScriptSection(t, script, "  const pluginRequest =", "  const pluginDiagnosticLink =")
+	request := pluginScriptSection(t, script, "  const pluginRequest =", "  const resumePluginDiagnostic =")
 	if !strings.Contains(panel, "pluginDiagnosticLink(error.diagnosticID)") || !strings.Contains(operation, "pluginDiagnosticLink(operation.operation_id)") {
 		t.Fatal("exact diagnostic ID missing from a failure path")
 	}
@@ -2550,14 +2550,22 @@ class Node {
  append(...nodes){this.children.push(...nodes);} setAttribute(){} querySelector(){return new Node("h3");}
 }
 let events=[], opened=[], operationViewID=null, operationIdentity=null;
-const panel={hidden:true}, panelBody=new Node(), pluginsDialog={};
-const showPanel=()=>{panel.hidden=false;panelBody.children=[];};
+const panel={hidden:true, open:false, dataset:{}, close(){this.open=false;}};
+const panelBody=new Node(), panelFooter=new Node("footer"), popupTitle=new Node("h2"), pluginsDialog={open:true};
+const systemWorkspaceDialog={open:false};
+const jvOpenPopup=dialog=>{dialog.open=true;};
+const showPanel=()=>{panel.hidden=false;panel.open=true;panelBody.children=[];panelFooter.children=[];};
 const text=(tag,value,className)=>new Node(tag,value,className);
 const panelAction=(label,click)=>Object.assign(new Node("button",label),{click});
-const overlayActions=(...buttons)=>{const node=new Node();node.append(...buttons);panelBody.append(node);return node;};
+const panelDismiss=(label="Close", click=closePanel)=>panelAction(label,click);
+const overlayActions=(...buttons)=>{panelFooter.children=buttons;return panelFooter;};
 const overlayHeader=()=>{}, closePanel=()=>{throw Error("overlay-only close");}, load=()=>{throw Error("Plugins reload");};
 const workspaceWindow={close(){events.push("close-plugins");panel.hidden=true;}};
-const window={JustVoxelSystem:{openPluginLogs(id){events.push("open-system-plugins");opened.push(id);}},location:{assign(){throw Error("unexpected authentication redirect");}}};
+let canOpenSystem=true;
+const window={JustVoxelSystem:{openPluginLogs(id){
+ assert.equal(panel.open,false,"System needs the native modal to release the document");
+ if(canOpenSystem) {systemWorkspaceDialog.open=true;events.push("open-system-plugins");opened.push(id);}
+}},location:{assign(){throw Error("unexpected authentication redirect");}}};
 const document={querySelector(){return null;},createElement:tag=>new Node(tag)};
 globalThis.justVoxelSelectionGeneration={plugins:1};
 globalThis.justVoxelSelectedURL=value=>value;
@@ -2567,20 +2575,37 @@ const id="12345678-1234-4234-8234-123456789abc";
 let status=409, payload={error:"Downloaded artifact size did not match CurseForge metadata",diagnostic_id:id};
 const fetch=async()=>({ok:false,status,json:async()=>payload});
 ` + request + link + panel + operation + `
-function followExactLink(){
+async function followExactLink(){
  const row=panelBody.children.find(node=>node.className==="plugins-diagnostic-link");
  assert(row); assert.equal(row.tag,"p");
  assert.equal(row.textContent,"See System -> Logs -> Plugins for diagnostic details. ");
  assert.equal(row.children.length,1);assert.equal(row.children[0].textContent,"Open Plugins logs");
- const children=[...panelBody.children];events=[];row.children[0].click();assert.deepEqual(events,["open-system-plugins"]);assert(!events.includes("close-plugins"));assert.equal(panel.hidden,false);assert.deepEqual(panelBody.children,children);assert.equal(opened.at(-1),id);
+ const children=[...panelBody.children], actions=[...panelFooter.children], view=operationViewID;
+ events=[];
+ await row.children[0].click();
+ assert.deepEqual(events,["open-system-plugins"]);
+ assert(!events.includes("close-plugins"));
+ assert.equal(panel.hidden,false);
+ assert.equal(panel.open,false);
+ assert.equal(opened.at(-1),id);
+ systemWorkspaceDialog.open=false;
+ resumePluginDiagnostic();
+ assert.equal(panel.open,true);
+ assert.deepEqual(panelBody.children,children);
+ assert.deepEqual(panelFooter.children,actions);
+ assert.equal(operationViewID,view);
+ canOpenSystem=false;
+ await row.children[0].click();
+ assert.equal(panel.open,true,"a refused log view must restore the popup");
+ canOpenSystem=true;
 }
 (async()=>{
  for(const state of ["failed","rolled_back","needs_attention"]){
-  showOperation({operation_type:"plugin_install",operation_id:id,state,status:"Installation did not complete"});followExactLink();
+  showOperation({operation_type:"plugin_install",operation_id:id,state,status:"Installation did not complete"});await followExactLink();
  }
  let failure;
  try{await pluginRequest("install/plan",{source:"CurseForge",project_id:"10",version_id:"20"});}catch(error){failure=error;}
- assert.equal(failure.diagnosticID,id);panelError(failure);followExactLink();
+ assert.equal(failure.diagnosticID,id);panelError(failure);await followExactLink();
  panelError(new Error("No recorded diagnostic"));assert(!panelBody.children.some(node=>node.className==="plugins-diagnostic-link"));
  payload={error:"Bad metadata",diagnostic_id:"../unsafe"};
  try{await pluginRequest("install/plan",{});}catch(error){assert.equal(error.diagnosticID,undefined);}
@@ -2627,6 +2652,7 @@ const text=(tag,value)=>({tag,textContent:value});
 const panelBody={append:(node)=>loading.push(node.textContent)};
 const overlayActions=()=>{};
 const panelAction=(label)=>{if(label==="Install")installActions++;return {label}};
+const panelDismiss=()=>({});
 const blockPluginInstall=async()=>false;
 const pluginRequest=async(path)=>{requests.push(path);return {install_available:false,compatibility:reason}};
 const panelError=(error)=>{throw error};
@@ -2652,7 +2678,7 @@ func TestPluginsWorkspaceProjectIdentityThroughOperationsAndErrors(t *testing.T)
 	identity := pluginScriptSection(t, script, "  const identityTile =", "  const overlaySection =")
 	panel := pluginScriptSection(t, script, "  const showPanel =", "  const pluginAction =")
 	manage := pluginScriptSection(t, script, "  const reviewManagedPlugin =", "  const pluginRequest =")
-	errors := pluginScriptSection(t, script, "  const pluginDiagnosticLink =", "  const showAddonOperation =")
+	errors := pluginScriptSection(t, script, "  const resumePluginDiagnostic =", "  const showAddonOperation =")
 	operation := pluginScriptSection(t, script, "  const showOperation =", "  const resumeActiveOperation =")
 	install := pluginScriptSection(t, script, "  const applyPlugin =", "  const readableSize =")
 	review := pluginScriptSection(t, script, "  const reviewPlugin =", "  const resumePluginInstall =")
@@ -2680,13 +2706,16 @@ const document={activeElement:null,createElement:tag=>Object.assign(new Node(tag
 class FormData extends Map { append(key,value){this.set(key,value);} }
 const queueMicrotask=()=>{}, setTimeout=()=>1, clearTimeout=()=>{};
 let acceptedServer, operationIdentity=null, operationViewID=null, installGeneration=0, installController=null, pollTimer=null;
-let overlayDismissible=false, returnFocus=null, closed=0, requested=[], responsePlan, responseOperation, failureRoute=null;
-const panel=new Node(), panelBody=new Node(), workspaceShell={}, pluginsDialog={querySelector:()=>({click(){}})};
+let returnFocus=null, closed=0, requested=[], responsePlan, responseOperation, failureRoute=null;
+const panel=new Node(), panelBody=new Node(), panelFooter=new Node("footer"), popupTitle=new Node("h2"), workspaceShell={}, pluginsDialog={open:true, querySelector:()=>({click(){}})};
+const systemWorkspaceDialog={open:false};
+panel.close=()=>{panel.open=false;};
+const jvOpenPopup = dialog => { dialog.open = true; };
 panel.hidden=true;
 const contentSingular=()=>acceptedServer.content_kind==="mods"?"mod":"plugin";
 const text=(tag,value,className="")=>Object.assign(new Node(tag),{textContent:value,className});
 const pluginBadge=(value,className)=>text("span",value,className);
-const overlayActions=(...buttons)=>{const row=new Node("footer");row.append(...buttons);panelBody.append(row);return row;};
+const overlayActions=(...buttons)=>{panelFooter.replaceChildren(...buttons);return panelFooter;};
 const overlaySection=label=>{const node=text("section",label);panelBody.append(node);return node;};
 const infoRows=()=>()=>{}, dependencyGroups=()=>new Node(), readableSize=()=>"1 B";
 const closePanel=()=>{closed++;panel.hidden=true;operationViewID=null;}, returnToInstalled=()=>{}, load=()=>{};
@@ -2705,9 +2734,8 @@ const pluginRequest=async(route,body)=>{
 ` + identity + panel + errors + operation + install + review + manage + `
 function headerIdentity(name,source,id){
  const header=panelBody.children[0];
- assert.equal(header.tag,"header");
- const title=flatten(header).find(n=>n.tag==="h3");
- assert.equal(title.textContent,name,"literal selectable project title");
+ assert.equal(header.className,"plugins-overlay-header");
+ assert.equal(popupTitle.textContent,name,"literal selectable project title");
  const tile=flatten(header).find(n=>n.className==="plugins-icon-tile");
  assert.equal(tile.textContent,Array.from(name).slice(0,2).join("").toUpperCase());
  const image=tile.children.find(n=>n.tag==="img");
@@ -2720,7 +2748,7 @@ function headerIdentity(name,source,id){
  if(source!=="Modrinth")assert.equal(url.searchParams.has("icon_url"),false);
  return {header,tile,image};
 }
-function button(label){const node=flatten(panelBody).find(n=>n.tag==="button"&&n.textContent===label);assert(node,label);return node;}
+function button(label){const node=[...flatten(panelBody),...flatten(panelFooter)].find(n=>n.tag==="button"&&n.textContent===label);assert(node,label);return node;}
 function verifyStages(op,name,source,id){
  const original=headerIdentity(name,source,id);
  const captured=operationIdentity;
@@ -2767,14 +2795,14 @@ function verifyStages(op,name,source,id){
   assert.equal(operationIdentity,captured,"same operation ID must keep captured identity");
   showOperation({...responseOperation,operation_id:"unrelated"});
   assert.notEqual(panelBody.children[0],original.header);
-  assert(!flatten(panelBody).some(n=>n.textContent===project.title),"different operation cannot inherit identity");
+  assert.notEqual(popupTitle.textContent,project.title,"different operation cannot inherit identity");
   failureRoute="install/plan";
   await reviewPlugin("123","release",project);
   const failed=headerIdentity(project.title,source,"123");
   const generic=flatten(panelBody).find(n=>n.textContent==="Plugin operation could not continue");
   const reason=flatten(panelBody).find(n=>n.textContent===failure.message);
   assert.equal(generic.tag,"p");assert.equal(reason.tag,"p");assert.equal(generic.className,reason.className);
-  assert.equal(flatten(panelBody).filter(n=>n.tag==="h3").length,1,"only project name is a title");
+  assert.equal(flatten(panelBody).filter(n=>n.tag==="h3").length,0,"project name appears only in the shared heading");
   const diagnostic=flatten(panelBody).find(n=>n.className==="plugins-diagnostic-link");
   assert.equal(diagnostic.textContent,"See System -> Logs -> Plugins for diagnostic details. ");
   const snapshot=[...panelBody.children];button("Open Plugins logs").listeners.click();

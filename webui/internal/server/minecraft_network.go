@@ -24,6 +24,7 @@ type minecraftNetworkRow struct {
 type minecraftNetworkPage struct {
 	Title, Version, ManagementAPI, CSRF, Error, Message string
 	Network                                             api.MinecraftNetworkStatus
+	StopInstanceID                                      string
 	SupportedServers, UnsupportedServers                []minecraftNetworkRow
 }
 
@@ -37,6 +38,8 @@ func minecraftNetworkStateBadge(state string) (string, string) {
 		return uiText("ui.031a8f0f659d"), "danger"
 	case "starting":
 		return uiText("ui.aeed4d26bb5f"), "warning"
+	case "restart_pending":
+		return uiText("runtime.restart_pending"), "warning"
 	case "stopping":
 		return uiText("ui.a71ee1d4ac5c"), "warning"
 	default:
@@ -107,6 +110,10 @@ func (a *App) minecraftNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			var responseErr *api.ResponseError
+			if r.FormValue("action") == "configure" && errors.As(err, &responseErr) {
+				data.StopInstanceID = responseErr.NetworkStopInstanceID
+			}
 			data.Error = ui(w, "ui.18aada9a9c04")
 			if message, ok := api.ErrorMessage(err); ok {
 				data.Error = message
@@ -132,6 +139,13 @@ func (a *App) minecraftNetwork(w http.ResponseWriter, r *http.Request) {
 	names := map[string]string{}
 	for _, instance := range inventory {
 		names[instance.ID] = instance.DisplayName
+	}
+	if data.StopInstanceID != "" {
+		name := names[data.StopInstanceID]
+		if name == "" {
+			name = data.StopInstanceID
+		}
+		data.Error = ui(w, "runtime.network_stop", "name", name)
 	}
 	for _, server := range network.Servers {
 		selected := false

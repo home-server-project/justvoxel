@@ -1,6 +1,6 @@
 <div class="minecraft-network">
 <section class="panel control-panel minecraft-network-panel">
-  {{if .Error}}<p class="notice error" role="status">{{ts .Error}}</p>{{end}}
+  {{if .Error}}<p class="notice error workspace-notification" data-notification="error" role="status">{{ts .Error}}{{if .StopInstanceID}} <button class="secondary" type="button" data-network-recovery-stop="{{.StopInstanceID}}" data-csrf="{{.CSRF}}">{{t "ui.cae7d57bc067"}}</button>{{end}}</p>{{end}}
   {{if .Message}}<p class="notice success" role="status">{{ts .Message}}</p>{{end}}
   <p class="muted minecraft-network-help">{{t "ui.2d1ac0b10099"}}</p>
   {{if .Network.RecoveryRequired}}<div class="notice warning"><p>{{t "ui.cc39eb2d83a3"}}</p><form method="post" action="/workspace/minecraft-network"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="recover" type="submit">{{t "ui.f37b055f32a8"}}</button></form></div>{{end}}

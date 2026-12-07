@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -58,9 +59,9 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.c3dbd8caff96"))
 		return
 	}
-	allowed := []string{"csrf", "server_type", "image_tag", "plan_fingerprint", "confirm_players", "policy", "version"}
+	allowed := []string{"csrf", "server_type", "image_tag", "plan_fingerprint", "confirm_players", "policy", "version", "preserve_version_preference"}
 	if r.FormValue("acknowledge") == "yes" {
-		allowed = []string{"csrf", "acknowledge", "operation_id"}
+		allowed = []string{"csrf", "acknowledge", "operation_id", "confirm_recovery_start"}
 	}
 	for key, values := range r.PostForm {
 		if !slices.Contains(allowed, key) || len(values) != 1 {
@@ -68,7 +69,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if choice := r.FormValue("confirm_players"); choice != "" && choice != "yes" && choice != "no" {
+	if choice := r.FormValue("confirm_players"); (choice != "" && choice != "yes" && choice != "no") || (r.FormValue("preserve_version_preference") != "" && r.FormValue("preserve_version_preference") != "yes") {
 		writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.6ac89936dabd"))
 		return
 	}
@@ -82,8 +83,36 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.FormValue("acknowledge") == "yes" {
-		result, err := client.MinecraftInstanceAcknowledgeStackUpdate(r.Context(), session, selected.ID, r.FormValue("operation_id"))
+		operationID := r.FormValue("operation_id")
+		var result api.PersistentOperationResponse
+		var err error
+		switch r.FormValue("confirm_recovery_start") {
+		case "":
+			result, err = client.MinecraftInstanceAcknowledgeStackUpdate(r.Context(), session, selected.ID, operationID)
+		case "yes":
+			recovery, ok := a.api.(interface {
+				MinecraftInstanceConfirmStackRecovery(context.Context, string, string, string) (api.PersistentOperationResponse, error)
+			})
+			if !ok {
+				writeMinecraftWorkspaceError(w, http.StatusServiceUnavailable, ui(w, "ui.8f112f87a881"))
+				return
+			}
+			result, err = recovery.MinecraftInstanceConfirmStackRecovery(r.Context(), session, selected.ID, operationID)
+			if err == nil && (result.Operation == nil || result.Operation.InstanceID != selected.ID ||
+				result.Operation.OperationID != operationID || result.Operation.OperationType != "minecraft_update") {
+				writeMinecraftWorkspaceError(w, http.StatusBadGateway, ui(w, "ui.8f112f87a881"))
+				return
+			}
+		default:
+			writeMinecraftWorkspaceError(w, http.StatusBadRequest, ui(w, "ui.c3dbd8caff96"))
+			return
+		}
 		if err != nil {
+			var response *api.ResponseError
+			if errors.As(err, &response) && response.ConfirmVersionRecoveryStart && r.FormValue("confirm_recovery_start") == "" {
+				writeMinecraftWorkspaceJSON(w, http.StatusOK, map[string]bool{"confirm_recovery_start": true})
+				return
+			}
 			a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.8f112f87a881"))
 			return
 		}
@@ -91,7 +120,7 @@ func (a *App) versionWorkspaceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := client.MinecraftInstanceStackUpdate(r.Context(), session, selected.ID, api.MinecraftStackUpdateRequest{
-		Policy: r.FormValue("policy"), Version: r.FormValue("version"), ServerType: r.FormValue("server_type"), ImageTag: r.FormValue("image_tag"), PlanFingerprint: r.FormValue("plan_fingerprint"), ConfirmPlayers: r.FormValue("confirm_players") == "yes",
+		Policy: r.FormValue("policy"), Version: r.FormValue("version"), ServerType: r.FormValue("server_type"), ImageTag: r.FormValue("image_tag"), PlanFingerprint: r.FormValue("plan_fingerprint"), ConfirmPlayers: r.FormValue("confirm_players") == "yes", PreserveVersionPreference: r.FormValue("preserve_version_preference") == "yes",
 	})
 	if err != nil {
 		a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.270b2e2b90d6"))
@@ -154,14 +183,22 @@ func (a *App) selectedVersionReview(w http.ResponseWriter, r *http.Request, sess
 		}
 	}
 	changes := []api.AdminConfigurationChange{}
-	if current.Version != status.SelectedCandidate {
+	if (status.ServerType != "bedrock" && current.Version != status.SelectedCandidate) ||
+		(status.ServerType == "bedrock" && status.RuntimeUpdateRequired) {
 		changes = append(changes, api.AdminConfigurationChange{Field: "version", Label: "Minecraft", Before: current.Version, After: status.SelectedCandidate})
 	}
 	if current.ImageTag != status.ImageTag {
 		changes = append(changes, api.AdminConfigurationChange{Field: "image_tag", Label: ui(w, "ui.e85847baf044"), Before: current.ImageTag, After: status.ImageTag})
 	}
-	if current.VersionPolicy != status.Policy {
-		changes = append(changes, api.AdminConfigurationChange{Field: "version_policy", Label: ui(w, "ui.3e9ec30db683"), Before: current.VersionPolicy, After: status.Policy})
+	preferred := status.PreferredVersionPolicy
+	if preferred == "" {
+		preferred = current.PreferredVersionPolicy
+	}
+	if preferred == "" && status.ServerType != "spigot" {
+		preferred = current.VersionPolicy
+	}
+	if preferred != status.Policy {
+		changes = append(changes, api.AdminConfigurationChange{Field: "version_policy", Label: ui(w, "ui.3e9ec30db683"), Before: preferred, After: status.Policy})
 	}
 	writeMinecraftWorkspaceJSON(w, 200, map[string]any{"ok": true, "changes": changes, "review": status.PlanFingerprint, "warnings": []string{}})
 }

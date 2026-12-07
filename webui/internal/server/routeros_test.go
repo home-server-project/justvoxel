@@ -191,18 +191,11 @@ func TestPortForwardingDialogUsesOnlySelectedImmutableID(t *testing.T) {
 		`data.network_member) paragraph(jvT("network.router.managed_by_network"))`,
 		`data.endpoints || []`,
 		`/?workspace=network&tab=Router`,
-		`dialog.className = 'system-action-dialog'`,
-		`content.className = 'system-action-dialog-content'`,
-		`title.className = 'system-action-dialog-title'`,
-		`const eyebrow = document.createElement('span')`,
-		`eyebrow.className = 'eyebrow'`,
-		`eyebrow.textContent = 'JUSTVOXEL'`,
-		`const separator = document.createElement('span')`,
-		`separator.textContent = '·'`,
-		`actionTitle.textContent = jvT("network.router.port_forwarding")`,
+		`dialog.className = 'jv-popup'`,
+		`title.textContent = jvT("network.router.port_forwarding")`,
 		`name.textContent = card.dataset.serverName`,
-		`title.append(eyebrow, separator, actionTitle, separator.cloneNode(true), name)`,
-		`content.append(title, state, summary, actions)`,
+		`jvPopupFrame(content, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, name, state, summary)`,
+		`close.dataset.popupDismiss = ""`,
 		`dialog.appendChild(content)`,
 		`actions.className = 'action-row'`,
 		`close.className = 'secondary'`,
@@ -243,5 +236,34 @@ func TestPortForwardingDialogUsesOnlySelectedImmutableID(t *testing.T) {
 				t.Errorf("port forwarding buttons must inherit standard sizing: %s", strings.TrimSpace(selector))
 			}
 		}
+	}
+}
+
+func TestRouterWorkspaceDisplaysForwardingOwnership(t *testing.T) {
+	source, err := assets.ReadFile("static/network-workspace.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(source)
+	start, end := strings.Index(js, "  const routerExposure ="), strings.Index(js, "  const routerPortLabel =")
+	if start < 0 || end <= start {
+		t.Fatal("missing Router workspace status formatter")
+	}
+	for _, want := range []string{
+		`endpoint.source === "managed") return [jvT("network.router.open"), jvT("network.router.managed")]`,
+		`endpoint.source === "existing") return [jvT("network.router.open"), jvT("network.router.open_detail")]`,
+		`case "closed": return [jvT("network.router.closed"), jvT("network.router.closed_detail")]`,
+		`case "needs_repair": return [jvT("network.router.repair_state"), jvT("network.router.repair_detail")]`,
+		`case "conflict": return [jvT("network.router.conflict"), jvT("network.router.conflict_detail")]`,
+		`return [jvT("ui.b764cdc0eab7"), jvT("network.router.unknown_detail")]`,
+	} {
+		if !strings.Contains(js[start:end], want) {
+			t.Errorf("Router workspace status formatter missing %q", want)
+		}
+	}
+	if !strings.Contains(js, `const [label, explanation] = routerExposure(endpoint);`) ||
+		!strings.Contains(js, `detail.textContent = explanation;`) ||
+		!strings.Contains(js, `group.append(row(routerPortLabel(endpoint), label), detail);`) {
+		t.Fatal("Router workspace did not render the endpoint's status and ownership")
 	}
 }

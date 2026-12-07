@@ -11,42 +11,63 @@ import (
 )
 
 type switchRuntimeKey struct{}
+type switchRuntimeImageKey struct{}
+type switchRuntimeImageBinding struct {
+	tag, digest string
+}
+type switchInstalledKey struct{}
+type switchInitialPreviewKey struct{}
+type switchCrossplayPreviewKey struct{}
 
 type adminVersionStatus struct {
-	BedrockTCPPort            int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart           int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd             int    `json:"bedrock_udp_end,omitempty"`
-	LoaderVersion             string `json:"loader_version,omitempty"`
-	InstanceID                string `json:"instance_id,omitempty"`
-	ServerType                string `json:"server_type"`
-	ServerSupported           bool   `json:"server_supported"`
-	StackState                string `json:"stack_state"`
-	MinecraftState            string `json:"minecraft_state"`
-	GeyserState               string `json:"geyser_state"`
-	FloodgateState            string `json:"floodgate_state"`
-	ViaVersionState           string `json:"viaversion_state"`
-	ImageState                string `json:"image_state"`
-	PlanFingerprint           string `json:"plan_fingerprint"`
-	ServerSoftware            string `json:"server_software"`
-	Installed                 string `json:"installed"`
-	Available                 string `json:"available"`
-	AvailableChannel          string `json:"available_channel"`
-	Recommended               string `json:"recommended"`
-	SelectedCandidate         string `json:"selected_candidate"`
-	CandidateChannel          string `json:"candidate_channel"`
-	ImageTag                  string `json:"image_tag"`
-	ConfiguredImageTag        string `json:"configured_image_tag"`
-	ConfiguredServerType      string `json:"configured_server_type"`
-	RuntimeUpdateRequired     bool   `json:"runtime_update_required"`
-	Policy                    string `json:"policy"`
-	ConfiguredVersion         string `json:"configured_version"`
-	UpdateAvailable           bool   `json:"update_available"`
-	PaperSupported            bool   `json:"paper_supported"`
-	ManagedCrossplayAvailable bool   `json:"managed_crossplay_available"`
-	CrossplayEnabled          bool   `json:"crossplay_enabled"`
-	GeyserSupportedVersion    string `json:"geyser_supported_version"`
-	CrossplayCompatible       bool   `json:"crossplay_compatible"`
-	Reason                    string `json:"reason"`
+	BedrockRelease            *bedrockReleaseEvidence `json:"bedrock_release,omitempty"`
+	PreferredVersionPolicy    string                  `json:"preferred_version_policy,omitempty"`
+	SwitchLeafBuild           string                  `json:"switch_leaf_build,omitempty"`
+	SwitchLeafDigest          string                  `json:"switch_leaf_digest,omitempty"`
+	SwitchPublisherBuild      string                  `json:"switch_publisher_build,omitempty"`
+	SwitchVerification        string                  `json:"switch_verification,omitempty"`
+	BedrockTCPPort            int                     `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart           int                     `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd             int                     `json:"bedrock_udp_end,omitempty"`
+	LoaderVersion             string                  `json:"loader_version,omitempty"`
+	PufferfishBuild           int                     `json:"pufferfish_build,omitempty"`
+	InstanceID                string                  `json:"instance_id,omitempty"`
+	ServerType                string                  `json:"server_type"`
+	ServerSupported           bool                    `json:"server_supported"`
+	StackState                string                  `json:"stack_state"`
+	MinecraftState            string                  `json:"minecraft_state"`
+	GeyserState               string                  `json:"geyser_state,omitempty"`
+	FloodgateState            string                  `json:"floodgate_state,omitempty"`
+	ViaVersionState           string                  `json:"viaversion_state,omitempty"`
+	ImageState                string                  `json:"image_state"`
+	PlanFingerprint           string                  `json:"plan_fingerprint"`
+	ServerSoftware            string                  `json:"server_software"`
+	Installed                 string                  `json:"installed"`
+	Available                 string                  `json:"available"`
+	AvailableChannel          string                  `json:"available_channel"`
+	Recommended               string                  `json:"recommended"`
+	SelectedCandidate         string                  `json:"selected_candidate"`
+	CandidateChannel          string                  `json:"candidate_channel"`
+	ImageTag                  string                  `json:"image_tag"`
+	ConfiguredImageTag        string                  `json:"configured_image_tag"`
+	ConfiguredServerType      string                  `json:"configured_server_type"`
+	RuntimeUpdateRequired     bool                    `json:"runtime_update_required"`
+	Policy                    string                  `json:"policy"`
+	ConfiguredVersion         string                  `json:"configured_version"`
+	UpdateAvailable           bool                    `json:"update_available"`
+	PaperSupported            bool                    `json:"paper_supported"`
+	ManagedCrossplayAvailable bool                    `json:"managed_crossplay_available,omitempty"`
+	CrossplayEnabled          bool                    `json:"crossplay_enabled,omitempty"`
+	GeyserSupportedVersion    string                  `json:"geyser_supported_version,omitempty"`
+	CrossplayCompatible       bool                    `json:"crossplay_compatible,omitempty"`
+	Reason                    string                  `json:"reason"`
+
+	CrossplaySupportedVersion *string `json:"crossplay_supported_version,omitempty"`
+
+	LeafVersions []struct {
+		Game    string `json:"game"`
+		Channel string `json:"channel"`
+	} `json:"leaf_versions,omitempty"`
 }
 
 var versionInputPattern = regexp.MustCompile(`^[0-9A-Za-z._-]+$`)
@@ -59,8 +80,21 @@ func versionCommandOutput(ctx context.Context, executable string, args ...string
 
 var runAdminVersionStatus = func(ctx context.Context, policy, version, serverType, imageTag string) ([]byte, error) {
 	args := []string{policy, version}
+	if installed, _ := ctx.Value(switchInstalledKey{}).(bool); installed {
+		args = []string{"--switch-installed"}
+	}
+	if choice, _ := ctx.Value(switchCrossplayPreviewKey{}).(string); choice != "" {
+		args = append([]string{"--switch-crossplay", choice}, args...)
+	}
 	if exact, _ := ctx.Value(switchRuntimeKey{}).(bool); exact {
-		args = append([]string{"--switch-preview", "yes"}, args...)
+		preview := "yes"
+		if initial, _ := ctx.Value(switchInitialPreviewKey{}).(bool); initial {
+			preview = "uninitialized"
+		}
+		args = append([]string{"--switch-preview", preview}, args...)
+		if image, ok := ctx.Value(switchRuntimeImageKey{}).(switchRuntimeImageBinding); ok {
+			args = append([]string{"--switch-image", image.tag + "@" + image.digest}, args...)
+		}
 	}
 	if imageTag != "" {
 		args = append([]string{"--image-tag", imageTag}, args...)
@@ -148,7 +182,7 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdministrator(w, r); !ok {
 		return
 	}
-	id, ok := validatedVersionInstance(w, r)
+	id, ok := validatedVersionInstance(w, r, false)
 	if !ok {
 		return
 	}
@@ -174,6 +208,39 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid Minecraft version")
 		return
 	}
+	record, err := instanceRuntimes.readRecord(id)
+	if err != nil {
+		instanceRuntimeError(w, err, id)
+		return
+	}
+	if record.Runtime.Software == "bedrock" {
+		if (serverType != "" && serverType != "bedrock") || (imageTag != "" && imageTag != record.Runtime.ImageTag) {
+			writeError(w, http.StatusBadRequest, "Invalid reviewed server update")
+			return
+		}
+		if s.operations != nil {
+			pending, err := s.operations.currentMinecraftMaintenance()
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "Server update tracking is unavailable")
+				return
+			}
+			if pending != nil && pending.OperationType == operationTypeMinecraftUpdate && pending.InstanceID == id {
+				writeJSON(w, http.StatusOK, bedrockUnavailableVersionStatus(record))
+				return
+			}
+		}
+		status, err := instanceRuntimes.bedrockVersionPlan(ctx, record, policy, version)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Version information is unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+		return
+	}
+	if err = instanceRuntimes.verifyLive(record); err != nil {
+		instanceRuntimeError(w, err, id)
+		return
+	}
 	output, err := runAdminVersionStatus(ctx, policy, version, serverType, imageTag)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Version information is unavailable")
@@ -184,6 +251,12 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Version information is unavailable")
 		return
 	}
+	record, err = instanceRuntimes.readRecord(id)
+	if err != nil {
+		instanceRuntimeError(w, err, id)
+		return
+	}
 	out.InstanceID = id
+	out.PreferredVersionPolicy = record.PreferredVersionPolicy
 	writeJSON(w, http.StatusOK, out)
 }

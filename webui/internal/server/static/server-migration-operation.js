@@ -88,7 +88,10 @@ function initServerMigrationOperation(root = document) {
     failures = 0;
     if (reconnectNote) reconnectNote.hidden = true;
     if (nameText) nameText.textContent = operationName(operation.operation_type);
-    if (statusText) statusText.textContent = operation.status || jvT("ui.1d593de3d211");
+    const message = operation.status || jvT("ui.1d593de3d211");
+    if (["needs_attention", "failed"].includes(operation.state)) jvNotify(statusText, "error", message);
+    else if (!terminalState(operation.state)) jvNotify(statusText, "busy", message);
+    else jvNotify(statusText, "", message);
     if (stateBadge) stateBadge.textContent = stateLabel(operation.state);
     if (stageText) stageText.textContent = stageLabel(operation.operation_type, operation.stage);
 

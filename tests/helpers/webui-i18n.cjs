@@ -13,13 +13,46 @@ const runtime = {justVoxelLanguage: {locale: 'en', source, messages: source}, do
 runInNewContext(browserRuntime, runtime);
 function install(context = globalThis) {
   if (!Object.hasOwn(context, 'justVoxelLanguage')) context.justVoxelLanguage = runtime.justVoxelLanguage;
-  for (const name of ['jvT', 'jvS', 'jvH', 'jvC']) {
+  for (const name of ['jvT', 'jvS', 'jvH', 'jvC', 'jvNotify', 'jvResetDiagnostic']) {
     if (!Object.hasOwn(context, name)) context[name] = runtime[name];
   }
+  // Existing workflow fixtures model selected parts of the DOM. Bind the
+  // shared popup runtime to their document and supply missing dialog primitives.
+  let popups;
+  const popupRuntime = () => {
+    if (!popups) {
+      popups = {
+        justVoxelLanguage: context.justVoxelLanguage,
+        document: {
+          addEventListener() {},
+          createElement: tag => context.document.createElement(tag),
+          get body() { return context.document.body; },
+        },
+      };
+      runInNewContext(browserRuntime, popups);
+    }
+    return popups;
+  };
+  if (!Object.hasOwn(context, 'jvOpenPopup')) context.jvOpenPopup = dialog => {
+    if (!dialog || dialog.open) return;
+    if (!dialog.addEventListener) { dialog.showModal(); return; }
+    if (dialog.isConnected === undefined) dialog.isConnected = true;
+    if (!dialog.matches) dialog.matches = selector => selector === ':modal' && dialog.open;
+    popupRuntime().jvOpenPopup(dialog);
+  };
+  if (!Object.hasOwn(context, 'jvPopupHeader')) context.jvPopupHeader = (...args) => popupRuntime().jvPopupHeader(...args);
+  if (!Object.hasOwn(context, 'jvPopupFrame')) context.jvPopupFrame = (card, header, actions, ...content) => {
+    for (const node of [card, actions]) {
+      if (!node.classList) node.classList = {add: name => { node.className = [node.className, name].filter(Boolean).join(' '); }};
+    }
+    if (!card.replaceChildren) card.replaceChildren = (...children) => { card.children = []; card.append(...children); };
+    return popupRuntime().jvPopupFrame(card, header, actions, ...content);
+  };
+  if (!Object.hasOwn(context, 'jvConfirmPopup')) context.jvConfirmPopup = (...args) => popupRuntime().jvConfirmPopup(...args);
   return context;
 }
 // Go preludes and standalone Node fixtures share these VM entry points. Install
-// only language and translation globals; retain every fixture's DOM and capability mocks.
+// presentation globals while retaining each fixture's DOM and capability mocks.
 vm.createContext = (context = {}, ...options) => createContext(install(context), ...options);
 vm.runInNewContext = (code, context = {}, ...options) => runInNewContext(code, install(context), ...options);
 vm.runInContext = (code, context, ...options) => runInContext(code, install(context), ...options);

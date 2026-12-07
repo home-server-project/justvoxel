@@ -22,7 +22,7 @@ type selectedMinecraftAPI interface {
 	MinecraftInstancePlayers(context.Context, string, string) (api.InstancePlayers, error)
 	MinecraftInstanceLogs(context.Context, string, string) (string, error)
 	RenameMinecraftInstance(context.Context, string, string, string) error
-	DeleteMinecraftInstance(context.Context, string, string, string) error
+	DeleteMinecraftInstance(context.Context, string, string, string, bool) (api.MinecraftInstanceDeleteResponse, error)
 }
 type selectedSettingsLifecycleAPI interface {
 	MinecraftInstanceActionConfirmed(context.Context, string, string, string, bool) (api.MinecraftActionResponse, error)
@@ -36,9 +36,15 @@ type selectedServerContext struct {
 // Selection resolves only registered immutable identities. Missing context is
 // accepted only when the actual inventory contains exactly one server.
 func (a *App) selectedMinecraft(w http.ResponseWriter, r *http.Request, session string) (selectedServerContext, bool) {
+	return a.selectedMinecraftWithFallback(w, r, session, nil)
+}
+func (a *App) selectedMinecraftWithFallback(w http.ResponseWriter, r *http.Request, session string, allowUnselected func() bool) (selectedServerContext, bool) {
 	values, exists := r.URL.Query()["server"]
 	id := ""
 	if exists {
+		if len(values) == 1 && values[0] == "" && allowUnselected != nil && allowUnselected() {
+			return selectedServerContext{}, true
+		}
 		if len(values) != 1 || !addServerIDPattern.MatchString(values[0]) {
 			writeMinecraftWorkspaceError(w, 400, ui(w, "ui.abda10a5fa44"))
 			return selectedServerContext{}, false
@@ -47,10 +53,16 @@ func (a *App) selectedMinecraft(w http.ResponseWriter, r *http.Request, session 
 	}
 	instances, err := a.independentServerInventory(r.Context(), session)
 	if err != nil {
+		if allowUnselected != nil && allowUnselected() {
+			return selectedServerContext{}, true
+		}
 		writeMinecraftWorkspaceError(w, 503, ui(w, "ui.23112b254b17"))
 		return selectedServerContext{}, false
 	}
 	if !exists {
+		if len(instances) != 1 && allowUnselected != nil && allowUnselected() {
+			return selectedServerContext{}, true
+		}
 		if len(instances) == 0 {
 			writeMinecraftWorkspaceError(w, 409, ui(w, "ui.f30501d9bdd9"))
 			return selectedServerContext{}, false
@@ -65,6 +77,9 @@ func (a *App) selectedMinecraft(w http.ResponseWriter, r *http.Request, session 
 		if instance.ID == id {
 			return selectedServerContext{ID: id, Name: instance.DisplayName}, true
 		}
+	}
+	if allowUnselected != nil && allowUnselected() {
+		return selectedServerContext{}, true
 	}
 	writeMinecraftWorkspaceError(w, 404, ui(w, "ui.eca706fcd65b"))
 	return selectedServerContext{}, false
@@ -379,7 +394,23 @@ func (a *App) selectedMinecraftPresentation(w http.ResponseWriter, r *http.Reque
 	if strings.HasSuffix(r.URL.Path, "/rename") {
 		err = client.RenameMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("display_name"))
 	} else {
-		err = client.DeleteMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("confirm_name"))
+		confirm := r.FormValue("confirm_players")
+		if confirm != "" && confirm != "false" && confirm != "true" {
+			writeMinecraftWorkspaceError(w, 400, ui(w, "ui.ede858c00b87"))
+			return
+		}
+		var result api.MinecraftInstanceDeleteResponse
+		result, err = client.DeleteMinecraftInstance(r.Context(), session, selected.ID, r.FormValue("confirm_name"), confirm == "true")
+		if err == nil {
+			if result.ConfirmationRequired {
+				writeMinecraftWorkspaceJSON(w, 200, result)
+				return
+			}
+			if !result.OK {
+				writeMinecraftWorkspaceError(w, 503, ui(w, "ui.d7769f5853f3"))
+				return
+			}
+		}
 	}
 	if err != nil {
 		a.writeMinecraftWorkspaceAPIError(w, err, ui(w, "ui.d7769f5853f3"))

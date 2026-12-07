@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -56,7 +57,8 @@ func (s *server) adminValidation(w http.ResponseWriter, r *http.Request) {
 
 	var report strings.Builder
 	report.WriteString("Host / appliance\n")
-	report.Write(output)
+	hostOutput, warnings := normalizeHostValidationSummary(string(output))
+	report.WriteString(hostOutput)
 	report.WriteString("\nMinecraft instances\n")
 	ok := err == nil
 	// Bound the API report independently of inventory size. Checks still run for
@@ -102,12 +104,25 @@ func (s *server) adminValidation(w http.ResponseWriter, r *http.Request) {
 		}
 		if legacyErr == nil {
 			line("WARN: Retained legacy compatibility identity excluded from normal validation")
+			warnings = true
 		}
+		verified := 0
 		for _, record := range records {
-			check(registered[record.Runtime.ID], "Runtime has a modern registered identity ("+record.Runtime.ID+")")
+			if registered[record.Runtime.ID] {
+				verified++
+			} else {
+				check(false, "Runtime has a modern registered identity ("+record.Runtime.ID+")")
+			}
 		}
-		if len(registered) == 0 {
-			line("PASS: No modern Minecraft instances registered")
+		if inventoryErr == nil && verified == len(records) && verified == len(registered) {
+			switch verified {
+			case 0:
+				line("PASS: No modern Minecraft instances registered")
+			case 1:
+				line("PASS: 1 runtime identity verified")
+			default:
+				line(fmt.Sprintf("PASS: All %d runtime identities verified", verified))
+			}
 		}
 		for _, instance := range instances {
 			if !registered[instance.ID] {
@@ -132,10 +147,32 @@ func (s *server) adminValidation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		exitCode = 1
 		report.WriteString("\nJustVoxel validation failed.\n")
+	} else if warnings {
+		report.WriteString("\nJustVoxel validation passed with warnings.\n")
 	} else {
 		report.WriteString("\nJustVoxel validation passed.\n")
 	}
 	writeJSON(w, http.StatusOK, adminValidationResponse{OK: ok, Output: report.String(), ExitCode: exitCode})
+}
+
+var hostValidationSummary = regexp.MustCompile(`^JustVoxel validation (?:passed|passed with ([1-9][0-9]*) warning\(s\)|failed with ([1-9][0-9]*) problem\(s\))\.$`)
+
+func normalizeHostValidationSummary(output string) (string, bool) {
+	// The standalone helper ends with one summary. Keep its counts in the
+	// host section and leave all preceding diagnostic lines verbatim.
+	end := strings.TrimSuffix(output, "\n")
+	start := strings.LastIndexByte(end, '\n') + 1
+	if match := hostValidationSummary.FindStringSubmatch(end[start:]); match != nil {
+		switch {
+		case match[1] != "":
+			return output[:start] + "WARN: Host validation reported " + match[1] + " warning(s).\n", true
+		case match[2] != "":
+			output = output[:start] + "FAIL: Host validation reported " + match[2] + " problem(s).\n"
+		default:
+			output = output[:start]
+		}
+	}
+	return output, strings.HasPrefix(output, "WARN:") || strings.Contains(output, "\nWARN:")
 }
 
 // All authority comes from the immutable ID and existing runtime backend.
@@ -195,12 +232,23 @@ func (b *instanceRuntimeBackend) validateApplianceInstance(ctx context.Context, 
 	check(stateErr == nil && (state.State == "running" || state.State == "stopped"), "Instance service and container state")
 	runningVerified := false
 	if stateErr == nil && state.State == "running" {
-		_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", "--instance", id, record.Runtime.Version)
-		if err != nil && !instanceExitOne(err) {
-			return err
+		if record.Runtime.Software == "bedrock" {
+			players, err := b.bedrockPlayers(ctx, record.Runtime)
+			if err == nil && players.State == "online" {
+				version, err := b.runningBedrockVersion(ctx, id)
+				runningVerified = err == nil && compareBedrockVersions(version, record.Runtime.Version) == 0
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		} else {
+			_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", "--instance", id, record.Runtime.Version)
+			if err != nil && !instanceExitOne(err) {
+				return err
+			}
+			runningVerified = err == nil
 		}
-		check(err == nil, "Running instance Minecraft stack")
-		runningVerified = err == nil
+		check(runningVerified, "Running instance Minecraft stack")
 	} else if stateErr == nil && state.State == "stopped" {
 		check(true, "Stopped intentionally; live stack verification skipped")
 	}

@@ -76,7 +76,7 @@
   let busy = false;
   let generation = 0;
   const primary = () => document.body.classList.contains('primary-administrator');
-  const message = text => { feedback.textContent = text; };
+  const message = (text = "", kind = "") => jvNotify(feedback, kind, text);
   const text = (tag, value) => { const element = document.createElement(tag); element.textContent = value; return element; };
   const send = async payload => {
     if (!primary()) throw new Error(jvT("ui.220fabe28e2a"));
@@ -91,9 +91,8 @@
   };
   const clearToken = () => { tokenNode.textContent = ''; tokenDialog.querySelector('[data-gateway-copy-status]').textContent = ''; };
   tokenDialog.addEventListener('close', clearToken);
-  tokenDialog.addEventListener('cancel', clearToken);
   window.addEventListener('pagehide', clearToken);
-  tokenDialog.querySelector('[data-gateway-token-done]').addEventListener('click', () => tokenDialog.close());
+  tokenDialog.querySelector('[data-gateway-token-done]').addEventListener('click', () => { clearToken(); tokenDialog.close(); });
   tokenDialog.querySelector('[data-gateway-token-copy]').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(tokenNode.textContent); tokenDialog.querySelector('[data-gateway-copy-status]').textContent = jvT("ui.d47682fb2296"); }
     catch (_) { tokenDialog.querySelector('[data-gateway-copy-status]').textContent = jvT("ui.cdc06c2ea312"); }
@@ -103,12 +102,11 @@
     clearToken();
     tokenNode.textContent = result.token;
     result.token = ''; // Never retain a credential in the connection registry or browser storage.
-    tokenDialog.showModal();
+    jvOpenPopup(tokenDialog);
   };
   const closeLevel4 = () => { pendingLevel4 = null; };
   levelDialog.addEventListener('close', closeLevel4);
-  levelDialog.addEventListener('cancel', closeLevel4);
-  levelDialog.querySelector('[data-gateway-level4-cancel]').addEventListener('click', () => levelDialog.close());
+  levelDialog.querySelector('[data-gateway-level4-cancel]').addEventListener('click', () => { closeLevel4(); levelDialog.close(); });
   initDestructiveConfirmations(levelDialog);
   const levelSlider = levelDialog.querySelector('[data-destructive-slider]');
   const levelToggle = levelDialog.querySelector('[data-destructive-toggle]');
@@ -117,12 +115,12 @@
     levelDialog.querySelector('[data-gateway-level4-name]').textContent = payload.connection.name;
     levelSlider.value = '0'; levelToggle.checked = false;
     levelDialog.querySelector('[data-destructive-confirmation]')._justVoxelDestructiveSync();
-    levelDialog.showModal();
+    jvOpenPopup(levelDialog);
   };
   const load = async () => {
     if (!primary()) return;
     const ticket = ++generation;
-    message(jvT("ui.8aa3f4352701"));
+    message(jvT("ui.8aa3f4352701"), "busy");
     try {
       const next = await send();
       // Use the established inventory presentation endpoint; only immutable IDs
@@ -136,8 +134,8 @@
       const selected = snapshot.connections.find(c => c.id === selectedID);
       if (surface === 'settings' && selected) renderSettings(selected);
       else if (surface === 'settings' && selectedID) { selectedID = ''; details.replaceChildren(); showSurface('overview'); }
-      message('');
-    } catch (error) { message(error.message); }
+      message();
+    } catch (error) { if (ticket === generation) message(error.message, "error"); }
   };
   const mutate = async (payload, onFailure) => {
     if (busy) return;
@@ -145,12 +143,13 @@
     const controls = [...dialog.querySelectorAll('button, input, select')];
     const disabled = controls.map(control => control.disabled);
     controls.forEach(control => { control.disabled = true; });
+    message(jvT("ui.23e39291d613"), "busy");
     try {
       const result = await send(payload);
       if (result.connection?.id) { selectedID = result.connection.id; showSurface('settings'); }
       if (result.connection?.auth_mode !== 'oauth_local') showTokenOnce(result);
       await load();
-    } catch (error) { if (onFailure) onFailure(); message(error.message); }
+    } catch (error) { if (onFailure) onFailure(); message(error.message, "error"); }
     finally { busy = false; controls.forEach((control, index) => { control.disabled = disabled[index]; }); }
   };
   levelDialog.querySelector('form').addEventListener('submit', event => {
@@ -782,8 +781,13 @@
     const setting = action => form.querySelector(`[data-gateway-${action}]`);
     for (const action of ['rotate', 'revoke', 'delete']) {
       const button = setting(action);
-      button.addEventListener('click', () => {
-        if (['delete', 'revoke'].includes(action) && !window.confirm(jvT("ui.de572b7a9876", {v0: (action === 'delete' ? 'Delete' : jvT("ui.d4f88304623c")), v1: (c.name)}))) return;
+      button.addEventListener('click', async () => {
+        if (['delete', 'revoke'].includes(action)) {
+          const label = jvT(action === 'delete' ? "ui.e2d0a54968ea" : "ui.d4f88304623c");
+          if (!(await jvConfirmPopup(jvT("ui.afa62eaba92d"), label,
+            jvT("ui.de572b7a9876", {v0: label, v1: c.name}), label))) return;
+          if (!button.isConnected || !dialog.open || busy) return;
+        }
         mutate({action, id: c.id});
       });
     }

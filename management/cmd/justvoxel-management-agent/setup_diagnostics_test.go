@@ -283,7 +283,7 @@ func TestSetupRuntimeFailureEvidenceCapturesPodmanWithoutLeakingIdentity(t *test
 			return []byte("yes\n"), nil
 		case "firewall-cmd --permanent --query-port=19132/udp", "firewall-cmd --permanent --query-port=19132/tcp":
 			return []byte("yes\n"), nil
-		case "ls -Zd -- " + record.Storage.DataPath:
+		case "nsenter --mount=/proc/1/ns/mnt -- ls -Zd -- " + record.Storage.DataPath:
 			return []byte("system_u:object_r:container_file_t:s0 " + record.Storage.DataPath + "\n"), nil
 		case "systemctl is-enabled " + timer:
 			return []byte("enabled\n"), nil
@@ -345,7 +345,7 @@ func TestSetupRuntimeFailureEvidenceCapturesPodmanWithoutLeakingIdentity(t *test
 		"systemctl is-enabled " + timer,
 		"systemctl is-active " + timer,
 		"journalctl -u " + unit + " --no-pager -n 80 -o short-iso",
-		"ls -Zd -- " + record.Storage.DataPath,
+		"nsenter --mount=/proc/1/ns/mnt -- ls -Zd -- " + record.Storage.DataPath,
 	} {
 		found := false
 		for _, call := range calls {

@@ -14,7 +14,8 @@ if (memoryPanel) {
     const match = String(value || "").trim().match(/^([1-9][0-9]*)([mMgG])$/);
     if (!match) return 0;
     const amount = Number(match[1]);
-    return match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+    const mib = match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+    return Number.isSafeInteger(mib) ? mib : 0;
   };
 
   const memoryValue = (mib) => {
@@ -23,41 +24,108 @@ if (memoryPanel) {
   };
 
   const formatRemaining = (mib) => {
-    if (mib >= 1024) return `${(mib / 1024).toFixed(mib % 1024 === 0 ? 0 : 1)} GB`;
-    return `${Math.max(0, Math.round(mib))} MB`;
+    if (mib >= 1024) return `${(mib / 1024).toFixed(mib % 1024 === 0 ? 0 : 1)} GiB`;
+    return `${Math.max(0, Math.round(mib))} MiB`;
   };
 
   const markPreset = (name) => {
     buttons.forEach((button) => button.classList.toggle("is-selected", button.dataset.memoryPreset === name));
   };
 
+  const reservation = (value) => {
+    if (value === "" || value === undefined) return null;
+    const mib = Number(value);
+    return Number.isSafeInteger(mib) && mib >= 0 ? mib : null;
+  };
+  const runningMiB = reservation(memoryPanel.dataset.runningMemoryMib);
+  const bootMiB = reservation(memoryPanel.dataset.bootMemoryMib);
+  const installedMiB = reservation(memoryPanel.dataset.otherMemoryMib);
+  const networkMiB = reservation(memoryPanel.dataset.networkMemoryMib);
+  const installedStatus = document.getElementById("installed-memory-status");
+
+  const startupOptions = [
+    {id: "start-after-setup", prefix: "start-after", reserved: runningMiB},
+    {id: "start-on-boot", prefix: "start-boot", reserved: bootMiB},
+  ].map(({id, prefix, reserved}) => ({
+    reserved,
+    toggle: document.getElementById(id),
+    preference: document.getElementById(`${prefix}-preference`),
+    warning: document.getElementById(`${prefix}-warning`),
+    headroom: document.getElementById(`${prefix}-headroom`),
+  })).filter(({toggle}) => toggle);
+
+  const revision = memoryPanel.dataset.memoryRevision;
+  const saved = typeof history !== "undefined" ? history.state?.setupMemory : null;
+  const restored = revision && saved?.revision === revision;
+  if (restored) {
+    if (gameMemory) gameMemory.value = saved.heap;
+    if (maxMemory) maxMemory.value = saved.limit;
+    startupOptions.forEach(({toggle, preference}) => { preference.value = saved[toggle.id]; });
+  }
+  const remember = () => {
+    if (!revision || typeof history === "undefined") return;
+    const setupMemory = {revision, heap: gameMemory?.value, limit: maxMemory?.value};
+    startupOptions.forEach(({toggle, preference}) => { setupMemory[toggle.id] = preference.value; });
+    history.replaceState({...history.state, setupMemory}, "");
+  };
+
+  const updateStartup = (maximumMiB) => {
+    startupOptions.forEach(({reserved, toggle, preference, warning, headroom}) => {
+      const known = totalMiB > 0 && reserved !== null;
+      const remaining = totalMiB - maximumMiB - (reserved ?? 0);
+      const unavailable = !known || totalMiB < 2048 || totalMiB > 16777216 ||
+        maximumMiB < 512 || maximumMiB > 1048576 || remaining < minimumReserveMiB;
+      toggle.disabled = unavailable;
+      toggle.checked = !unavailable && preference.value === "on";
+      preference.disabled = !unavailable;
+      warning.hidden = !unavailable;
+      if (!headroom) return;
+      const tight = !unavailable && remaining < recommendedReserveMiB;
+      headroom.hidden = !maximumMiB || !known;
+      headroom.classList.toggle("warning", tight);
+      headroom.textContent = jvT(tight ? "ui.40d2cf5cc58b" : "ui.e2fd4a3064c9", {v0: formatRemaining(remaining)});
+    });
+  };
+
   const updateStatus = () => {
     if (!status || !maxMemory) return;
     const maximumMiB = parseMemoryMiB(maxMemory.value);
+    updateStartup(maximumMiB);
     status.classList.remove("warning", "danger");
+    const standaloneRemaining = totalMiB - maximumMiB;
+    const installedHeadroom = standaloneRemaining - installedMiB;
+    const installedOverCapacity = totalMiB > 0 && maximumMiB > 0 && installedMiB > 0 &&
+      (installedHeadroom < minimumReserveMiB ||
+        (networkMiB !== null && installedHeadroom - networkMiB < minimumReserveMiB));
+    if (installedStatus) {
+      installedStatus.hidden = !installedOverCapacity;
+      if (installedOverCapacity) {
+        installedStatus.textContent = jvT("ui.93dab088e9c4", {v0: formatRemaining(installedMiB)});
+      }
+    }
     if (!totalMiB) {
       status.textContent = jvT("ui.1ff4a1e67aae");
       status.classList.add("warning");
-      return;
-    }
-    if (!maximumMiB) {
+    } else if (!maximumMiB) {
       status.textContent = jvT("ui.e9efdcb72877");
       status.classList.add("warning");
-      return;
-    }
-    const otherMemoryMiB = Number(memoryPanel.dataset.otherMemoryMib || 0);
-    const remaining = totalMiB - maximumMiB;
-    if (remaining < minimumReserveMiB) {
-      status.textContent = jvT("ui.f48134d2c849", {v0: (formatRemaining(remaining))});
+    } else if (standaloneRemaining < minimumReserveMiB) {
+      status.textContent = jvT("ui.f48134d2c849", {v0: formatRemaining(standaloneRemaining)});
       status.classList.add("danger");
-    } else if (otherMemoryMiB > 0 && remaining - otherMemoryMiB < minimumReserveMiB) {
-      status.textContent = jvT("ui.93dab088e9c4", {v0: (formatRemaining(otherMemoryMiB))});
-      status.classList.add("warning");
-    } else if (remaining < recommendedReserveMiB) {
-      status.textContent = jvT("ui.40d2cf5cc58b", {v0: (formatRemaining(remaining))});
+    } else if (runningMiB === null && startupOptions.length) {
+      status.textContent = jvT("ui.ca1844969742");
       status.classList.add("warning");
     } else {
-      status.textContent = jvT("ui.07b31ffcb6cd", {v0: (formatRemaining(remaining))});
+      const remaining = standaloneRemaining - (runningMiB ?? 0);
+      if (remaining < minimumReserveMiB) {
+        status.textContent = jvT("ui.e2fd4a3064c9", {v0: formatRemaining(remaining)});
+        status.classList.add("warning");
+      } else if (remaining < recommendedReserveMiB) {
+        status.textContent = jvT("ui.40d2cf5cc58b", {v0: formatRemaining(remaining)});
+        status.classList.add("warning");
+      } else {
+        status.textContent = jvT("ui.07b31ffcb6cd", {v0: formatRemaining(remaining)});
+      }
     }
   };
 
@@ -118,6 +186,7 @@ if (memoryPanel) {
     maxMemory.value = memoryValue(values.maximumMiB);
     markPreset(name);
     updateStatus();
+    remember();
   };
 
   buttons.forEach((button) => {
@@ -129,9 +198,17 @@ if (memoryPanel) {
     const memoryChanged = () => {
       detectPreset();
       updateStatus();
+      remember();
     };
     input.addEventListener("input", memoryChanged);
     input.addEventListener("change", memoryChanged);
+  });
+
+  startupOptions.forEach(({toggle, preference}) => {
+    toggle.addEventListener("change", () => {
+      preference.value = toggle.checked ? "on" : "off";
+      remember();
+    });
   });
 
   if (maxPlayers) {
@@ -154,7 +231,7 @@ if (versionPolicy && versionInput && specificVersionField) {
   const next = form?.querySelector('button[name="direction"][value="next"]');
   let sequence = 0;
   let timer;
-  const channelLabel = (channel) => ({ STABLE: jvT("ui.90ee305714d7"), BETA: jvT("ui.703390318bd5"), ALPHA: jvT("ui.b1a96dd646bc"), RELEASE: jvT("ui.e020e3c67bd0") })[channel] || channel || jvT("ui.ca1844969742");
+  const channelLabel = (channel) => ({ PRODUCTION: jvT("leaf.production"), TESTING: jvT("leaf.testing"), UNSUPPORTED: jvT("ui.54324658e2eb"), STABLE: jvT("ui.90ee305714d7"), BETA: jvT("ui.703390318bd5"), ALPHA: jvT("ui.b1a96dd646bc"), RELEASE: jvT("ui.e020e3c67bd0") })[channel] || channel || jvT("ui.ca1844969742");
   const show = (status, policy) => {
     const make = (tag, className, value) => {
       const node = document.createElement(tag);
@@ -164,48 +241,49 @@ if (versionPolicy && versionInput && specificVersionField) {
     };
     const toggle = form.querySelector("[data-bedrock-toggle]");
     const software = form.dataset?.serverType;
-    const javaOnly = ["vanilla", "forge", "quilt"].includes(software);
-    const incompatible = !!status.selected_candidate && status.managed_crossplay_available === true && status.crossplay_compatible === false;
-    const crossplayEnabled = status.crossplay_enabled && !javaOnly && !incompatible;
+    let reason = status.reason;
+    if (software === "leaf") {
+      const selected = versionInput.value || versionInput.dataset?.version || "";
+      versionInput.replaceChildren(new Option("", ""), ...(status.leaf_versions || []).map(
+        item => new Option(item.game + " - " + channelLabel(item.channel), item.game)));
+      versionInput.value = selected;
+      delete versionInput.dataset.version;
+      if (!status.selected_candidate && policy === "recommended") reason = jvT("leaf.no_production");
+      if (["TESTING", "UNSUPPORTED"].includes(status.candidate_channel)) reason = channelLabel(status.candidate_channel);
+    }
+    const managed = status.managed_crossplay_available === true;
+    const crossplayEnabled = managed && status.crossplay_enabled === true;
     if (toggle) {
-      toggle.disabled = javaOnly || incompatible;
-      if (toggle.disabled) toggle.checked = false;
+      toggle.disabled = !managed || (!status.selected_candidate && !crossplayEnabled);
+      toggle.checked = crossplayEnabled;
     }
     const summary = make("div", "notice " + (status.selected_candidate ? "success" : "warning") + " setup-version-panel", "");
-    summary.append(make("span", "setup-version-kicker", policy === "recommended" ? "Recommended" : policy === "latest" ? jvT("ui.8730d3c2022a") : jvT("ui.0b85c4d8a4ba")));
+    summary.append(make("span", "setup-version-kicker", policy === "recommended" ? jvT("ui.d70604e84304") : policy === "latest" ? jvT("ui.8730d3c2022a") : jvT("ui.0b85c4d8a4ba")));
     if (status.selected_candidate) {
       summary.append(make("strong", "setup-version-candidate", status.selected_candidate));
       summary.append(make("span", "setup-version-note", jvT("ui.f8105739960e", {v0: (channelLabel(status.candidate_channel))})));
     } else {
-      summary.append(make("p", "setup-version-explanation", status.reason || jvT("ui.6cd62188f456")));
+      summary.append(make("p", "setup-version-explanation", reason || jvT("ui.6cd62188f456")));
     }
     preview.replaceChildren(summary);
-    if (status.selected_candidate && status.reason && (!crossplayEnabled || status.crossplay_compatible)) {
-      preview.append(make("div", "notice warning setup-version-panel setup-version-explanation", status.reason));
+    if (status.selected_candidate && reason && (!crossplayEnabled || status.crossplay_compatible || (software === "leaf" && ["TESTING", "UNSUPPORTED"].includes(status.candidate_channel)))) {
+      preview.append(make("div", "notice warning setup-version-panel setup-version-explanation", reason));
     }
     const compatibility = make("div", "notice " + (!crossplayEnabled || status.crossplay_compatible ? "success" : "warning") + " setup-version-compatibility", "");
-    const supported = status.geyser_supported_version;
     const selected = status.selected_candidate;
-    let message;
-    if (javaOnly) {
-      message = jvT("ui.869dd17f477a");
+    const supported = status.crossplay_supported_version;
+    if (!managed) {
+      compatibility.append(make("p", "", jvT("ui.869dd17f477a")));
     } else if (crossplayEnabled && status.crossplay_compatible) {
-      message = jvT("ui.a4582db875ce", {v0: (selected)});
-    } else if (!supported) {
-      message = jvT("ui.a8522a0e572f");
+      compatibility.append(make("p", "", jvT("ui.a4582db875ce", {v0: (selected)})));
+    } else if (crossplayEnabled) {
+      compatibility.append(make("p", "", jvT("ui.b3f2d3d83df9")));
+      if (supported) compatibility.append(make("p", "", jvT("setup.crossplay_supported_version", {v0: (supported)})));
+    } else if (selected) {
+      compatibility.append(make("p", "", jvT("ui.8e590792a1f3").trim()));
     } else {
-      message = jvT("ui.463ab0c37dc9", {v0: (supported)});
-      if (selected && selected !== supported) {
-        message += jvT("ui.371159f2be05", {v0: (selected)});
-      } else if (!crossplayEnabled) {
-        const runtime = software === "fabric" ? "Fabric" : software === "neoforge" ? "NeoForge" : "";
-        message += runtime ? jvT("ui.d50bb83fdfbd", {v0: (runtime)}) : jvT("ui.8e590792a1f3");
-      } else {
-        message += " " + (status.reason || jvT("ui.3a1f60bff938"));
-      }
+      compatibility.append(make("p", "", jvT("ui.921968d62cc1")));
     }
-    compatibility.append(make("p", "", message));
-    if (crossplayEnabled && !status.crossplay_compatible) compatibility.append(make("p", "", jvT("ui.c144eefdf05c")));
     preview.append(compatibility);
     next.disabled = !status.selected_candidate || (crossplayEnabled && !status.crossplay_compatible);
   };
@@ -226,8 +304,8 @@ if (versionPolicy && versionInput && specificVersionField) {
     next.disabled = true;
     showNotice(jvT("ui.c193a42f50aa"));
     const policy = versionPolicy.value;
-    const version = policy === "pinned" ? versionInput.value.trim() : "";
-    if (policy === "pinned" && !version) { showNotice(jvT("ui.77012c65b90d"), "warning"); return; }
+    const version = policy === "pinned" ? (versionInput.value || versionInput.dataset?.version || "").trim() : "";
+    if (policy === "pinned" && !version && form.dataset.serverType !== "leaf") { showNotice(jvT("ui.77012c65b90d"), "warning"); return; }
     try {
       const response = await fetch((form?.dataset.versionPreviewUrl || "/setup/version-preview") + "?" + new URLSearchParams({ policy, version, bedrock_enabled: form?.querySelector("[data-bedrock-toggle]")?.checked ? "on" : "off" }), { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) throw new Error();

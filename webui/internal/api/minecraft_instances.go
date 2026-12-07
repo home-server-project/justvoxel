@@ -13,29 +13,31 @@ import (
 // InstanceRuntimeSettings is the existing public runtime contract. Identity,
 // storage paths and credentials are generated exclusively by the agent.
 type InstanceRuntimeSettings struct {
-	JavaPort         int    `json:"java_port"`
-	BedrockEnabled   bool   `json:"bedrock_enabled"`
-	BedrockPort      int    `json:"bedrock_port"`
-	BedrockTCPPort   int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart  int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd    int    `json:"bedrock_udp_end,omitempty"`
-	JavaMemory       string `json:"java_memory"`
-	ContainerMemory  string `json:"container_memory"`
-	Software         string `json:"software"`
-	LoaderVersion    string `json:"loader_version,omitempty"`
-	VersionPolicy    string `json:"version_policy,omitempty"`
-	Version          string `json:"version"`
-	PaperChannel     string `json:"paper_channel"`
-	ImageTag         string `json:"image_tag"`
-	StartOnBoot      bool   `json:"start_on_boot"`
-	EULAAccepted     bool   `json:"eula_accepted"`
-	Timezone         string `json:"timezone,omitempty"`
-	GameMode         string `json:"game_mode"`
-	Difficulty       string `json:"difficulty"`
-	MaxPlayers       int    `json:"max_players"`
-	Whitelist        bool   `json:"whitelist"`
-	EnforceWhitelist bool   `json:"enforce_whitelist"`
-	MOTD             string `json:"motd"`
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
+	JavaPort               int    `json:"java_port"`
+	BedrockEnabled         bool   `json:"bedrock_enabled"`
+	BedrockPort            int    `json:"bedrock_port"`
+	BedrockTCPPort         int    `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart        int    `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd          int    `json:"bedrock_udp_end,omitempty"`
+	JavaMemory             string `json:"java_memory"`
+	ContainerMemory        string `json:"container_memory"`
+	Software               string `json:"software"`
+	LoaderVersion          string `json:"loader_version,omitempty"`
+	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
+	VersionPolicy          string `json:"version_policy,omitempty"`
+	Version                string `json:"version"`
+	PaperChannel           string `json:"paper_channel"`
+	ImageTag               string `json:"image_tag"`
+	StartOnBoot            bool   `json:"start_on_boot"`
+	EULAAccepted           bool   `json:"eula_accepted"`
+	Timezone               string `json:"timezone,omitempty"`
+	GameMode               string `json:"game_mode"`
+	Difficulty             string `json:"difficulty"`
+	MaxPlayers             int    `json:"max_players"`
+	Whitelist              bool   `json:"whitelist"`
+	EnforceWhitelist       bool   `json:"enforce_whitelist"`
+	MOTD                   string `json:"motd"`
 }
 
 type RegisteredMinecraftInstance struct {
@@ -44,14 +46,36 @@ type RegisteredMinecraftInstance struct {
 }
 
 type MinecraftInstanceStatus struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	StartOnBoot bool   `json:"start_on_boot"`
+	ID                 string `json:"id"`
+	State              string `json:"state"`
+	StartOnBoot        bool   `json:"start_on_boot"`
+	ConsoleUnavailable bool   `json:"console_unavailable,omitempty"`
 }
 
 func (c *Client) MinecraftInstanceStatus(ctx context.Context, session, id string) (MinecraftInstanceStatus, error) {
 	var out MinecraftInstanceStatus
 	err := c.do(ctx, http.MethodGet, "/v1/minecraft/instances/"+url.PathEscape(id)+"/status", session, nil, &out)
+	return out, err
+}
+
+func (c *Client) MinecraftInstanceStopReviewed(ctx context.Context, session, id, operationID, confirmation string, confirmPlayers bool) (MinecraftActionResponse, error) {
+	var out MinecraftActionResponse
+	if !minecraftSelectedIDPattern.MatchString(id) || (operationID != "" && !persistentOperationIDPattern.MatchString(operationID)) {
+		return out, fmt.Errorf("invalid Minecraft server Stop selection")
+	}
+	client := *c.http
+	client.Timeout = 310 * time.Second
+	caller := &Client{http: &client}
+	body := struct {
+		ReviewStop       bool   `json:"review_stop"`
+		ConfirmPlayers   bool   `json:"confirm_players"`
+		StopConfirmation string `json:"stop_confirmation,omitempty"`
+		OperationID      string `json:"operation_id,omitempty"`
+	}{true, confirmPlayers, confirmation, operationID}
+	err := caller.do(ctx, http.MethodPost, "/v1/minecraft/instances/"+url.PathEscape(id)+"/stop", session, body, &out)
+	if err == nil && (out.ID != id || out.Action != "stop" || out.OperationID != operationID) {
+		return MinecraftActionResponse{}, fmt.Errorf("invalid Minecraft server Stop response")
+	}
 	return out, err
 }
 
@@ -180,6 +204,7 @@ func (c *Client) CreateMinecraftInstance(ctx context.Context, session string, se
 }
 
 func (c *Client) SetMinecraftInstanceConfiguration(ctx context.Context, session, id string, settings InstanceRuntimeSettings) error {
+	settings.PreferredVersionPolicy = "" // Committed only through Setup or reviewed Version Apply.
 	client := *c.http
 	client.Timeout = 310 * time.Second
 	caller := &Client{http: &client}
@@ -192,20 +217,33 @@ func (c *Client) RenameMinecraftInstance(ctx context.Context, session, id, name 
 		DisplayName string `json:"display_name"`
 	}{name}, nil)
 }
-func (c *Client) DeleteMinecraftInstance(ctx context.Context, session, id, name string) error {
+
+type MinecraftInstanceDeleteResponse struct {
+	MinecraftActionResponse
+	ID string `json:"id"`
+}
+
+func (c *Client) DeleteMinecraftInstance(ctx context.Context, session, id, name string, confirmPlayers bool) (MinecraftInstanceDeleteResponse, error) {
 	client := *c.http
-	client.Timeout = 310 * time.Second
+	client.Timeout = 430 * time.Second
 	caller := &Client{http: &client}
-	var out struct {
-		OK bool `json:"ok"`
-	}
+	var out MinecraftInstanceDeleteResponse
 	err := caller.do(ctx, http.MethodPost, "/v1/minecraft/instances/"+url.PathEscape(id)+"/delete", session, struct {
-		ConfirmName string `json:"confirm_name"`
-	}{name}, &out)
-	if err == nil && !out.OK {
-		return fmt.Errorf("Server deletion did not complete")
+		ConfirmName    string `json:"confirm_name"`
+		ConfirmPlayers bool   `json:"confirm_players,omitempty"`
+	}{name, confirmPlayers}, &out)
+	if err != nil {
+		return MinecraftInstanceDeleteResponse{}, err
 	}
-	return err
+	if out.ID == id {
+		if out.ConfirmationRequired && !out.OK && out.Action == "delete" && out.Reason == "players_online" && out.Online > 0 {
+			return out, nil
+		}
+		if out.OK && !out.ConfirmationRequired {
+			return out, nil
+		}
+	}
+	return MinecraftInstanceDeleteResponse{}, fmt.Errorf("Server deletion did not complete")
 }
 
 type InstancePlayers struct {

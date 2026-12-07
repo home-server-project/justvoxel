@@ -83,7 +83,7 @@ func setupInstanceRead(id, fingerprint string) (setupInstanceEvidence, error) {
 	if instanceDecode(raw, &e) != nil || (e.Schema != 1 && e.Schema != 2) || !e.Request.InstanceOnly || e.Request.OperationID != id || e.Request.PlanFingerprint != fingerprint {
 		return e, errInstanceRecovery
 	}
-	if e.Record.Runtime.ID != "" && (validateInstanceRecordPlacement(e.Record) != nil) {
+	if e.Record.Runtime.ID != "" && (validateInstanceRecordPlacement(e.Record) != nil || e.Record.PreferredVersionPolicy != e.Request.Minecraft.PreferredVersionPolicy) {
 		return e, errInstanceRecovery
 	}
 	if e.Schema == 1 && (e.Publication != nil || e.Request.StartAfterSetup) {
@@ -131,7 +131,7 @@ func setupInstancePolicy(r setupRuntimeTransactionRequest) map[string][]byte {
 func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTransactionRequest) (setupRuntimeTransactionResponse, error) {
 	b := instanceRuntimes
 	response := setupRuntimeTransactionResponse{Phase: "runtime_" + action}
-	if !validOperationID(r.OperationID) || !operationFingerprintPattern.MatchString(r.PlanFingerprint) {
+	if !validOperationID(r.OperationID) || !operationFingerprintPattern.MatchString(r.PlanFingerprint) || !validPreferredVersionPolicy(r.Minecraft.ServerType, r.Minecraft.PreferredVersionPolicy) {
 		return response, errInstanceRecovery
 	}
 	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
@@ -212,7 +212,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 		if r.Server.BedrockEnabled {
 			port = r.Minecraft.BedrockPort
 		}
-		c := minecraftInstanceRuntimeConfig{JavaPort: r.Minecraft.JavaPort, BedrockEnabled: r.Server.BedrockEnabled, BedrockPort: port, JavaMemory: r.Minecraft.JavaMemory, ContainerMemory: r.Minecraft.ContainerMemory, Software: r.Minecraft.ServerType, LoaderVersion: r.Minecraft.LoaderVersion, Version: r.Minecraft.Version, VersionPolicy: r.Minecraft.VersionPolicy, PaperChannel: "default", ImageTag: r.Minecraft.ImageTag, StartOnBoot: !r.AddServer || r.StartOnBoot, EULAAccepted: true, UID: uid, GID: gid, GameMode: r.Minecraft.GameMode, Difficulty: "normal", MaxPlayers: r.Server.MaxPlayers, Whitelist: true, EnforceWhitelist: true, MOTD: r.Server.MOTD, RCONPassword: hex.EncodeToString(secret[:])}
+		c := minecraftInstanceRuntimeConfig{JavaPort: r.Minecraft.JavaPort, BedrockEnabled: r.Server.BedrockEnabled, BedrockPort: port, JavaMemory: r.Minecraft.JavaMemory, ContainerMemory: r.Minecraft.ContainerMemory, Software: r.Minecraft.ServerType, LoaderVersion: r.Minecraft.LoaderVersion, PufferfishBuild: r.Minecraft.PufferfishBuild, Version: r.Minecraft.Version, VersionPolicy: r.Minecraft.VersionPolicy, PaperChannel: "default", ImageTag: r.Minecraft.ImageTag, StartOnBoot: !r.AddServer || r.StartOnBoot, EULAAccepted: true, UID: uid, GID: gid, GameMode: r.Minecraft.GameMode, Difficulty: "normal", MaxPlayers: r.Server.MaxPlayers, Whitelist: true, EnforceWhitelist: true, MOTD: r.Server.MOTD, RCONPassword: hex.EncodeToString(secret[:])}
 		if c.Software == "bedrock" {
 			c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd = r.Minecraft.BedrockTCPPort, r.Minecraft.BedrockUDPStart, r.Minecraft.BedrockUDPEnd
 			c.JavaPort = 0
@@ -224,7 +224,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 		if r.AddServer {
 			// Preserve Add Server's existing startup settings while sharing
 			// the storage and activation transaction.
-			if c.VersionPolicy == "latest" {
+			if c.VersionPolicy == "latest" && !c.BedrockEnabled {
 				c.Version = "LATEST"
 			}
 		}

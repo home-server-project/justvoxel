@@ -22,7 +22,7 @@ readonly JV_PAPER_USER_AGENT='JustVoxel/0.1 (https://github.com/home-server-proj
 # harmless; conflicting rows or a missing identity must never pass validation.
 jv_exact_mount_identity() {
     local field="$1" mountpoint="$2" target value identity='' saw_target=false
-    case "${field}" in UUID|SOURCE) ;; *) return 1 ;; esac
+    case "${field}" in UUID|SOURCE|FSTYPE) ;; *) return 1 ;; esac
     while IFS= read -r target; do
         [[ ${target} == "${mountpoint}" ]] || return 1
         saw_target=true
@@ -415,14 +415,23 @@ capture_backup_mount_identity() {
 
 geyser_supported_java_version_from_json() {
     local metadata="$1" version
-    version="$(jq -er '.java.supported | select(type == "string")' <<< "${metadata}" 2>/dev/null)" || return 1
-    [[ ${version} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] || return 1
+    version="$(jq -ers 'select(length == 1) | .[0].java.supported | select(type == "string")' <<< "${metadata}" 2>/dev/null)" || return 6
+    [[ ${version} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] || return 6
     printf '%s' "${version}"
 }
 
 resolve_geyser_supported_java_version() {
-    local metadata
-    metadata="$(curl -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" "${JV_GEYSER_VERSIONS_URL}" 2>/dev/null)" || return 1
+    local metadata status
+    if [[ ${retry_exact_release_transport:-0} == 1 ]]; then
+        metadata="$(java_exact_publisher_response --connect-timeout 3 --max-time 8 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" "${JV_GEYSER_VERSIONS_URL}" 2>/dev/null)" || return "$?"
+        geyser_supported_java_version_from_json "${metadata}"
+        return
+    fi
+    metadata="$(curl --connect-timeout 3 --max-time 8 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" "${JV_GEYSER_VERSIONS_URL}" 2>/dev/null)" || {
+        status=$?
+        if (( status == 28 )); then return 4; fi
+        return 5
+    }
     geyser_supported_java_version_from_json "${metadata}"
 }
 
@@ -431,11 +440,103 @@ bedrock_crossplay_supports_version() {
     [[ -n ${minecraft_version} && -n ${geyser_java_version} && ${minecraft_version} == "${geyser_java_version}" ]]
 }
 
-server_crossplay_version_compatible() {
-    if [[ ${MINECRAFT_SERVER_TYPE-paper} != spigot ]]; then bedrock_crossplay_supports_version "$1" "$2"; return; fi
-    [[ $1 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
-    [[ $(printf '%s\n' "$1" "$2" | sort -V | tail -n1) == "$2" ]] &&
-        [[ $(printf '%s\n' 1.20.5 "$1" | sort -V | tail -n1) == "$1" ]]
+jv_crossplay_viaversion_supports() {
+    local game="$1" geyser="$2" metadata result status project=P1OZGk5p mode="${3:-compatible}"
+    [[ ${game} =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ && ${geyser} =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]] || return 1
+    local transport=curl
+    [[ ${retry_exact_release_transport:-0} != 1 ]] || transport=java_exact_publisher_response
+    metadata="$("${transport}" --connect-timeout 3 --max-time 6 --max-filesize 2097152 -fsS --get \
+        -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
+        --data-urlencode 'loaders=["paper"]' --data-urlencode "game_versions=[\"${game}\"]" \
+        --data-urlencode 'include_changelog=false' \
+        "https://api.modrinth.com/v2/project/${project}/version" 2>/dev/null)" || {
+        status=$?
+        if [[ ${retry_exact_release_transport:-0} == 1 ]]; then return "${status}"; fi
+        if (( status == 28 )); then return 4; fi
+        return 5
+    }
+    result="$(jq -ers --arg project "${project}" --arg game "${game}" --arg geyser "${geyser}" --arg mode "${mode}" '
+        def compatible_release:
+            .status == "listed" and .version_type == "release" and
+            (.game_versions | index($game) != null and index($geyser) != null) and
+            (.loaders | index("paper") != null);
+        def primary_file:
+            type == "object" and .primary == true and
+            (.filename | type == "string" and endswith(".jar")) and
+            (.size | type == "number" and . > 0) and
+            (.url | type == "string" and startswith("https://cdn.modrinth.com/data/" + $project + "/"));
+        def strings: type == "array" and all(.[]; type == "string");
+        select(length == 1) | .[0] | select(type == "array" and
+            all(.[]; type == "object" and .project_id == $project and
+                (.status | type == "string") and (.version_type | type == "string") and
+                (.game_versions | strings) and (.loaders | strings) and (.files | type == "array"))) |
+        if $mode == "artifact" then
+            map(select(compatible_release and
+                (.id | type == "string" and test("^[A-Za-z0-9]{8}$")) and
+                (.date_published | type == "string") and
+                (.dependencies | type == "array" and all(.[]; .dependency_type == "optional" or .dependency_type == "embedded")))) |
+            sort_by(.date_published, .id) | reverse |
+            map(.id as $id | [.files[] | select(primary_file)] | select(length == 1) | .[0] |
+                select(.filename | test("^[A-Za-z0-9._+-]{1,195}[.]jar$")) |
+                select(.url == ("https://cdn.modrinth.com/data/" + $project + "/versions/" + $id + "/" + .filename)) |
+                select(.size <= 67108864 and (.hashes.sha512 | type == "string" and test("^[a-f0-9]{128}$"))) |
+                {project:"viaversion", url, sha512:.hashes.sha512}) | .[0] // empty | @json
+        else
+            if any(.[]; compatible_release and any(.files[]; primary_file)) then "verified"
+            elif any(.[]; compatible_release) then "artifact_unverified"
+            else "unsupported" end
+        end
+    ' <<< "${metadata}" 2>/dev/null)" || return 6
+    if [[ ${mode} == artifact ]]; then
+        printf '%s\n' "${result}"
+    else
+        case "${result}" in
+            verified) return 0 ;;
+            unsupported) return 8 ;;
+            *) return 7 ;;
+        esac
+    fi
+}
+
+# Verify an exact runtime against the current Geyser Java target.
+jv_managed_crossplay_compatible() {
+    jv_managed_crossplay_check "$@" >/dev/null
+}
+
+# The matrix records only fixed failure codes from the same compatibility check.
+jv_managed_crossplay_check() {
+    local software="$1" game="$2" loader="$3" geyser="$4" reason status
+    [[ -n ${software} && ${game} =~ ^[0-9]+([.][0-9]+){1,2}$ && ${geyser} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] &&
+        server_supports_managed_crossplay "${software}" || { printf crossplay_selection_invalid; return 1; }
+    if server_supports_viaversion "${software}"; then
+        bedrock_crossplay_supports_version "${game}" "${geyser}" && return 0
+        if [[ $(printf '%s\n' "${game}" "${geyser}" | sort -V | tail -n1) != "${geyser}" ]]; then
+            reason=geyser_java_target_mismatch
+        elif jv_crossplay_viaversion_supports "${game}" "${geyser}"; then
+            return 0
+        else
+            status=$?
+            case ${status} in
+                4) reason=viaversion_request_timeout ;;
+                5) reason=viaversion_request_failed ;;
+                6) reason=viaversion_response_invalid ;;
+                8) reason=viaversion_exact_release_unsupported ;;
+                *) reason=viaversion_release_unverified ;;
+            esac
+        fi
+    elif ! bedrock_crossplay_supports_version "${game}" "${geyser}"; then
+        reason=geyser_java_target_mismatch
+    elif [[ -z ${loader} ]]; then
+        reason=crossplay_loader_missing
+    elif jv_crossplay_mod_compatible "${software}" "${game}" "${loader}" >/dev/null; then
+        return 0
+    else
+        status=$?
+        reason=crossplay_mod_artifacts_unverified
+        [[ ${status} != 124 ]] || reason=crossplay_mod_request_timeout
+    fi
+    printf '%s' "${reason}"
+    return 1
 }
 
 paper_version_has_stable_build() {
@@ -448,15 +549,86 @@ paper_version_has_stable_build() {
     jq -e 'any(.[]; .channel == "STABLE" and (.downloads."server:default".url // "") != "")' <<< "${builds}" >/dev/null
 }
 
+# Exit 3 requires authoritative absence. Transport errors are unverified.
+java_exact_publisher_response() {
+    local response status attempt attempts=1
+    if [[ ${classify_exact_release:-0} != 1 ]]; then
+        curl "$@"
+        return
+    fi
+    [[ ${java_retry_catalog_transport:-0} != 1 && ${retry_exact_release_transport:-0} != 1 ]] || attempts=2
+    local http result=5
+    for ((attempt=1; attempt<=attempts; attempt++)); do
+        if response="$(curl --write-out $'\n%{http_code}' --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 "$@")"; then
+            [[ ${response##*$'\n'} == 200 ]] || return 5
+            printf '%s\n' "${response%$'\n'*}"
+            return
+        else
+            status=$?
+        fi
+        http=${response##*$'\n'}
+        [[ ${status} == 22 && ${http} == 404 ]] && return 3
+        case "${status}:${http}" in
+            28:*) result=4 ;;
+            35:*) result=5
+                [[ ${retry_exact_release_transport:-0} != 1 ]] || result=10 ;;
+            5:*|6:*|7:*|52:*|55:*|56:*|22:408|22:429|22:500|22:502|22:503|22:504)
+                [[ ${retry_exact_release_transport:-0} == 1 ]] || return 5
+                result=10 ;;
+            *) return 5 ;;
+        esac
+        if (( attempt < attempts )) && [[ ${retry_exact_release_transport:-0} == 1 ]]; then sleep 1; fi
+    done
+    return "${result}"
+}
+
+java_publisher_catalog_response() {
+    local response status
+    response="$(java_exact_publisher_response "$@")" || {
+        status=$?
+        # A missing catalog says nothing about any exact release.
+        if (( status == 3 )); then return 5; fi
+        return "${status}"
+    }
+    printf '%s\n' "${response}"
+}
+
+java_release_catalog_member() {
+    local catalog result
+    catalog="$(jq -ces 'select(length == 1) | .[0]')" || return 6
+    result="$(jq -er "$@" <<< "${catalog}")" || return 6
+    [[ ${result} == true ]] && return 0
+    # jq -e returns 1 on false, so the queries emit these as strings.
+    [[ ${result} == false ]] && return 3
+    return 6
+}
+
 # Print the release channel of a downloadable Paper server build.
 paper_version_build_channel() {
-    local version="$1" builds
+    local version="$1" format="${2:-channel}" builds
     [[ ${version} =~ ^[0-9A-Za-z._-]+$ ]] || return 1
-    builds="$(curl -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-        "https://fill.papermc.io/v3/projects/paper/versions/${version}/builds" 2>/dev/null)" || return 1
-    jq -er '[.[] | select((.downloads."server:default".url // "") != "")]
+    builds="$(java_exact_publisher_response -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
+        "https://fill.papermc.io/v3/projects/paper/versions/${version}/builds" 2>/dev/null)" || return "$?"
+    if [[ ${classify_exact_release:-0} == 1 ]]; then
+        builds="$(jq -ces '
+            select(length == 1) | .[0] |
+            select(type == "array" and all(.[]; type == "object" and
+                (.channel | type == "string" and length > 0) and
+                (.downloads | type == "object") and
+                (if .downloads | has("server:default") then
+                    .downloads."server:default".url | type == "string" and startswith("https://")
+                 else true end)))' <<< "${builds}")" || return 6
+        [[ ${builds} != '[]' ]] || return 3
+    fi
+    jq -cer --arg format "${format}" '[.[] | select((.downloads."server:default".url // "") != "")]
         | (map(select(.channel == "STABLE")) | .[0]) // .[0]
-        | .channel | select(type == "string" and length > 0)' <<< "${builds}" 2>/dev/null
+        | select(.channel | type == "string" and length > 0)
+        | if $format == "switch" then
+            select(.id | type == "number" and . > 0 and . <= 2147483647 and . == floor)
+            | .downloads."server:default".checksums.sha256 as $digest
+            | select($digest | type == "string" and test("^[a-f0-9]{64}$"))
+            | {channel, publisher_build:(.id | tostring), publisher_digest:$digest}
+          else .channel end' <<< "${builds}" 2>/dev/null || return 7
 }
 
 resolve_latest_available_paper_version() {
@@ -544,46 +716,193 @@ validate_java_server_selection() {
     fi
 }
 
-# Read only safe archived server identities from the last successful Jenkins build.
-pufferfish_build_version() {
-    local branch="$1"
-    [[ ${branch} =~ ^[0-9]+[.][0-9]+$ ]] || return 1
-    curl --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-        "https://ci.pufferfish.host/job/Pufferfish-${branch}/lastSuccessfulBuild/api/json" |
-        jq -er '
-            select(.result == "SUCCESS" and
-                (.number | type == "number" and . > 0 and floor == .)) |
-            [.artifacts[] | select(.fileName | type == "string") |
-                select(.fileName | test("^pufferfish-paperclip-[0-9]+[.][0-9]+([.][0-9]+)?-R0[.]1-SNAPSHOT-(mojmap|reobf)[.]jar$"))] |
-            select(length > 0 and all(.[]; .fileName as $name |
-                (.relativePath | type == "string" and
-                    test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$") and
-                    (split("/") | all(.[]; . != ".." and . != ".")) and
-                    (endswith("/" + $name) or . == $name)))) |
-            map(.fileName | capture("^pufferfish-paperclip-(?<version>[0-9]+[.][0-9]+([.][0-9]+)?)-R0").version) |
-            unique | select(length == 1) | .[0]'
+pufferfish_job_branches() {
+    local catalog
+    catalog="$(java_publisher_catalog_response --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
+        'https://ci.pufferfish.host/api/json?tree=jobs%5Bname%5D')" || return "$?"
+    jq -ces --arg exact "${classify_exact_release:-0}" '
+        select(length == 1) | .[0].jobs | select(type == "array") |
+        select($exact != "1" or all(.[]; .name | type == "string" and length > 0)) |
+        [.[] | .name | strings | select(test("^Pufferfish-[0-9]+[.][0-9]+$")) |
+            ltrimstr("Pufferfish-")] | unique |
+        sort_by(split(".") | map(tonumber)) | reverse' <<< "${catalog}" || return 6
 }
 
-# Return the exact verified Leaf build, retaining its upstream channel for advice.
-leaf_build_metadata() {
-    local version="$1" metadata build
-    [[ ${version} =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]] || return 1
-    metadata="$(curl --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-        "https://api.leafmc.one/v2/projects/leaf/versions/${version}")" || return 1
-    build="$(jq -er --arg version "${version}" '
-        select(.project_id == "leaf" and .version == $version) |
-        .builds | select(type == "array" and length > 0 and
-            all(.[]; type == "number" and . > 0 and floor == .)) | max' <<< "${metadata}")" || return 1
-    curl --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-        "https://api.leafmc.one/v2/projects/leaf/versions/${version}/builds/${build}" |
-        jq -e --arg version "${version}" --argjson build "${build}" '
-            select(.project_id == "leaf" and .version == $version and .build == $build and
-                (.channel == "default" or .channel == "stable" or .channel == "experimental")) |
-            . as $metadata |
-            .downloads | select(type == "object") | to_entries |
-            map(.value | select(.name == ("leaf-" + $version + "-" + ($build | tostring) + ".jar"))) |
-            select(length == 1 and (.[0].sha256 | type == "string" and test("^[a-fA-F0-9]{64}$"))) |
-            $metadata'
+# A missing latest-build alias alone says nothing about historical artifacts.
+# A validated catalog that lacks the branch can corroborate a branch 404.
+pufferfish_missing_branch() {
+    local branch="$1" branches
+    branches="$(pufferfish_job_branches)" || return "$?"
+    if jq -e --arg branch "${branch}" 'length > 0 and index($branch) == null' <<< "${branches}" >/dev/null; then
+        return 3
+    fi
+    return 7
+}
+
+# Read only safe archived server identities from the last successful Jenkins build.
+pufferfish_build_metadata() {
+    local branch="$1" build="${2:-lastSuccessfulBuild}" response
+    [[ ${build} == lastSuccessfulBuild || ${build} =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ ${branch} =~ ^[0-9]+[.][0-9]+$ ]] || return 1
+    response="$(java_exact_publisher_response --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
+        "https://ci.pufferfish.host/job/Pufferfish-${branch}/${build}/api/json")" || return "$?"
+    pufferfish_build_identity "${build}" "${3-}" <<< "${response}"
+}
+
+pufferfish_build_identity() {
+    local build="$1" identity
+    identity="$(jq -esc --arg build "${build}" '
+        select(length == 1) | .[0] | select(.artifacts | type == "array") |
+        .number as $number | select($build == "lastSuccessfulBuild" or ($number | tostring) == $build) |
+        select(.result == "SUCCESS" and
+            (.number | type == "number" and . > 0 and . <= 2147483647 and floor == .)) |
+        # The runtime consumes the whole artifact array as one path.
+        if (.artifacts | length) == 0 then {game:"",pufferfish_build:$number}
+        else
+            .artifacts | select(length == 1) | .[0] |
+            .fileName as $name |
+            select($name | type == "string" and
+                test("^pufferfish-paperclip-[0-9]+[.][0-9]+([.][0-9]+)?-R0[.]1-SNAPSHOT-(mojmap|reobf)[.]jar$")) |
+            select(.relativePath | type == "string" and
+                test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$") and
+                (split("/") | all(.[]; . != ".." and . != ".")) and
+                (endswith("/" + $name) or . == $name)) |
+            ($name | capture("^pufferfish-paperclip-(?<version>[0-9]+[.][0-9]+([.][0-9]+)?)-R0").version) as $game |
+            {game:$game,pufferfish_build:$number}
+        end')" || return 6
+    if [[ ${2-} != include-empty ]]; then
+        jq -e '.game != ""' <<< "${identity}" >/dev/null || return 8
+    fi
+    printf '%s\n' "${identity}"
+}
+
+# Patches share a Jenkins job. A different game at lastSuccessfulBuild
+# establishes neither support nor absence for the requested exact patch.
+pufferfish_exact_build() {
+    local branch="$1" game="$2" latest status history entries entry resolved latest_row incomplete=no
+    latest="$(pufferfish_build_metadata "${branch}" lastSuccessfulBuild include-empty)" || {
+        status=$?
+        if [[ ${classify_exact_release:-0} == 1 ]] && (( status == 3 )); then
+            pufferfish_missing_branch "${branch}" || status=$?
+            (( status == 7 )) || return "${status}"
+        else
+            return "${status}"
+        fi
+    }
+    if [[ -n ${latest} ]] && jq -e --arg game "${game}" '.game == $game' <<< "${latest}" >/dev/null; then
+        printf '%s\n' "${latest}"
+        return
+    fi
+    # Jenkins exports recent builds and the oldest retained build separately.
+    # Read a bounded prefix and require both boundaries to prove completeness.
+    history="$(java_publisher_catalog_response --connect-timeout 3 --max-time 12 --max-filesize 1048576 -fsSG \
+        --data-urlencode 'tree=name,firstBuild[number],lastBuild[number],builds[number,result,artifacts[fileName,relativePath]]{0,65}' \
+        -H "User-Agent: ${JV_PAPER_USER_AGENT}" "https://ci.pufferfish.host/job/Pufferfish-${branch}/api/json")" || return "$?"
+    entries="$(jq -ces --arg name "Pufferfish-${branch}" '
+        def valid_number: type == "number" and . > 0 and . <= 2147483647 and floor == .;
+        select(length == 1) | .[0] | select(.name == $name and has("firstBuild") and has("lastBuild")) |
+        select(.builds | type == "array" and length <= 65 and all(.[];
+            type == "object" and (.number | valid_number) and has("result") and
+            (.result == null or .result == "SUCCESS" or .result == "FAILURE" or
+             .result == "UNSTABLE" or .result == "ABORTED" or .result == "NOT_BUILT"))) |
+        .builds as $rows |
+        select(($rows | map(.number)) == ($rows | map(.number) | unique | reverse)) |
+        select(if ($rows | length) == 0 then .firstBuild == null and .lastBuild == null
+            else (.firstBuild.number | valid_number) and .lastBuild.number == $rows[0].number and
+                .firstBuild.number <= $rows[-1].number end) |
+        {complete: (($rows | length) <= 64 and .firstBuild.number == $rows[-1].number), rows: $rows}' <<< "${history}")" || return 6
+    jq -e .complete <<< "${entries}" >/dev/null || incomplete=yes
+    if [[ -n ${latest} ]]; then
+        latest_row="$(jq -ce '[.rows[] | select(.result == "SUCCESS")][0] // empty' <<< "${entries}")" || return 7
+        resolved="$(pufferfish_build_identity lastSuccessfulBuild include-empty <<< "${latest_row}")" || return "$?"
+        [[ ${latest} == "${resolved}" ]] || return 7
+    fi
+    while IFS= read -r entry; do
+        resolved="$(pufferfish_build_identity "$(jq -r .number <<< "${entry}")" <<< "${entry}")" || {
+            status=$?
+            # An empty list proves this build has no archived server. Invalid
+            # or ambiguous newer evidence cannot prove an exact selection.
+            (( status == 8 )) && continue
+            return "${status}"
+        }
+        if jq -e --arg game "${game}" '.game == $game' <<< "${resolved}" >/dev/null; then
+            printf '%s\n' "${resolved}"
+            return
+        fi
+    done < <(jq -c '.rows[:64][] | select(.result == "SUCCESS")' <<< "${entries}")
+    [[ ${incomplete} == no ]] || return 7
+    return 8
+}
+
+setup_java_image() {
+    if [[ $1 =~ ^1\.(20\.[56]|21(\.([0-9]|1[01]))?)$ ]]; then printf java21
+    elif [[ $1 =~ ^26\.[1-9][0-9]*(\.(0|[1-9][0-9]*))?$ ]]; then printf java25
+    else return 1; fi
+}
+
+# Validate the published asset before a version enters any policy or picker.
+leaf_release_catalog() {
+    local record page=1 response count releases='[]' games records game image exact_tag=no match
+    games="$(vanilla_metadata)" || return "$?"
+    games="$(jq -ce '[.versions[] | select(.type == "release") | .id]' <<< "${games}")" || return 6
+    while :; do
+        response="$(java_publisher_catalog_response --connect-timeout 3 --max-time 12 -fsS -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
+            "https://api.github.com/repos/Winds-Studio/Leaf/releases?per_page=100&page=${page}")" || return "$?"
+        count="$(jq -ers 'select(length == 1) | .[0] | select(type == "array") | length' <<< "${response}")" || return 6
+        if [[ ${classify_exact_release:-0} == 1 ]]; then
+            match="$(jq -er --arg tag "ver-${specific}" '
+                select(all(.[]; type == "object" and (.tag_name | type == "string" and length > 0)
+                    and (.draft | type == "boolean"))) |
+                any(.[]; .tag_name == $tag and .draft == false) | tostring' <<< "${response}")" || return 6
+            [[ ${match} != true ]] || exact_tag=yes
+        fi
+        records="$(jq -c --argjson games "${games}" '
+            [ .[] | try (
+                select(.draft == false and (.assets | type == "array") and (.prerelease | type == "boolean") and (.body | type == "string")) |
+                . as $release |
+                (.tag_name | capture("^ver-(?<game>[1-9][0-9]*[.](0|[1-9][0-9]*)([.](0|[1-9][0-9]*))?)\\z").game) as $game |
+                select($games | index($game)) |
+                [.assets[] | select(.name | startswith("leaf-" + $game + "-") and endswith(".jar"))] |
+                select(length == 1) | .[0] |
+                select(.state == "uploaded" and (.digest | test("^sha256:[a-f0-9]{64}\\z"))) |
+                select(.browser_download_url == ("https://github.com/Winds-Studio/Leaf/releases/download/" + $release.tag_name + "/" + .name)) |
+                (.name | ltrimstr("leaf-" + $game + "-") | capture("^(?<build>[1-9][0-9]*)[.]jar\\z").build) as $build |
+                ($release.body | split("Checksums") | select(length == 2) | last | ascii_downcase) as $notes |
+                (.digest | ltrimstr("sha256:")) as $hash |
+                # The release workflow publishes one table for the exact uploaded JAR.
+                ($notes | split("\n") | map(select(startswith("|")) |
+                    split("|") | map(gsub("[`*[:space:]]"; "")))) as $table |
+                select(($table | first) == ["","",.name,""] and
+                    ([$table[] | select(.[1] == "sha256")] == [["","sha256",$hash,""]])) |
+                {game:$game,build:$build,digest:.digest,channel:(
+                    if $notes | test("this version of leaf is unsupported|no longer supported") then "UNSUPPORTED"
+                    elif $release.prerelease or ($notes | test("early dev|only for testing|experimental build|do not use in .*production")) then "TESTING"
+                    elif ($notes | test("\\[!(warning|caution|important)\\]")) or
+                         ($notes | split($hash) | last | test("[a-z0-9]")) then empty
+                    else "PRODUCTION" end)}
+            ) catch empty ]' <<< "${response}")" || return 1
+        releases="$(jq -c --argjson more "${records}" '. + $more' <<< "${releases}")" || return 1
+        (( count == 100 )) || break
+        ((page++))
+    done
+    if [[ ${classify_exact_release:-0} == 1 && ${exact_tag} == no ]]; then
+        return 3
+    fi
+    records="$(jq -cr 'group_by(.game) | map(select(length == 1) | first) |
+        sort_by(.game | split(".") | map(tonumber)) | reverse[]' <<< "${releases}")" || return 1
+    while IFS= read -r record; do
+        [[ -n ${record} ]] || continue
+        game="$(jq -r .game <<< "${record}")"
+        image="$(setup_java_image "${game}")" || continue
+        jq -c --arg image "${image}" '. + {image:$image,loader:""}' <<< "${record}"
+    done <<< "${records}" | jq -sc '.'
+}
+
+leaf_select_release() {
+    jq -ce --arg policy "$1" --arg version "$2" '
+        map(select(if $policy == "recommended" then .channel == "PRODUCTION"
+                   elif $policy == "latest" then true
+                   elif $policy == "pinned" then .game == $version else false end)) | first // empty'
 }
 
 # Verify the artifact that the runtime will actually select. Paper compatibility
@@ -594,18 +913,33 @@ paper_fork_version_available() {
     case "${software}" in
         pufferfish)
             branch="$(cut -d. -f1,2 <<< "${version}")"
-            resolved="$(pufferfish_build_version "${branch}")" || return 1
-            [[ ${resolved} == "${version}" ]]
+            resolved="$(pufferfish_build_metadata "${branch}" "${MINECRAFT_PUFFERFISH_BUILD:-}")" || return "$?"
+            jq -e --arg game "${version}" '.game == $game' <<< "${resolved}" >/dev/null
             ;;
-        leaf) leaf_build_metadata "${version}" >/dev/null ;;
+        leaf) leaf_release_catalog | leaf_select_release pinned "${version}" >/dev/null ;;
         *) return 1 ;;
     esac
 }
 
 # Verify an exact pair with the selected project's own metadata/artifact
 # repository. No release synthesis, third-party jars, or alternate loader.
+mojang_release_available() {
+    local version="$1"
+    if [[ ${classify_exact_release:-0} == 1 ]]; then
+        local manifest
+        manifest="$(vanilla_metadata)" || return "$?"
+        java_release_catalog_member --arg v "${version}" '
+            select(all(.versions[]; type == "object" and (.id | type == "string" and length > 0)
+                and (.type | type == "string" and length > 0))) |
+            any(.versions[]; .id == $v and .type == "release") | tostring' <<< "${manifest}"
+        return
+    fi
+    curl --connect-timeout 3 --max-time 8 -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -e --arg version "${version}" '
+        any(.versions[]; .id == $version and .type == "release")' >/dev/null
+}
+
 java_server_version_available() {
-    local software="$1" version="$2" loader="${3:-}" url coordinate prefix patch digest java_class=65
+    local software="$1" version="$2" loader="${3:-}" url coordinate prefix patch digest response java_class=65
     [[ ${version} =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
     case "${software}" in
         paper|purpur|vanilla)
@@ -616,18 +950,24 @@ java_server_version_available() {
     esac
     # Loader metadata can describe profiles independently of Mojang releases.
     # Require the exact game release as well as the exact implementation pair.
-    curl --connect-timeout 3 --max-time 8 -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -e --arg version "${version}" '
-        any(.versions[]; .id == $version and .type == "release")' >/dev/null || return 1
-    if [[ ${software} == pufferfish || ${software} == leaf ]]; then
+    if [[ ${software} == leaf ]]; then
+        [[ -z ${loader} ]] && paper_fork_version_available leaf "${version}"
+        return
+    fi
+    if [[ ${verified_mojang_release:-} != "${version}" ]]; then
+        mojang_release_available "${version}" || return "$?"
+    fi
+    if [[ ${software} == pufferfish ]]; then
         [[ -z ${loader} ]] && paper_fork_version_available "${software}" "${version}"
         return
     fi
     if [[ ${software} == spigot ]]; then
         [[ -z ${loader} ]] || return 1
         [[ ${version} != 26.* ]] || java_class=69
-        curl --connect-timeout 3 --max-time 12 -fsSL "https://hub.spigotmc.org/versions/${version}.json" | jq -e --argjson java_class "${java_class}" '
+        response="$(java_exact_publisher_response --connect-timeout 3 --max-time 12 -fsSL "https://hub.spigotmc.org/versions/${version}.json")" || return "$?"
+        jq -e --argjson java_class "${java_class}" '
             (.javaVersions | type == "array" and index($java_class) != null) and
-            ([.refs.BuildData,.refs.Bukkit,.refs.CraftBukkit,.refs.Spigot] | all(.[]; type == "string" and test("^[a-f0-9]{40}$")))' >/dev/null
+            ([.refs.BuildData,.refs.Bukkit,.refs.CraftBukkit,.refs.Spigot] | all(.[]; type == "string" and test("^[a-f0-9]{40}$")))' <<< "${response}" >/dev/null
         return
     fi
     [[ ${#loader} -le 64 && ${loader} =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]] || return 1
@@ -657,19 +997,26 @@ java_server_version_available() {
                 url="https://meta.quiltmc.org/v3/versions/loader/${version}/${loader}/server/json"
                 coordinate="org.quiltmc:quilt-loader:${loader}"
             fi
-            curl --connect-timeout 3 --max-time 12 -fsSL "${url}" | jq -e --arg version "${version}" --arg loader "${coordinate}" '
-                .inheritsFrom == $version and
+            response="$(java_exact_publisher_response --connect-timeout 3 --max-time 12 -fsSL "${url}")" || return "$?"
+            jq -es --arg version "${version}" --arg loader "${coordinate}" '
+                length == 1 and (.[0] | .inheritsFrom == $version and
                 (.mainClass | type == "string" and endswith(".KnotServer")) and
-                any(.libraries[]; .name == $loader)' >/dev/null
+                any(.libraries[]; .name == $loader))' <<< "${response}" >/dev/null || return 6
+            if [[ ${switch_exact_preview:-0} == 1 ]]; then
+                jq -Sc . <<< "${response}" | sha256sum | cut -d ' ' -f1
+            fi
             return
             ;;
         *) return 1 ;;
     esac
-    digest="$(curl --connect-timeout 3 --max-time 12 -fsSL "${url}")" || return 1
-    [[ ${digest} =~ ^[a-fA-F0-9]{40}$ ]]
+    digest="$(java_exact_publisher_response --connect-timeout 3 --max-time 12 -fsSL "${url}")" || return "$?"
+    [[ ${digest} =~ ^[a-fA-F0-9]{40}$ ]] || return 6
+    if [[ ${switch_exact_preview:-0} == 1 ]]; then
+        printf '%s\n' "${digest,,}"
+    fi
 }
 
-# Setup-time discovery only. Every selected pin is checked by the existing
+# Publisher-aware discovery. Every selected pin is checked by the existing
 # exact upstream verifier before it can leave this resolver.
 resolve_setup_loader() {
     local software="$1" game="$2" metadata prefix
@@ -678,12 +1025,24 @@ resolve_setup_loader() {
         fabric|quilt)
             local api=https://meta.fabricmc.net/v2
             [[ ${software} != quilt ]] || api=https://meta.quiltmc.org/v3
-            curl --connect-timeout 3 --max-time 8 -fsSL "${api}/versions/loader/${game}" |
-                jq -er --arg software "${software}" '[.[] | .loader | select(if $software == "fabric" then .stable == true else .stable != false end) | .version | select(test("^[0-9]+([.][0-9]+){1,3}$"))][0] // empty'
+            metadata="$(java_exact_publisher_response --connect-timeout 3 --max-time 8 -fsSL "${api}/versions/loader/${game}")" || return "$?"
+            if [[ ${classify_exact_release:-0} == 1 ]]; then
+                metadata="$(jq -ces 'select(length == 1) | .[0] | select(type == "array" and
+                    all(.[]; .loader | type == "object" and (.version | type == "string" and length > 0) and
+                        (.stable == null or (.stable | type == "boolean"))))' <<< "${metadata}")" || return 6
+                [[ ${metadata} != '[]' ]] || return 3
+            fi
+            jq -er --arg software "${software}" '
+                [.[] | .loader
+                    | select(if $software == "fabric" then .stable == true else .stable != false end)
+                    | .version | select(test("^[0-9]+([.][0-9]+){1,3}$"))]
+                | if $software == "quilt" then sort_by(split(".") | map(tonumber)) | last else first end
+                // empty' <<< "${metadata}" || return 7
             ;;
         forge)
-            curl --connect-timeout 3 --max-time 8 -fsSL https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json |
-                jq -er --arg game "${game}" '.promos | .[$game + "-recommended"] // .[$game + "-latest"] | select(type == "string" and test("^[0-9]+([.][0-9]+){1,3}$"))'
+            metadata="$(java_publisher_catalog_response --connect-timeout 3 --max-time 8 -fsSL https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json)" || return "$?"
+            jq -es 'length == 1 and (.[0].promos | type == "object" and length > 0)' <<< "${metadata}" >/dev/null || return 6
+            jq -er --arg game "${game}" '.promos | .[$game + "-recommended"] // .[$game + "-latest"] | select(type == "string" and test("^[0-9]+([.][0-9]+){1,3}$"))' <<< "${metadata}" || return 7
             ;;
         neoforge)
             if [[ ${game} =~ ^26\.([1-9][0-9]*)(\.([0-9]+))?$ ]]; then
@@ -691,16 +1050,47 @@ resolve_setup_loader() {
             elif [[ ${game} =~ ^1\.(20|21)(\.([0-9]+))?$ ]]; then
                 prefix="${BASH_REMATCH[1]}.${BASH_REMATCH[3]:-0}."
             else return 1; fi
-            metadata="$(curl --connect-timeout 3 --max-time 8 -fsSL https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml)" || return 1
-            printf '%s\n' "${metadata}" | sed 's/<version>/\n<version>/g' | sed -n 's/.*<version>\([0-9][0-9.]*\)<\/version>.*/\1/p' |
-                jq -Rrs --arg prefix "${prefix}" 'split("\n") | map(select(startswith($prefix) and test("^[0-9]+([.][0-9]+){2,3}$"))) | sort_by(split(".") | map(tonumber)) | last // empty'
+            metadata="$(java_retry_catalog_transport=1 java_publisher_catalog_response --connect-timeout 3 --max-time 8 -fsSL https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml)" || return "$?"
+            python3 -c '
+import re, sys, xml.etree.ElementTree as xml
+raw = sys.stdin.read(4 * 1024 * 1024 + 1)
+if len(raw) > 4 * 1024 * 1024 or "<!" in raw:
+    sys.exit(6)
+try:
+    root = xml.fromstring(raw)
+except xml.ParseError:
+    sys.exit(6)
+catalogs = root.findall("./versioning/versions")
+if root.tag != "metadata" or len(catalogs) != 1 or not len(catalogs[0]):
+    sys.exit(6)
+matched = []
+for element in catalogs[0]:
+    if element.tag != "version" or len(element) or not (element.text or "").strip():
+        sys.exit(6)
+    if element.text.startswith(sys.argv[1]):
+        if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2,3}(?:-[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*)?", element.text):
+            sys.exit(6)
+        matched.append(element.text)
+if not matched:
+    sys.exit(3)
+stable = [version for version in matched if re.fullmatch(r"[0-9]+(?:[.][0-9]+){2,3}", version)]
+if not stable:
+    sys.exit(9)
+stable.sort(key=lambda version: tuple(map(int, version.split("."))))
+print(stable[-1])
+' "${prefix}" <<< "${metadata}"
             ;;
         *) return 1 ;;
     esac
 }
 
 resolve_setup_java_runtime() {
-    local software="$1" policy="$2" specific="$3" game loader image releases branches branch discovered metadata reason
+    local software="$1" policy="$2" specific="$3" game loader image releases branches branch discovered metadata reason catalog outcome pufferfish="{}" publisher="{}"
+    if [[ ${software} == leaf ]]; then
+        catalog="$(leaf_release_catalog)" || return "$?"
+        leaf_select_release "${policy}" "${specific}" <<< "${catalog}" || return 7
+        return
+    fi
     case "${policy}" in recommended|pinned) ;; *) return 1 ;; esac
     if [[ ${policy} == pinned ]]; then
         [[ ${specific} =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
@@ -710,26 +1100,17 @@ resolve_setup_java_runtime() {
             pufferfish)
                 # Ask Jenkins which jobs actually exist. Probing every Mojang
                 # release branch can exhaust the preview deadline on absent jobs.
-                branches="$(curl --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" \
-                    'https://ci.pufferfish.host/api/json?tree=jobs%5Bname%5D' |
-                    jq -er '[.jobs[] | .name | select(type == "string") |
-                        select(test("^Pufferfish-[0-9]+[.][0-9]+$")) |
-                        ltrimstr("Pufferfish-")] | unique |
-                        sort_by(split(".") | map(tonumber)) | reverse | .[0:4][]')" || return 1
+                branches="$(pufferfish_job_branches)" || return 1
+                branches="$(jq -er '.[0:4][]' <<< "${branches}")" || return 1
                 releases=''
                 while IFS= read -r branch; do
-                    discovered="$(pufferfish_build_version "${branch}")" || continue
+                    pufferfish="$(pufferfish_build_metadata "${branch}")" || continue
+                    discovered="$(jq -er .game <<< "${pufferfish}")" || continue
                     [[ $(cut -d. -f1,2 <<< "${discovered}") == "${branch}" ]] || continue
-                    java_server_version_available pufferfish "${discovered}" || continue
+                    mojang_release_available "${discovered}" || continue
                     releases="${discovered}"
                     break
                 done <<< "${branches}"
-                ;;
-            leaf)
-                releases="$(curl --connect-timeout 3 --max-time 12 -fsSL -H "User-Agent: ${JV_PAPER_USER_AGENT}" https://api.leafmc.one/v2/projects/leaf |
-                    jq -er 'select(.project_id == "leaf") | .versions |
-                        map(select(type == "string" and test("^[0-9]+[.][0-9]+([.][0-9]+)?$"))) |
-                        unique | sort_by(split(".") | map(tonumber)) | reverse[]')" || return 1
                 ;;
             fabric|neoforge)
                 releases="$(vanilla_metadata | jq -er '.versions[] | select(.type == "release") | .id')" || return 1
@@ -738,41 +1119,133 @@ resolve_setup_java_runtime() {
         esac
     fi
     while IFS= read -r game; do
-        if [[ ${game} =~ ^1\.(20\.[56]|21(\.([0-9]|1[01]))?)$ ]]; then image=java21
-        elif [[ ${game} =~ ^26\.[1-9][0-9]*(\.(0|[1-9][0-9]*))?$ ]]; then image=java25
-        else continue; fi
+        image="$(setup_java_image "${game}")" || continue
         [[ ${software} != spigot ]] || image+=-jdk
-        loader="$(resolve_setup_loader "${software}" "${game}")" || continue
+        if [[ ${classify_exact_release:-0} == 1 ]]; then
+            case "${software}" in
+                pufferfish|spigot|fabric|quilt|forge|neoforge)
+                    mojang_release_available "${game}" || return "$?" ;;
+            esac
+        fi
+        loader="$(resolve_setup_loader "${software}" "${game}")" || {
+            outcome=$?
+            [[ ${classify_exact_release:-0} != 1 ]] || return "${outcome}"
+            continue
+        }
         validate_java_server_selection "${software}" pinned "${game}" "${loader}" "${image}" || continue
-        java_server_version_available "${software}" "${game}" "${loader}" || continue
-        reason=''
-        if [[ ${software} == leaf ]]; then
-            metadata="$(leaf_build_metadata "${game}")" || continue
-            if jq -e '(.channel // "" | ascii_downcase) == "experimental"' <<< "${metadata}" >/dev/null; then
-                reason='Leaf labels this build Experimental. It is available for setup.'
+        if [[ ${software} == pufferfish ]]; then
+            if [[ ${policy} == pinned ]]; then
+                branch="$(cut -d. -f1,2 <<< "${game}")"
+                pufferfish="$(pufferfish_exact_build "${branch}" "${game}")" || {
+                    outcome=$?
+                    if [[ ${classify_exact_release:-0} == 1 ]]; then
+                        return "${outcome}"
+                    fi
+                    continue
+                }
+                if ! jq -e --arg game "${game}" '.game == $game' <<< "${pufferfish}" >/dev/null; then
+                    [[ ${classify_exact_release:-0} != 1 ]] || return 7
+                    continue
+                fi
+                if [[ ${classify_exact_release:-0} != 1 ]]; then mojang_release_available "${game}" || continue; fi
+            fi
+        elif [[ ${software} == paper && ${switch_exact_preview:-0} == 1 ]]; then
+            publisher="$(paper_version_build_channel "${game}" switch)" || return "$?"
+        elif [[ ${software} == purpur && ${switch_exact_preview:-0} == 1 ]]; then
+            metadata="$(java_exact_publisher_response -fsSL "https://api.purpurmc.org/v2/purpur/${game}")" || return "$?"
+            publisher="$(jq -ces --arg game "${game}" '
+                select(length == 1) | .[0] | select(.project == "purpur" and .version == $game)
+                | .builds as $builds
+                | select(($builds.latest | type == "string" and test("^[1-9][0-9]{0,8}$")) and
+                         ($builds.all | type == "array" and index($builds.latest) != null))
+                | {publisher_build:$builds.latest}' <<< "${metadata}")" || return 6
+        else
+            local verified_mojang_release=''
+            [[ ${classify_exact_release:-0} != 1 ]] || verified_mojang_release="${game}"
+            local artifact_identity
+            artifact_identity="$(java_server_version_available "${software}" "${game}" "${loader}")" || {
+                outcome=$?
+                if [[ ${classify_exact_release:-0} == 1 ]]; then
+                    # A missing artifact for the selected loader does not
+                    # establish that the game itself has no publisher release.
+                    if [[ -n ${loader} && ${outcome} == 3 ]]; then
+                        [[ ${switch_exact_preview:-0} != 1 ]] || return 8
+                        return 7
+                    fi
+                    return "${outcome}"
+                fi
+                continue
+            }
+            if [[ -n ${artifact_identity} && ${switch_exact_preview:-0} == 1 ]]; then
+                publisher="$(jq -cn --arg identity "${artifact_identity}" '{publisher_digest:$identity}')"
             fi
         fi
-        jq -cn --arg game "${game}" --arg loader "${loader}" --arg image "${image}" --arg reason "${reason}" '{game:$game,loader:$loader,image:$image,reason:$reason}'
+        reason=''
+        jq -cn --arg game "${game}" --arg loader "${loader}" --arg image "${image}" --arg reason "${reason}" --argjson publisher "${publisher}" --argjson fork "${pufferfish}" '{game:$game,loader:$loader,image:$image,reason:$reason} + $fork + $publisher'
         return
     done <<< "${releases}"
     return 1
 }
 
+# The Version request also checks the container and cross-play components.
+# Bound release discovery so an unavailable catalog cannot consume that request.
+resolve_version_workspace_java_runtime() {
+    timeout 20s bash -c 'source "$1"; resolve_setup_java_runtime "$2" recommended ""' _ "${BASH_SOURCE[0]}" "$1"
+}
+
+# Machine-readable contract for the matrix. Ordinary Setup still receives the
+# existing resolver result and ordinary Version keeps its boolean contract.
+resolve_switch_matrix_java_release() {
+    local classify_exact_release=1 resolved outcome reason
+    if resolved="$(resolve_setup_java_runtime "$1" pinned "$2")"; then
+        jq -cn --argjson runtime "${resolved}" '{outcome:"AVAILABLE",runtime:$runtime}'
+    else
+        outcome=$?
+        case ${outcome} in
+            3) printf '%s\n' '{"outcome":"UNSUPPORTED"}'; return ;;
+            4) reason=publisher_request_timeout ;;
+            10) reason=publisher_request_failed ;;
+            5) reason=publisher_request_failed ;;
+            6) reason=publisher_response_invalid ;;
+            7) reason=publisher_selection_unverified ;;
+            8) printf '%s\n' '{"outcome":"UNAVAILABLE"}'; return ;;
+            9) printf '%s\n' '{"outcome":"NO_ELIGIBLE_STABLE_ARTIFACT"}'; return ;;
+            *) reason=publisher_exact_release_inconclusive ;;
+        esac
+        jq -cn --arg verification "${reason}" '{outcome:"UNVERIFIED",verification:$verification}'
+    fi
+}
+
 purpur_metadata() {
-    curl --connect-timeout 5 --max-time 20 -fsSL https://api.purpurmc.org/v2/purpur | jq -e '
+    local metadata
+    metadata="$(java_publisher_catalog_response --connect-timeout 5 --max-time 20 -fsSL https://api.purpurmc.org/v2/purpur)" || return "$?"
+    jq -e '
         select(.metadata.current | type == "string" and test("^[0-9]+([.][0-9]+){1,2}$"))
         | select(.versions | type == "array" and length > 0 and all(.[]; type == "string" and test("^[0-9]+([.][0-9]+){1,2}$")))
-        | select(.metadata.current as $current | .versions | index($current) != null)'
+        | select(.metadata.current as $current | .versions | index($current) != null)' <<< "${metadata}" || return 6
 }
 vanilla_metadata() {
-    curl --connect-timeout 5 --max-time 20 -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -e '
+    local metadata
+    metadata="$(java_publisher_catalog_response --connect-timeout 5 --max-time 20 -fsSL https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)" || return "$?"
+    jq -e '
         select(.latest.release | type == "string" and length > 0)
         | select(.versions | type == "array" and length > 0)
-        | select(.latest.release as $release | any(.versions[]; .id == $release and .type == "release"))'
+        | select(.latest.release as $release | any(.versions[]; .id == $release and .type == "release"))' <<< "${metadata}" || return 6
 }
 server_version_available() {
     local version="$1"
     [[ ${version} =~ ^[0-9A-Za-z._-]+$ ]] || return 1
+    if [[ ${classify_exact_release:-0} == 1 ]]; then
+        local catalog
+        case "${MINECRAFT_SERVER_TYPE-paper}" in
+            purpur)
+                catalog="$(purpur_metadata)" || return "$?"
+                java_release_catalog_member --arg v "${version}" '.versions | (index($v) != null) | tostring' <<< "${catalog}"
+                return
+                ;;
+            vanilla) mojang_release_available "${version}"; return ;;
+        esac
+    fi
     case "${MINECRAFT_SERVER_TYPE-paper}" in
         paper) paper_version_build_channel "${version}" >/dev/null ;;
         purpur) purpur_metadata | jq -e --arg v "${version}" '.versions | index($v) != null' >/dev/null ;;
@@ -781,15 +1254,13 @@ server_version_available() {
         *) return 1 ;;
     esac
 }
-server_version_recommended_available() {
-    if [[ ${MINECRAFT_SERVER_TYPE-paper} == paper ]]; then paper_version_has_stable_build "$1"; else server_version_available "$1"; fi
-}
 resolve_recommended_server_version() {
     case "${MINECRAFT_SERVER_TYPE-paper}" in
         paper) resolve_latest_stable_paper_version ;;
         purpur) purpur_metadata | jq -er '.metadata.current' ;;
         vanilla) vanilla_metadata | jq -er '.latest.release' ;;
-        pufferfish|leaf) resolve_setup_java_runtime "${MINECRAFT_SERVER_TYPE}" recommended '' | jq -er .game ;;
+        pufferfish|leaf|spigot|fabric|forge|neoforge|quilt)
+            resolve_setup_java_runtime "${MINECRAFT_SERVER_TYPE}" recommended '' | jq -er .game ;;
         *) return 1 ;;
     esac
 }
@@ -797,12 +1268,15 @@ resolve_latest_server_version() {
     case "${MINECRAFT_SERVER_TYPE-paper}" in
         paper) resolve_latest_available_paper_version ;;
         purpur) purpur_metadata | jq -er '.versions | sort_by(split(".") | map(tonumber)) | last' ;;
-        vanilla|pufferfish|leaf) resolve_recommended_server_version ;;
+        leaf) resolve_setup_java_runtime leaf latest '' | jq -er .game ;;
+        # These publishers use Setup's single eligible release selection.
+        vanilla|pufferfish|spigot|fabric|forge|neoforge|quilt) resolve_recommended_server_version ;;
         *) return 1 ;;
     esac
 }
 server_version_channel() {
-    if [[ ${MINECRAFT_SERVER_TYPE-paper} == paper ]]; then paper_version_build_channel "$1"; else server_version_available "$1" && printf RELEASE; fi
+    if [[ ${MINECRAFT_SERVER_TYPE-paper} == leaf ]]; then resolve_setup_java_runtime leaf pinned "$1" | jq -er .channel
+    elif [[ ${MINECRAFT_SERVER_TYPE-paper} == paper ]]; then paper_version_build_channel "$1"; else server_version_available "$1" && printf RELEASE; fi
 }
 
 render_runtime_files() {
@@ -996,11 +1470,29 @@ update_firewall_ports() {
 
 wait_for_rcon() {
     local timeout="${1:-900}" elapsed=0
+    local container="${JV_INSTANCE_CONTAINER:-minecraft}" unit="${JV_INSTANCE_UNIT:-minecraft.service}"
+    local properties key value loaded active sub job
     while (( elapsed < timeout )); do
         # A stopping container can still answer RCON; check the unit after the probe.
-        if podman exec minecraft rcon-cli 'list' >/dev/null 2>&1 &&
-            systemctl is-active --quiet minecraft.service; then
+        if podman exec "${container}" rcon-cli list >/dev/null 2>&1 &&
+            systemctl is-active --quiet "${unit}"; then
             return 0
+        fi
+        # A queued start or automatic restart can still make progress.
+        if properties="$(systemctl show --all --property=LoadState,ActiveState,SubState,Job -- "${unit}" 2>/dev/null)"; then
+            loaded= active= sub= job=unknown
+            while IFS='=' read -r key value; do
+                case "${key}" in
+                    LoadState) loaded="${value}" ;;
+                    ActiveState) active="${value}" ;;
+                    SubState) sub="${value}" ;;
+                    Job) job="${value}" ;;
+                esac
+            done <<< "${properties}"
+            if [[ ${loaded} == loaded && ( -z ${job} || ${job} == 0 ) &&
+                  ( ${active}:${sub} == failed:failed || ${active}:${sub} == inactive:dead ) ]]; then
+                return 2
+            fi
         fi
         sleep 5
         elapsed=$((elapsed + 5))
@@ -1035,3 +1527,24 @@ resolve_bedrock_release() {
         capture("^https://www[.]minecraft[.]net/bedrockdedicatedserver/bin-linux/bedrock-server-(?<version>[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?)[.]zip$").version] |
         unique | select(length == 1) | .[0]'
 }
+
+# Verify the exact stable Linux ZIP at the publisher's fixed URL. The bounded
+# range request checks the ZIP signature and binds the publisher's artifact
+# identity without downloading the server during each review.
+verify_bedrock_release_artifact() (
+    local version="$1" url dir artifact
+    [[ ${version} =~ ^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}(\.[0-9]{1,8})?$ ]] || return 1
+    url="https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-${version}.zip"
+    dir="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "${dir}"' EXIT
+    [[ $(curl --proto '=https' --connect-timeout 3 --max-time 12 --max-filesize 4 -fsS \
+        -A "itzg/minecraft-bedrock-server" \
+        --range 0-3 -D "${dir}/headers" -o "${dir}/magic" -w '%{http_code}' "${url}") == 206 ]] || return 1
+    [[ $(od -An -tx1 "${dir}/magic" | tr -d '[:space:]') == 504b0304 ]] || return 1
+    artifact="$(awk '{
+        sub(/\r$/, "")
+        if (tolower($1) == "etag:" && NF == 2 && $2 ~ /^"[[:alnum:].:_-]+"$/) etag = $2
+        if (tolower($1) == "content-range:" && NF == 3 && $2 == "bytes" && $3 ~ /^0-3\/[1-9][0-9]+$/) size = $3
+    } END {if (etag != "" && size != "") print etag " " size; else exit 1}' "${dir}/headers")" || return 1
+    jq -cn --arg url "${url}" --arg identity "${artifact}" '{url:$url,identity:$identity}'
+)

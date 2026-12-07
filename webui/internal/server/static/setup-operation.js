@@ -12,21 +12,24 @@ document.addEventListener("DOMContentLoaded", () => {
     configure?.addEventListener("click", (event) => {
       if (applyForm.dataset.smbRequired === "true" && !passwordConfirmed) {
         event.preventDefault();
-        if (passwordDialog && !passwordDialog.open) passwordDialog.showModal();
+        if (passwordDialog && !passwordDialog.open) jvOpenPopup(passwordDialog);
       } else if (applyForm.dataset.eulaAccepted !== "true") {
         event.preventDefault();
-        if (eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+        if (eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
       }
     });
-    passwordDialog?.querySelector("[data-setup-password-cancel]")?.addEventListener("click", () => passwordDialog.close());
+    passwordDialog?.querySelector("[data-setup-password-cancel]")?.addEventListener("click", () => {
+      if (password) password.value = "";
+      passwordDialog.close();
+    });
     passwordDialog?.addEventListener("close", () => {
-      if (!passwordConfirmed && password) password.value = "";
+      if (!passwordDialog.open && !passwordConfirmed && password) password.value = "";
     });
     const continueWithPassword = () => {
       if (!password?.reportValidity()) return;
       passwordConfirmed = true;
       passwordDialog.close();
-      if (applyForm.dataset.eulaAccepted !== "true" && eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+      if (applyForm.dataset.eulaAccepted !== "true" && eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
       else applyForm.requestSubmit(configure);
     };
     passwordDialog?.querySelector("[data-setup-password-continue]")?.addEventListener("click", continueWithPassword);
@@ -36,10 +39,14 @@ document.addEventListener("DOMContentLoaded", () => {
       continueWithPassword();
     });
     eulaDialog?.querySelectorAll("[data-setup-eula-cancel], [data-setup-eula-decline]").forEach((button) => {
-      button.addEventListener("click", () => eulaDialog.close());
+      button.addEventListener("click", () => {
+        passwordConfirmed = false;
+        if (password) password.value = "";
+        eulaDialog.close();
+      });
     });
     eulaDialog?.addEventListener("close", () => {
-      if (!submitting) {
+      if (!eulaDialog.open && !submitting) {
         passwordConfirmed = false;
         if (password) password.value = "";
       }
@@ -47,12 +54,12 @@ document.addEventListener("DOMContentLoaded", () => {
     applyForm.addEventListener("submit", async (event) => {
       if (applyForm.dataset.smbRequired === "true" && !passwordConfirmed) {
         event.preventDefault();
-        if (passwordDialog && !passwordDialog.open) passwordDialog.showModal();
+        if (passwordDialog && !passwordDialog.open) jvOpenPopup(passwordDialog);
         return;
       }
       if (applyForm.dataset.eulaAccepted !== "true" && event.submitter?.dataset.setupEulaAccept === undefined) {
         event.preventDefault();
-        if (eulaDialog && !eulaDialog.open) eulaDialog.showModal();
+        if (eulaDialog && !eulaDialog.open) jvOpenPopup(eulaDialog);
         return;
       }
       event.preventDefault();
@@ -75,6 +82,14 @@ document.addEventListener("DOMContentLoaded", () => {
           body: body.toString(),
         });
         const response = addingServer ? await submit() : await resumeReviewedIdentitySubmission(submit, body.get("csrf") || "");
+        if (!response) {
+          submitting = false;
+          if (configure) {
+            configure.disabled = false;
+            configure.textContent = addingServer ? jvT("ui.7ac52b00d920") : jvT("ui.fef1e933ec92");
+          }
+          return;
+        }
         if (response.redirected) {
           window.location.assign(response.url);
           return;
@@ -130,7 +145,63 @@ document.addEventListener("DOMContentLoaded", () => {
   diagnosticLogView?.addEventListener("click", () => window.JustVoxelLiveConsole.open({
     kind: "setup", operationID: panel.dataset.operationId, state: consoleState, stage: consoleStage,
   }));
-  dashboardLink?.addEventListener("click", () => window.JustVoxelLiveConsole.close());
+  const dashboardOpener = () => {
+    if (window.name !== "justvoxel-add-server") return null;
+    try {
+      const opener = window.opener;
+      return opener && !opener.closed && opener.location.origin === window.location.origin ? opener : null;
+    } catch {
+      return null;
+    }
+  };
+  const returnToDashboardOpener = (opener) => {
+    try {
+      opener.location.assign("/?workspace=minecraft-servers");
+      opener.focus();
+      window.close();
+    } catch {
+      window.location.assign(dashboardLink.href);
+    }
+  };
+  dashboardLink?.addEventListener("click", (event) => {
+    window.JustVoxelLiveConsole.close();
+    const opener = dashboardOpener();
+    if (!opener || !terminalState(consoleState)) return;
+    event.preventDefault();
+    returnToDashboardOpener(opener);
+  });
+
+  let restarting = false;
+  startOverForm?.addEventListener("submit", async (event) => {
+    if (restarting) {
+      event.preventDefault();
+      return;
+    }
+    const opener = dashboardOpener();
+    if (!opener || consoleState !== "rolled_back") return;
+    event.preventDefault();
+    restarting = true;
+    const button = startOverForm.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      const body = new URLSearchParams(new FormData(startOverForm));
+      body.set("operation_id", panel.dataset.operationId);
+      const response = await fetch("/minecraft/servers/add/cancel", {
+        method: "POST", credentials: "same-origin", redirect: "error",
+        headers: {Accept: "application/json"},
+        body,
+      });
+      if (response.status !== 204) throw new Error();
+      window.JustVoxelLiveConsole.close();
+      if (dashboardOpener() === opener) returnToDashboardOpener(opener);
+      else window.location.assign(dashboardLink.href);
+    } catch {
+      if (statusText) statusText.textContent = jvT("ui.ee4e2378bd55");
+    } finally {
+      restarting = false;
+      if (button) button.disabled = false;
+    }
+  });
 
   let failures = 0;
   let finished = false;

@@ -837,8 +837,12 @@ func hashPluginAt(root *os.File, name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 func readPluginManifest(dataPath string) (pluginManifest, []byte, error) {
+	return readPluginManifestAt(unix.AT_FDCWD, filepath.Join(dataPath, ".justvoxel"))
+}
+
+func readPluginManifestAt(dataFD int, directory string) (pluginManifest, []byte, error) {
 	empty := pluginManifest{SchemaVersion: "v1", Artifacts: []pluginManifestEntry{}}
-	fd, err := unix.Open(filepath.Join(dataPath, ".justvoxel"), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(dataFD, directory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return empty, nil, nil
 	}
@@ -1315,48 +1319,70 @@ func pluginService(ctx context.Context, id, action string) error {
 	return err
 }
 func verifyPluginRuntime(ctx context.Context, id, version string) error {
-	return verifyPluginRuntimeMode(ctx, id, version, false)
+	return verifyPluginRuntimeMode(ctx, id, version, "")
 }
 
 func verifyPluginInstallRuntime(ctx context.Context, id, version string) error {
-	return verifyPluginRuntimeMode(ctx, id, version, true)
+	return verifyPluginRuntimeMode(ctx, id, version, "--content-install")
 }
 
-func verifyPluginRuntimeMode(ctx context.Context, id, version string, contentInstall bool) error {
+func verifyPluginRuntimeMode(ctx context.Context, id, version, mode string) error {
+	switchMode := mode == "--switch" || mode == "--switch-clone"
 	if err := validatePluginInstance(id, ""); err != nil {
+		if switchMode {
+			return errors.Join(err, &pluginRuntimeVerificationError{switchStatus: switchVerificationConfiguration})
+		}
 		return err
 	}
-	deadline := time.NewTimer(900 * time.Second)
-	defer deadline.Stop()
-	for {
-		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, err := pluginInstallCommand(probe, "podman", "exec", "minecraft-"+id, "rcon-cli", "list")
-		active, stateErr := pluginServiceActive(probe, id)
-		cancel()
-		if err == nil && stateErr == nil && active {
-			break
-		}
-		timer := time.NewTimer(5 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-deadline.C:
-			timer.Stop()
-			return errors.New("Minecraft runtime readiness timed out")
-		case <-timer.C:
+	verifyTimeout := 2 * time.Minute
+	if switchMode {
+		// Switch's verifier owns both readiness and exact session checks.
+		verifyTimeout = 17 * time.Minute
+	} else {
+		deadline := time.NewTimer(900 * time.Second)
+		defer deadline.Stop()
+		for {
+			probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := pluginInstallCommand(probe, "podman", "exec", "minecraft-"+id, "rcon-cli", "list")
+			active, stateErr := pluginServiceActive(probe, id)
+			cancel()
+			if err == nil && stateErr == nil && active {
+				break
+			}
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-deadline.C:
+				timer.Stop()
+				return errors.New("Minecraft runtime readiness timed out")
+			case <-timer.C:
+			}
 		}
 	}
-	verify, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	verify, cancel := context.WithTimeout(ctx, verifyTimeout)
 	defer cancel()
 	args := []string{"--instance", id}
-	if contentInstall {
-		args = append(args, "--content-install")
+	if mode != "" {
+		args = append(args, mode)
 	}
 	args = append(args, version)
 	output, err := pluginInstallCommand(verify, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", args...)
 	if err != nil {
-		return &pluginRuntimeVerificationError{cause: err, output: string(output[:min(len(output), 64<<10)])}
+		if switchMode {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			// Only the helper's exit status crosses the Switch diagnostic boundary.
+			var exit interface{ ExitCode() int }
+			failure := &pluginRuntimeVerificationError{}
+			if errors.As(err, &exit) {
+				failure.switchStatus = exit.ExitCode()
+			}
+			return failure
+		}
+		return &pluginRuntimeVerificationError{output: string(output[:min(len(output), 64<<10)])}
 	}
 	return nil
 }
@@ -2160,10 +2186,10 @@ func placePluginArtifact(root *os.File, directory, id string, a pluginInstallArt
 		err = errors.New("Staged artifact changed")
 	}
 	if err == nil {
-		err = f.Sync()
+		err = unix.Fchmod(fd, 0644)
 	}
 	if err == nil {
-		err = unix.Fchmod(fd, 0644)
+		err = f.Sync()
 	}
 	closeErr := f.Close()
 	if err != nil {
@@ -2181,18 +2207,22 @@ func commitPluginManifest(dataPath string, previous []byte, manifest pluginManif
 	return commitPluginManifestContent(dataPath, previous, manifest, nil)
 }
 func commitPluginManifestContent(dataPath string, previous []byte, manifest pluginManifest, exactRaw []byte) (bool, error) {
-	if err := validatePluginManifest(manifest); err != nil {
-		return false, err
-	}
-	_, raw, err := readPluginManifest(dataPath)
-	if err != nil || !bytes.Equal(raw, previous) {
-		return false, errors.New("Ownership manifest changed")
-	}
 	dataFD, err := unix.Open(dataPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return false, err
 	}
 	defer unix.Close(dataFD)
+	return commitPluginManifestAt(dataFD, previous, manifest, exactRaw)
+}
+
+func commitPluginManifestAt(dataFD int, previous []byte, manifest pluginManifest, exactRaw []byte) (bool, error) {
+	if err := validatePluginManifest(manifest); err != nil {
+		return false, err
+	}
+	_, raw, err := readPluginManifestAt(dataFD, ".justvoxel")
+	if err != nil || !bytes.Equal(raw, previous) {
+		return false, errors.New("Ownership manifest changed")
+	}
 	if err := unix.Mkdirat(dataFD, ".justvoxel", 0700); err != nil && !errors.Is(err, unix.EEXIST) {
 		return false, err
 	}
@@ -2240,7 +2270,7 @@ func commitPluginManifestContent(dataPath string, previous []byte, manifest plug
 		return false, closeErr
 	}
 	// Validate the existing manifest again immediately before the atomic replacement.
-	_, current, err := readPluginManifest(dataPath)
+	_, current, err := readPluginManifestAt(dataFD, ".justvoxel")
 	if err != nil || !bytes.Equal(current, previous) {
 		return false, errors.New("Ownership manifest changed")
 	}

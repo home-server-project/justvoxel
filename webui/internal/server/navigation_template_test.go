@@ -364,7 +364,7 @@ func TestBackupsLibraryLeadsWorkspaceAndOwnsActions(t *testing.T) {
 	if !strings.Contains(string(styles), ".backup-destination-change>summary{display:flex") {
 		t.Fatal("Change destination must be a normal right-aligned action button")
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(styles)); got != "e414942748a1d69286bec340e0e804be95394d864139787560f3cc0cf1a761da" {
+	if got := fmt.Sprintf("%x", sha256.Sum256(styles)); got != "4b5901253b2541cee6966c71e4a425abf880411a66abb97d6286a6f151e53077" {
 		t.Fatal("new-backups.css must remain frozen; standard action sizing belongs in app.css")
 	}
 	for _, want := range []string{
@@ -765,7 +765,7 @@ func TestWallpaperSettingsUX(t *testing.T) {
 		"const reset = async () => {\n    preference = defaultPreference();",
 		`savePreference(preference)`,
 		`await storedImage("delete")`,
-		`try { await reset(); }`,
+		`try { await reset(); jvNotify(error); } catch (failure) { showError(failure); }`,
 		`input.checked = input.value === preference.mode`,
 		`form.querySelector('button[type="submit"]').disabled = busy;`,
 		`hidden = mode !== "url"`,
@@ -823,14 +823,14 @@ func TestStorageBrowserInteractionContract(t *testing.T) {
 	for _, want := range []string{
 		`function showDetails(panel)`,
 		`if (options.inlineDetails) panel.hidden = false;`,
-		`else panel.showModal();`,
+		`else jvOpenPopup(panel);`,
 		`showDetails(detailDialog);`,
 		`function hideDetails(panel)`,
 		`if (options.inlineDetails) panel.hidden = true;`,
 		`else panel.close();`,
 		`hideDetails(detailDialog);`,
 		`detailClose?.addEventListener("click"`,
-		`detailDialog?.addEventListener("cancel", closeActionMenu)`,
+		`detailDialog?.addEventListener("close", closeActionMenu)`,
 		`"/api/new-storage/whole-disk/" + phase`,
 		`button.setAttribute("aria-pressed"`,
 	} {
@@ -849,7 +849,6 @@ func TestStorageBrowserResponsiveStyling(t *testing.T) {
 	for _, want := range []string{
 		".storage-disk-grid{display:grid",
 		".storage-partition-grid{display:grid",
-		".storage-detail-dialog::backdrop",
 		".storage-partition-swap",
 		"@media(max-width:700px)",
 		"@media(max-width:420px)",
@@ -913,7 +912,6 @@ func TestStorageBrowserReviewedActionFlow(t *testing.T) {
 	styles := string(cssContent)
 	for _, want := range []string{
 		".storage-action-menu-popover",
-		".storage-action-dialog::backdrop",
 		".storage-action-danger",
 	} {
 		if !strings.Contains(styles, want) {
@@ -953,7 +951,7 @@ func TestStorageBrowserMinecraftMigrationHandoff(t *testing.T) {
 		`selectedPartition.minecraftCandidate !== "Yes"`,
 		`migrationMount.readOnly = Boolean(existingMount)`,
 		`"/var/mnt/justvoxel-data"`,
-		`migrationDialog.showModal()`,
+		`jvOpenPopup(migrationDialog)`,
 		`"/api/new-storage/minecraft-data/plan"`,
 		`"/api/new-storage/minecraft-data/apply"`,
 		`"/api/new-storage/minecraft-data/progress/"`,
@@ -1145,12 +1143,16 @@ func TestBackupsWorkspaceReviewedMultiDeleteFlow(t *testing.T) {
 	styles := string(cssContent)
 	for _, want := range []string{
 		".backup-file-selectable:has(.backup-file-checkbox:checked)",
-		".backup-delete-dialog::backdrop",
 		".backup-delete-review-list",
 	} {
 		if !strings.Contains(styles, want) {
 			t.Fatalf("New Backups delete styling missing %q", want)
 		}
+	}
+	shared := correctionSource(t, "static/app.css")
+	if !strings.Contains(markup, `class="jv-popup backup-delete-dialog"`) ||
+		!strings.Contains(shared, "dialog.jv-popup::backdrop") {
+		t.Fatal("New Backups delete review must use the shared modal backdrop")
 	}
 }
 
@@ -1228,7 +1230,7 @@ func TestCompactUsersAndFiveRowMonitorContract(t *testing.T) {
 	start := strings.Index(js, "  const renderUsers =")
 	end := strings.Index(js[start:], "  const openAccountSecurity =")
 	users := js[start : start+end]
-	for _, want := range []string{"system-users-table", "Username", "Role", "Status", "Restart", "Backup", "Actions", "storage-action-menu system-user-menu", "dialog.showModal()", "user.restart_used ?? 0", "user.backup_used ?? 0", "primary_administrator", "minimum_password_len", "restart-allowance/reset", "backup-allowance/reset", `"role", "Save role"`, `"enabled", user.enabled`, `"password", "Change password"`, `"delete", "Delete account", true`, "data-destructive-slider", "data-destructive-toggle", "submit.className = \"danger\""} {
+	for _, want := range []string{"system-users-table", "Username", "Role", "Status", "Restart", "Backup", "Actions", "storage-action-menu system-user-menu", "jvOpenPopup(dialog)", "user.restart_used ?? 0", "user.backup_used ?? 0", "primary_administrator", "minimum_password_len", "restart-allowance/reset", "backup-allowance/reset", `"role", "Save role"`, `"enabled", user.enabled`, `"password", "Change password"`, `"delete", "Delete account", true`, "data-destructive-slider", "data-destructive-toggle", "submit.className = \"danger\""} {
 		if !strings.Contains(users, want) {
 			t.Fatalf("compact Users contract missing %q", want)
 		}
@@ -1262,22 +1264,14 @@ func TestUsersManageActionDialogPresentation(t *testing.T) {
 		t.Fatal("missing Users action dialog builder")
 	}
 	for _, want := range []string{
-		`dialog.className = "system-action-dialog system-user-dialog"`,
-		`heading.id = "system-user-action-" + index;
-        heading.className = "system-action-dialog-title";`,
-		`const eyebrow = document.createElement("span");`,
-		`eyebrow.className = "eyebrow";`,
-		`eyebrow.textContent = "JUSTVOXEL";`,
-		`const separator = document.createElement("span");`,
-		`separator.textContent = "·";`,
-		`separator.setAttribute("aria-hidden", "true");`,
-		`const actionTitle = document.createElement("span");`,
-		`actionTitle.textContent = title;`,
-		`const username = document.createElement("span");`,
+		`dialog.className = "jv-popup system-user-dialog"`,
+		`heading.id = "system-user-action-" + index;`,
+		`heading.textContent = title;`,
+		`const username = document.createElement("p");`,
 		`username.textContent = user.username;`,
-		`heading.append(eyebrow, separator, actionTitle, separator.cloneNode(true), username);`,
+		`jvPopupFrame(form, jvPopupHeader(jvT("ui.6b0cc904d081"), heading), actions, username,`,
 		`dialog.setAttribute("aria-labelledby", heading.id);`,
-		`wrap.append(heading, form);`,
+		`dialog.appendChild(form);`,
 		`actions.className = "action-row";`,
 		`cancel.type = "button";`,
 		`cancel.className = "secondary";`,
@@ -1290,7 +1284,7 @@ func TestUsersManageActionDialogPresentation(t *testing.T) {
 			t.Errorf("Users action dialog missing %q", want)
 		}
 	}
-	if strings.Contains(dialog, `heading.textContent =`) {
+	if strings.Contains(dialog, `heading.append(`) {
 		t.Error("Users action dialog still uses the concatenated heading")
 	}
 	if strings.Count(dialog, "submit.className") != 1 {
@@ -1298,7 +1292,8 @@ func TestUsersManageActionDialogPresentation(t *testing.T) {
 	}
 
 	css := correctionSource(t, "static/app.css")
-	if !strings.Contains(css, `.system-user-dialog button:not(.password-reveal-button){min-height:34px;padding:.45rem .65rem;font-size:.8rem}`) {
+	if !strings.Contains(dialog, `dialog.className = "jv-popup system-user-dialog"`) ||
+		!regexp.MustCompile(`\.jv-popup :is\(button:not\(\.password-reveal-button,[^{}]+\{[^}]*min-height: 34px;`).MatchString(css) {
 		t.Error("Users dialog action buttons must use compact sizing and exclude password reveal buttons")
 	}
 	if regexp.MustCompile(`\.system-user-dialog\s+button\s*[,\{]`).MatchString(css) {

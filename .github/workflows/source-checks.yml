@@ -1,10 +1,17 @@
 name: Appliance source checks
-on: workflow_call
+on:
+  workflow_call:
+    outputs:
+      go-toolchain:
+        description: Stable Go toolchain selected for this build
+        value: ${{ jobs.source-tests.outputs.go-toolchain }}
 permissions:
   contents: read
 jobs:
   source-tests:
     name: Source tests
+    outputs:
+      go-toolchain: ${{ steps.stable-go.outputs.go-toolchain }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -14,11 +21,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Go for WebUI source tests
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: ".go-version"
-          cache: false
+      - name: Resolve stable Go toolchain
+        id: stable-go
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="$(bash build_files/go-toolchain.sh)"
+          printf 'go-toolchain=%s\n' "${toolchain}" >> "${GITHUB_OUTPUT}"
+          printf 'JUSTVOXEL_GO_TOOLCHAIN=%s\n' "${toolchain}" >> "${GITHUB_ENV}"
 
       - name: Install source-test dependencies
         shell: bash

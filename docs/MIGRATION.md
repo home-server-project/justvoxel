@@ -410,6 +410,15 @@ Import failed.
 Original server restored and validated.
 ```
 
+JustVoxel automatically finalizes a verified rollback and keeps the Import
+result and diagnostic log. A later Import can also finalize an older rolled-back
+transaction after verifying its retained recovery evidence and destination
+snapshot. This cleanup leaves the current Minecraft data, configuration, and
+service state untouched.
+If Minecraft was restored and validated but cleanup did not finish, the Import
+requires attention. Use Migration Recovery to finish cleanup before starting
+another Import.
+
 If rollback itself cannot be validated, JustVoxel reports a **CRITICAL** state and retains all recovery evidence under the `.justvoxel-import-*` transaction directory. Do not delete that recovery directory until the appliance is recovered.
 
 ## Guided migration recovery
@@ -448,23 +457,47 @@ Export/Import transports or archive formats. All cards remain visible:
 - **Available**: at least one supported structural action can be reviewed.
 - **Not Supported**: dimmed and disabled; JustVoxel has no verified conversion path.
 
-Switch holds the exact installed Minecraft game version fixed. Runtime, image and
-managed cross-play evidence must be available for that exact version. Review
-binds Apply to selected-instance configuration, runtime evidence and current
-plugin/mod inventory and hashes. Changing Minecraft version is a separate
-Version operation. Target software remains pinned to the reviewed game version.
+For initialized servers, Switch holds the exact installed Minecraft game version fixed. The installed
+version comes from the selected server's startup log and can be reviewed while
+the server is stopped. The destination runtime, loader and image are verified
+for that same version. Changing Minecraft version is a separate Version
+operation. The destination stays pinned to the reviewed Minecraft version,
+loader, image digest and publisher build where the server software supports a
+build pin. Apply checks the reviewed runtime and the current source evidence.
+If either changes, refresh Switch and review the new plan.
 
-The implemented structural path is the existing Paper, Purpur, Pufferfish and
-Leaf family. A fully verified target offers **Convert existing server** and
-**Clone and convert**. Incompatible or unknown/unverified plugin/mod releases
-block Convert and are listed by name when identified. Provider failures stay
-unverified. The Plugins & Mods link opens that existing workspace for the same
-server. Resolve content manually, then return or refresh to review again. Switch
-never deletes, disables, replaces, updates or downloads plugins or mods.
+A stopped Java source with an exact committed pin can also qualify for Clone
+before its first Minecraft initialization. Switch verifies the registered
+configuration and storage, checks retained startup history, and inspects the
+entire data tree. A newly provisioned empty tree can qualify, as can a tree
+containing only known initial files and allowed plugin, mod and configuration
+content. Initialized or damaged worlds require verified installed-version
+evidence.
+World directories, damaged world data and other ambiguous evidence block this
+path. The review shows the configured pin as the Minecraft version and the
+installed-version evidence stays empty. Convert remains unavailable on this path.
 
-Convert keeps the immutable instance ID, configured data location, ports, backup
-destination and ordinary settings, using reviewed maintenance, player-aware
-shutdown, a cold backup, exact-runtime verification and rollback. Clone creates
+The Switch capability table covers Paper, Purpur, Pufferfish, Leaf, Vanilla,
+Fabric, NeoForge, Forge and Quilt. A destination can offer **Convert existing
+server**, **Clone and convert**, or both. Incompatible content, unverified
+content and missing required dependencies block Convert. Clone review shows
+each affected plugin or mod by name, filename and folder, with a reason. Review
+the files that will stay and explicitly accept the listed exclusions before
+cloning. Publisher failures leave compatibility unverified. The Plugins & Mods
+link opens that workspace for the selected source instance.
+
+A cross-play source can offer a Java-only clone with the relevant managed
+cross-play executables excluded. **Preserve cross-play** requires a verified
+destination stack at the exact reviewed game version. Review lists the
+destination artifacts that will be installed when a different stack is
+required. Existing verified same-platform components can stay in place. An
+unavailable preserve choice prevents that Clone from proceeding.
+
+Convert preserves the immutable instance ID, data and backup locations, Java
+port and boot preference. If the reviewed target uses Java only, Convert releases
+the former cross-play port through normal firewall ownership handling. Switch
+renders and validates the prospective runtime before player-aware shutdown or
+backup creation. Convert uses a verified cold archive for rollback. Clone creates
 a new ID through normal instance creation, uses a separate directory under the
 source's configured Minecraft root and the same backup destination, allocates
 new ports with existing reservation/binding checks, and derives its name from
@@ -472,25 +505,279 @@ the source and target software. No path, backup destination or port choice is
 required. A running source stops only for a consistent backup/copy and resumes
 its previous state before clone conversion/verification. Original settings are
 restored after the copy. Verified clones are left stopped and support normal rename.
+New reviews discover the current supported Java runtime image. Once Switch
+accepts an operation, its worker revalidates and starts the reviewed image by
+digest.
 
-A clone may be experimental when installed content cannot be proven compatible,
-but only inside the implemented structural family. Runtime failure never counts
-as success. Existing creation/runtime/restore cleanup and recovery preserve the
-original; retained Switch attention is handled in Switch, without routing an
-ordinary conversion through Export/Import Recovery. Recovery never retries the
-conversion automatically. Minecraft Network members must first leave Network
-before standalone conversion can be reviewed.
+Modded-world moves are experimental and Clone-only when world safety cannot
+be established. Mod-added blocks, items, entities and other world data can be
+lost in the cloned world. Unsupported runtime or world transformations still
+block Switch.
+
+Modern Paper-family world moves preserve wandering trader saved data when
+present, including a file first written during source shutdown. If the file is
+absent, the destination initializes it through its normal Minecraft lifecycle.
+The other required world metadata must still be present.
+
+After the existing Restore process verifies the archive, Switch checks the
+restored executable bytes and ownership against the review. It moves reviewed
+exclusions into the clone's private content staging and updates the clone's
+ownership manifest before the first start. The clone keeps its automatic
+content guard across later Version updates. Excluded bytes remain available in
+the original and its backup. The review fingerprint binds the exact artifact
+hashes, dependency decisions, exclusions and destination cross-play choice.
+A changed inventory or an unsafe file blocks execution. Switch starts the
+clone to verify it and then leaves it stopped. Existing creation, runtime and
+Restore retirement handle failed clones. Use Switch recovery for retained
+Switch operations. Recovery verifies or retires the affected clone without
+retrying the conversion. Minecraft Network members must leave Network before
+reviewing a standalone Switch.
+
+For an uninitialized source, Switch binds its initial data and exact version to
+the review and revalidates them before staging. The existing Backup and Restore
+helpers carry a consistent worldless archive only for this internal Clone.
+The source stays stopped and retains its data and configuration. The destination
+keeps the applicable initial files, regenerates its RCON client files from its
+own configuration, and applies reviewed executable exclusions before starting.
+Switch verifies the exact runtime and the newly created world and leaves the
+destination stopped. The world requirement still applies to ordinary Restore and
+to initialized Switch archives.
+
+After an interruption or reboot, recovery can restart an originally running
+production source at the reviewed Minecraft version while preserving its saved
+Start on Boot preference.
 
 Switch keeps the attempted software card selected while following an operation
 and showing its result. Opening Switch reconnects to work in progress or an
 operation that requires recovery. Administrators can find Switch progress,
 failure details and recovery results in **System Settings → Logs → Migration**.
+Switch records which part of a review changed, which world-layout check refused
+the move, and whether a publisher lookup or the maintenance lock blocked progress.
+After a verified transient NeoForge installer download failure, Switch can start
+the same runtime one more time if the failed invocation and terminal container
+state are verified. Startup verification remains required after that attempt.
 
-Spigot, Vanilla world transformations and mod-loader conversions currently remain
-Not Supported. In particular, Bukkit support does not make Spigot a safe member
-of the Paper family. Paper-to-Spigot is unsupported; direct Spigot-to-Paper
-migration is unsafe from 26.1 without the necessary verified world transformation.
-No automatic Vanilla intermediary is attempted. Fabric/Quilt and Forge/NeoForge
-names do not establish exact-version mod/dependency or historic world safety;
-removing installed mods does not establish it either. Java and native Bedrock
-world/runtime conversion is unsupported in both directions.
+Spigot remains outside the verified Switch paths. Java and native Bedrock world
+and runtime conversion is unsupported. See [server software](server-software.md)
+for the upstream world and executable-content contracts.
+
+When Leaf requires startup world migration, a reviewed Switch can answer the
+server's console prompt after verifying the restored clone or the Convert
+rollback backup. The current target session still has to pass exact runtime
+verification. Switch recovery can cancel a pending prompt and retire an owned
+clone that failed before its player console became available.
+
+### Leaf installed-version diagnostics
+
+If Switch cannot verify the installed version on a Leaf appliance, collect the
+selected instance's service state, the retained log's startup markers and the
+Version status helper's exit status. These commands work with the instance
+stopped. Replace the ID with the affected instance.
+
+```bash
+id=jv-abcdef
+helper=/usr/libexec/justvoxel/mjust/admin-version-status-json
+config="/etc/justvoxel/instances/${id}/config.json"
+systemctl show "minecraft-${id}.service" -p ActiveState -p SubState -p Result
+data="$(sudo jq -er .storage.data_path "${config}")"
+sudo stat -c '%F %s %y %n' -- "${data}/logs" "${data}/logs/latest.log"
+sudo grep -Ei 'Starting minecraft server version|Loading Leaf|This server is running Leaf' -- "${data}/logs/latest.log" | head -n 12
+status="$(sudo "${helper}" --instance "${id}" '' '')"
+printf 'Version status exit code: %s\n' "$?"
+if [[ -n ${status} ]]; then
+    jq '{installed,configured_server_type,stack_state,reason}' <<< "${status}"
+fi
+```
+
+With this Switch version deployed, also run
+`sudo "$helper" --instance "$id" --switch-installed`. A valid version from the
+installed-only check alongside a failed full status call isolates the failure
+to full Version status. A missing or unreadable log points to retained runtime
+evidence. A readable log with different startup markers provides the evidence
+needed to investigate the parser.
+
+### Switch matrix integration
+
+The matrix parent uses the Management Agent operation journal and holds the
+legacy backup restore-exclusion flock throughout its run. Instance startup
+can acquire the normal maintenance flock during the systemd handoff. The
+parent and its active child remain reserved if the Agent exits. On startup the
+Agent records the interruption and preserves the evidence for explicit
+recovery.
+
+Exact release classification uses the Setup publisher resolvers and records
+`AVAILABLE`, `UNSUPPORTED`, `UNAVAILABLE`, `NO_ELIGIBLE_STABLE_ARTIFACT`, or
+`UNVERIFIED`. A publisher catalog containing only beta loader releases for the
+exact version reports `NO_ELIGIBLE_STABLE_ARTIFACT` under the existing stable
+loader selection policy. Request failures, invalid evidence and inconclusive
+responses carry distinct `UNVERIFIED` diagnostics. Pufferfish exact pins can
+use verified archived builds from the same Jenkins job. The search checks up to
+64 retained builds in descending order. A complete inventory with no matching
+artifact reports `UNAVAILABLE`. The oldest and newest retained build references
+must corroborate the history before it can prove absence.
+Setup and the matrix choose the numerically newest eligible stable Quilt loader
+from the publisher catalog and verify the exact game and loader artifact.
+Switch still verifies the running game and loader in the current session.
+
+On the development appliance, open **Server Migration → Switch** as an
+administrator. **Run Switch Test** is on the right side of the catalogue
+legend. The test applies to the whole appliance and uses its own fixtures.
+Changing the selected server, closing Switch, or refreshing the browser leaves
+the run in place. Reopen Switch to reconnect to its status.
+
+The test is available on `ghcr.io/home-server-project/justvoxel-dev:testing`
+and on the local `justvoxel-dev:local` image built by `./jv-build.sh`.
+VM and HWS product images exclude the runner and its execution routes and
+controls. If a product image boots with unresolved test ownership, maintenance
+remains reserved. Return to a JustVoxel development image and use
+**Recover Switch Test** in Switch to recover it.
+
+The matrix runner checks up to eight recent game releases per world
+layout family. For each direction it selects the first common publisher-verified
+release, with a separate selection for a managed cross-play stack when applicable.
+The manifest records the candidate catalog, exact runtime and image selections,
+and policy refusals before creating any fixtures. The appliance needs network
+access to software publishers and container registries.
+
+When the manifest includes an eligible Java-only Vanilla → Purpur Clone on an
+exact release in the modern world layout family, the runner executes it first
+as a smoke case. The runner continues with the remaining eligible cases after
+verified closure, even if the smoke migration fails. When no smoke case is
+eligible, the runner proceeds with the other eligible cases. The Migration log
+records the selected smoke case when available, case and publisher verification
+diagnostics, and any run-wide halt reason. Runtime failures
+record fixed reasons for the failed check, such as a changed container session,
+missing startup evidence, an image mismatch, or an unexpected published port.
+Discovery records confirmed release absence separately from request failures
+and unverified selections. For managed cross-play, the manifest records the
+source and destination checks where applicable and distinguishes exact stack
+incompatibility from inconclusive publisher and artifact checks. A confirmed
+Geyser Java-version mismatch on Fabric or NeoForge is enough to rule out that
+cross-play selection before resolving its loader. Java-only Clone eligibility
+is assessed independently.
+
+The runner records an execution failure before recovery and fixture retirement.
+It can retry a classified transient shutdown or retirement-job check once under
+the active maintenance reservation. The report preserves the original failure
+and diagnostics alongside recovery and cleanup results. An isolated case
+failure leaves unrelated pending cases eligible after verified closure. This
+includes ownership refusals whose fixtures can be safely retired, as well as
+publication, startup and verification failures. Compromised ownership evidence,
+unverified journals and unsafe storage prevent continuation. Unresolved closure
+retains the reservation for **Recover Switch Test**.
+
+Cases run sequentially with a fresh source and at most one clone. Fixtures use
+private local data and backup directories, loopback-only published ports, and no
+firewall rules or boot enablement. Admission checks available storage and memory.
+Each runtime has a 2.5 GiB memory limit, a two-CPU limit and bounded startup.
+Leave 2.5 GiB available for a Convert fixture and 5 GiB for a Clone pair,
+in addition to the appliance and existing server allocations. For each
+admitted case, the Management Agent checks for at least 12 GiB of available
+space and 4,096 free inodes at the fixture, backup, and container image
+storage locations.
+The runner restricts generation distance, checks the fixture's size before Switch
+and after target startup, and uses the established backup and Restore capacity
+checks.
+
+The runner verifies exact current-session software, game, loader and applicable
+managed cross-play components. Cross-play cases probe the Bedrock endpoint in
+addition to checking the port mappings. The matrix records source and
+destination cross-play independently, so a Java-only clone from a cross-play
+source is reported as Java-only. The runner requests a force-loaded chunk in
+each dimension and checks the actual loaded position and expected block.
+Overworld, Nether and End marker writes, save confirmation and persistence
+checks are required. The informational force-load reply can use the dimension
+name supplied by that runtime.
+The report records the marker stage, dimension and sanitized outcome when a
+command fails. Clone cases also compare the reviewed
+destination executable inventory after verification and check the original
+source executable files, manifest, configuration, runtime, world markers and
+running or stopped state. The full run adds two representative fixtures for an
+uninitialized pinned source and a Paper-family source with verified plugin
+JARs and ownership metadata. They exercise Convert refusal, Clone retention,
+and exclusions for incompatible content and a missing dependency.
+Authenticated Bedrock client play and compatibility
+with custom modded worlds still require appliance acceptance.
+
+**Open Logs** opens **System Settings → Logs → Migration** and selects the
+matrix report when it is available. Download the JSON report for the
+authoritative manifest and case results. Its counters distinguish failed
+execution from unsupported and blocked cases. The unfinished count includes
+interrupted, cancelled and not-run cases. **Stop Test** records the request
+immediately. The admitted case completes or recovers and retires its fixtures
+before the runner stops. After an Agent restart or appliance reboot, a
+development build checks the committed manifest, the running Agent executable
+and booted deployment identity, and the persistent maintenance reservation.
+It verifies child recovery and fixture retirement before continuing the
+original manifest. Completed rows and recorded failures are preserved. An
+interrupted case with no recorded result can be retried once after verified
+closure. A second interruption of the same case leaves it unfinished. The
+report records interruption counts and recovery results. Each run allows
+three automatic restart recovery attempts.
+
+A recorded Stop Test request survives restart and closes the run after
+verified cleanup. A shared infrastructure or admission failure, such as an
+unverified common release catalog, insufficient fixture capacity, or unsafe
+storage, stops admission and leaves pending cases unfinished. An uncommitted or
+changed manifest, unverified or changed implementation, exhausted restart
+recovery budget, inconsistent case evidence, or unresolved cleanup retains the
+reservation and records the available recovery diagnostics.
+**Recover Switch Test** remains available for exceptional cleanup, including
+older reports with compatible recovery evidence. It closes the run and
+preserves its recorded results. Reports from older implementations are
+historical evidence only and do not establish acceptance of a newer build.
+
+Switch Test preloads the exact Java runtime image digests recorded in its
+manifest. Production Switch revalidates those images and uses them for
+destination startup. If a recorded image cannot be retrieved or verified,
+the report records the shared image failure and admission stops.
+
+A stopped fixture can proceed to retirement after its transaction ownership,
+committed definition and storage identities are verified. The recovery path
+can restore an older Clone source's original empty firewall encoding when
+the saved record reproduces the receipt exactly. It can also normalize an
+older private managed cross-play receipt from the exact Management Agent
+group after verifying the stopped instance, receipt, and installed artifact
+hashes. New cross-play receipts and rollback publications are root-owned
+with mode `0600`.
+
+Fixture retirement uses the immutable instances recorded by the parent.
+It verifies stopped state, committed configuration, storage identity and
+managed Fabric or NeoForge ownership before removing metadata. It records an
+inventory of exact archives and sidecars before removal and keeps rollback
+archives until Switch and Restore evidence is terminal. The Agent then uses
+ordinary journaled instance deletion. Ordinary Delete Server continues to
+preserve backups.
+
+### Targeted development Switch tests
+
+Open **Server Migration → Switch** on the development appliance while signed in
+as an administrator. In that tab's browser developer console, submit the
+following same-origin request. It uses the active session and the form's CSRF
+field automatically.
+
+```js
+const body = new URLSearchParams();
+body.set("csrf", document.querySelector("[data-switch-csrf]").value);
+body.append("case_id", "fabric.leaf.clone.26_1_plus.java.running");
+const response = await fetch("/api/migration/switch-matrix/start", {
+  method: "POST",
+  credentials: "same-origin",
+  body,
+});
+console.log(response.status, await response.json());
+```
+
+Use `fabric.leaf.clone.26_1_plus.java.stopped` for the stopped-source case.
+Repeat the `case_id` field to request up to 16 distinct cases in order. IDs use
+`source.target.action.world_layout_family.mode.source_state`, with
+`pre_26_1` or `26_1_plus` for the family and `java` or `crossplay` for the
+mode. For example, `neoforge.pufferfish.clone.pre_26_1.java.running` requires
+a common publisher-verified release in the legacy layout family.
+
+HTTP 202 returns the operation ID. The Migration log records `targeted: true`,
+the selected rows and their outcomes. The runner records why each unavailable
+selection was refused and executes the eligible selections in the requested
+order. Use **Stop Test** and **Recover Switch Test** for cancellation or
+recovery. **Run Switch Test** runs the full matrix and starts with its Vanilla →
+Purpur smoke case when eligible.

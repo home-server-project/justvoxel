@@ -511,7 +511,7 @@ func TestGatewayFactoryRevokeIsDurableAcrossCleanupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = executeFactoryReset(context.Background(), s, op.OperationID, fingerprint); err == nil {
+	if err = executeFactoryReset(context.Background(), s, op.OperationID, fingerprint, false); err == nil {
 		t.Fatal("injected cleanup failure was lost")
 	}
 	current, err := s.operations.get(op.OperationID)

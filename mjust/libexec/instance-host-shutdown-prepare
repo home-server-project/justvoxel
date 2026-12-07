@@ -63,23 +63,29 @@ def validate(instance):
                       ('quadlet_sha256', '/etc/containers/systemd/minecraft-' + instance + '.container')]:
         if hashlib.sha256(read(path)).hexdigest() != record.get(key):
             raise ValueError('commitment')
-    return record['runtime'].get('software', 'paper')
+    return record['runtime']
 
-def native_bedrock(instance):
-    return json.loads(read(root + '/' + instance + '/config.json'))['runtime'].get('software','paper') == 'bedrock'
+def bedrock_console(instance, runtime, command):
+    uid, gid = runtime.get('uid'), runtime.get('gid')
+    if any(type(identity) is not int or not 0 < identity < 4294967295 for identity in (uid, gid)):
+        raise ValueError('Bedrock console identity')
+    run('podman', 'exec', '--user', f'{uid}:{gid}', 'minecraft-' + instance, 'send-command', command)
 
-def graceful_request(instance, software):
-    if software == 'bedrock':
-        run('podman', 'exec', 'minecraft-' + instance, 'send-command', 'stop')
+def graceful_request(instance, runtime):
+    if runtime.get('software', 'paper') == 'bedrock':
+        bedrock_console(instance, runtime, 'stop')
     else:
         # Java mc-server-runner's graceful announcement-delay bypass.
         run('podman', 'kill', '--signal', 'SIGUSR1', 'minecraft-' + instance)
 
 def shutdown_announcement(instance, point):
-    software = json.loads(read(root + '/' + instance + '/config.json'))['runtime'].get('software', 'paper')
-    args = ('podman', 'exec', 'minecraft-' + instance,
-            'send-command' if software == 'bedrock' else 'rcon-cli',
-            'say Server shutting down in ' + str(point) + (' second' if point == 1 else ' seconds'))
+    runtime = json.loads(read(root + '/' + instance + '/config.json'))['runtime']
+    software = runtime.get('software', 'paper')
+    command = 'say Server shutting down in ' + str(point) + (' second' if point == 1 else ' seconds')
+    if software == 'bedrock':
+        bedrock_console(instance, runtime, command)
+        return
+    args = ('podman', 'exec', 'minecraft-' + instance, 'rcon-cli', command)
     if software in ('forge', 'neoforge'):
         try:
             # Bound the process inside the container as well as podman exec.
@@ -96,9 +102,10 @@ def shutdown_announcement(instance, point):
         run(*args)
 
 def player_state(instance):
-    if native_bedrock(instance):
+    runtime = json.loads(read(root + '/' + instance + '/config.json'))['runtime']
+    if runtime.get('software', 'paper') == 'bedrock':
         since = datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00','Z')
-        run('podman','exec','minecraft-'+instance,'send-command','list')
+        bedrock_console(instance, runtime, 'list')
         for _ in range(5):
             raw = run('podman','logs','--since',since,'--tail','40','minecraft-'+instance)
             matches = re.findall(r'There are ([0-9]+)/([0-9]+) players online',raw)
@@ -122,14 +129,14 @@ def player_state(instance):
 
 def prepare(instance):
     try:
-        software = validate(instance)
+        runtime = validate(instance)
         container = 'minecraft-' + instance
         if run('podman', 'inspect', '--type', 'container', '--format', '{{.State.Running}}', container) != 'true':
             return True
         online, names = player_state(instance)
         if online:
             return True
-        graceful_request(instance, software)
+        graceful_request(instance, runtime)
         return True
     except Exception:
         return False
@@ -259,13 +266,14 @@ def stop(saved):
     occupied = [s for s in active if s['online']]
     def begin_stop(state):
         instance = state['id']
-        software = validate(instance)
+        runtime = validate(instance)
+        software = runtime.get('software', 'paper')
         if software != 'neoforge':
-            graceful_request(instance, software)
+            graceful_request(instance, runtime)
         run('systemctl', '--no-block', 'stop', 'minecraft-' + instance + '.service')
         if software == 'neoforge':
             try:
-                graceful_request(instance, software)
+                graceful_request(instance, runtime)
             except (OSError, ValueError, subprocess.SubprocessError):
                 if not drained(instance):
                     raise

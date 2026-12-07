@@ -16,7 +16,16 @@ class Element {
     this.hidden = 'hidden' in attributes; this.disabled = 'disabled' in attributes;
     this.required = 'required' in attributes; this.readOnly = 'readonly' in attributes;
     this.checked = 'checked' in attributes;
-    this.classList = { toggle() {}, remove() {} };
+    const classes = new Set((attributes.class || '').split(/\s+/).filter(Boolean));
+    this.classList = {
+      add: (...names) => names.forEach(name => classes.add(name)),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+      toggle(name, enabled = !classes.has(name)) {
+        if (enabled) classes.add(name);
+        else classes.delete(name);
+        return enabled;
+      },
+    };
   }
   matches(selector) {
     const tag = selector.match(/^[\w-]+/);

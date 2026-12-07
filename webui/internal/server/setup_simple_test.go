@@ -110,11 +110,18 @@ func TestSetupResolutionPinsAndOptionalCrossplay(t *testing.T) {
 				loader = "0.16.10"
 			}
 			preview := &exactSetupPreviewAPI{addServerTestAPI: base, status: api.AdminVersionStatus{SelectedCandidate: "1.21.8", ImageTag: setupRuntimeImage(software, "1.21.8"), LoaderVersion: loader}}
+			if software == "pufferfish" {
+				preview.status.PufferfishBuild = 39
+			}
 			app, err := New(preview, Config{Version: "test", ManagementAPI: "v1"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, policy := range []string{"recommended", "pinned"} {
+			policies := []string{"recommended", "pinned"}
+			if software == "spigot" {
+				policies = append(policies, "latest")
+			}
+			for _, policy := range policies {
 				draft := draftFromSetupDefaults(base.defaults, api.AdminStorageDiscovery{})
 				draft.Minecraft.ServerType, draft.Minecraft.VersionPolicy, draft.Minecraft.Version = software, policy, "1.21.8"
 				if err := app.resolveSetupRuntime(context.Background(), "session-token", &draft, true); err != nil {
@@ -131,8 +138,11 @@ func TestSetupResolutionPinsAndOptionalCrossplay(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if request.Minecraft.LoaderVersion != loader || request.Minecraft.Version != "1.21.8" {
+				if request.Minecraft.PufferfishBuild != preview.status.PufferfishBuild || request.Minecraft.LoaderVersion != loader || request.Minecraft.Version != "1.21.8" {
 					t.Fatal("pins lost before planner")
+				}
+				if software == "spigot" && (request.Minecraft.PreferredVersionPolicy != policy || request.Minecraft.VersionPolicy != "pinned" || request.Minecraft.ImageTag != preview.status.ImageTag) {
+					t.Fatal("Spigot review lost the selected preference or verified runtime")
 				}
 				if recommendedServerSupportsBedrock(software) {
 					draft.Server.BedrockEnabled = true
@@ -174,18 +184,21 @@ func TestAdvancedJavaSoftwareCanContinueWithoutCrossplay(t *testing.T) {
 			if setupNeedsExactRuntime(software) && software != "spigot" && software != "pufferfish" && software != "leaf" {
 				loader = "0.18.0"
 			}
-			game, reason := "1.21.8", ""
+			game, channel := "1.21.8", "RELEASE"
 			switch software {
 			case "pufferfish":
 				game = "1.21.10"
 			case "leaf":
-				game, reason = "26.3", "Leaf labels this build Experimental. It is available for setup."
+				game, channel = "1.21.11", "PRODUCTION"
 			case "fabric":
 				game, loader = "26.3", "0.19.5"
 			case "neoforge":
 				game, loader = "26.3", "26.3.0.99"
 			}
-			preview := &exactSetupPreviewAPI{addServerTestAPI: base, status: api.AdminVersionStatus{SelectedCandidate: game, CandidateChannel: "RELEASE", Reason: reason, ImageTag: setupRuntimeImage(software, game), LoaderVersion: loader}}
+			preview := &exactSetupPreviewAPI{addServerTestAPI: base, status: api.AdminVersionStatus{SelectedCandidate: game, CandidateChannel: channel, ImageTag: setupRuntimeImage(software, game), LoaderVersion: loader}}
+			if software == "pufferfish" {
+				preview.status.PufferfishBuild = 39
+			}
 			app, err := New(preview, Config{Version: "test", ManagementAPI: "v1"})
 			if err != nil {
 				t.Fatal(err)
@@ -248,5 +261,39 @@ func TestPaperForkSetupRejectsChangedVersionAndLoader(t *testing.T) {
 		if app.resolveSetupRuntime(context.Background(), "session-token", &draft, false) == nil {
 			t.Fatal("Paper fork accepted loader metadata")
 		}
+	}
+}
+
+func TestSetupDraftPreservesVersionPreferenceWithExactRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, software, policy string
+		addServer, simple            bool
+	}{
+		{"Simple", "recommended", "paper", "recommended", false, true},
+		{"Advanced", "advanced", "leaf", "latest", false, false},
+		{"Add Server", "advanced", "leaf", "pinned", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base := newAddServerTestApp(t)
+			draft := draftFromSetupDefaults(base.defaults, api.AdminStorageDiscovery{})
+			draft.Mode, draft.AddServer = tc.mode, tc.addServer
+			draft.Minecraft.ServerType, draft.Minecraft.VersionPolicy = tc.software, tc.policy
+			draft.Server.BedrockEnabled = false
+			if tc.policy == "pinned" {
+				draft.Minecraft.Version = "26.3"
+			}
+			preview := &exactSetupPreviewAPI{addServerTestAPI: base, status: api.AdminVersionStatus{
+				SelectedCandidate: "26.3", ImageTag: "java25",
+			}}
+			app := &App{api: preview}
+			if err := app.resolveSetupRuntime(context.Background(), "session-token", &draft, tc.simple); err != nil {
+				t.Fatal(err)
+			}
+			request, err := setupPlanRequestFromDraft(draft)
+			if err != nil || request.AddServer != tc.addServer || request.Minecraft.PreferredVersionPolicy != tc.policy ||
+				request.Minecraft.Version != "26.3" || request.Minecraft.VersionPolicy != "pinned" {
+				t.Fatal("planner request lost the selected preference or exact runtime", request.Minecraft, err)
+			}
+		})
 	}
 }

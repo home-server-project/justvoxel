@@ -6,15 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
 var bedrockVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$`)
 
+func nativeBedrockVersionValid(c minecraftInstanceRuntimeConfig) bool {
+	return c.VersionPolicy == "pinned" && bedrockVersionPattern.MatchString(c.Version)
+}
+
 func nativeBedrockValid(c minecraftInstanceRuntimeConfig) bool {
-	return c.Software == "bedrock" && !c.Whitelist && !c.EnforceWhitelist && !c.BedrockEnabled && c.BedrockPort == 0 && c.JavaPort == 0 && c.JavaMemory == "" && c.LoaderVersion == "" && c.ImageTag == "stable" && c.VersionPolicy == "pinned" && bedrockVersionPattern.MatchString(c.Version) && c.GameMode != "spectator" && c.BedrockTCPPort > 0 && c.BedrockTCPPort <= 65535 && c.BedrockUDPStart > 0 && c.BedrockUDPEnd <= 65535 && c.MaxPlayers >= 1 && c.MaxPlayers <= 1000 && c.BedrockUDPEnd-c.BedrockUDPStart+1 >= c.MaxPlayers && c.BedrockUDPEnd-c.BedrockUDPStart+1 <= 1000 && !(c.BedrockTCPPort >= c.BedrockUDPStart && c.BedrockTCPPort <= c.BedrockUDPEnd)
+	return c.Software == "bedrock" && !c.Whitelist && !c.EnforceWhitelist && !c.BedrockEnabled && c.BedrockPort == 0 && c.JavaPort == 0 && c.JavaMemory == "" && c.LoaderVersion == "" && c.ImageTag == "stable" && nativeBedrockVersionValid(c) && c.GameMode != "spectator" && c.BedrockTCPPort > 0 && c.BedrockTCPPort <= 65535 && c.BedrockUDPStart > 0 && c.BedrockUDPEnd <= 65535 && c.MaxPlayers >= 1 && c.MaxPlayers <= 1000 && c.BedrockUDPEnd-c.BedrockUDPStart+1 >= c.MaxPlayers && c.BedrockUDPEnd-c.BedrockUDPStart+1 <= 1000 && !(c.BedrockTCPPort >= c.BedrockUDPStart && c.BedrockTCPPort <= c.BedrockUDPEnd)
 }
 func instanceSignalingPort(c minecraftInstanceRuntimeConfig) int {
 	if c.Software == "bedrock" {
@@ -149,16 +156,153 @@ func (b *instanceRuntimeBackend) planNativeBedrock(ctx context.Context, m *admin
 	m.BedrockTCPPort, m.BedrockUDPStart, m.BedrockUDPEnd = tcp, start, end
 	return nil
 }
+func officialBedrockArtifactURL(version string) string {
+	return "https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-" + version + ".zip"
+}
+
+func bedrockDownloadEnvironment(c minecraftInstanceRuntimeConfig) string {
+	if c.BedrockOfficialDownload {
+		return "DIRECT_DOWNLOAD_URL=" + officialBedrockArtifactURL(c.Version) + "\n"
+	}
+	return ""
+}
+
 func bedrockEnvironment(c minecraftInstanceRuntimeConfig) []byte {
-	return []byte(fmt.Sprintf("EULA=TRUE\nVERSION=%s\nTRANSPORT=nethernet\nSERVER_PORT=%d\nSERVER_UDP_PORTS=%d-%d\nSERVER_NAME=\"%s\"\nGAMEMODE=%s\nMAX_PLAYERS=%d\nENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\nUID=%d\nGID=%d\nSTOP_SERVER_ANNOUNCE_DELAY=60\n", c.Version, c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd, instanceRuntimeEnvEscape(c.MOTD), c.GameMode, c.MaxPlayers, c.UID, c.GID))
+	return append([]byte(fmt.Sprintf("EULA=TRUE\nVERSION=%s\nTRANSPORT=nethernet\nSERVER_PORT=%d\nSERVER_UDP_PORTS=%d-%d\nSERVER_NAME=\"%s\"\nGAMEMODE=%s\nMAX_PLAYERS=%d\nENABLE_LAN_VISIBILITY=false\nALLOW_LIST=false\nUID=%d\nGID=%d\nSTOP_SERVER_ANNOUNCE_DELAY=60\n", c.Version, c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd, instanceRuntimeEnvEscape(c.MOTD), c.GameMode, c.MaxPlayers, c.UID, c.GID)), bedrockDownloadEnvironment(c)...)
+}
+
+var bedrockEnvironmentAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^"' \t].*|)$`)
+var errLegacyBedrockBooleans = instanceRuntimeFailure("Committed Bedrock boolean settings are missing, malformed, or inconsistent.")
+
+func migrateLegacyBedrockBooleans(environment []byte) ([]byte, bool, error) {
+	if strings.ContainsRune(string(environment), 0) {
+		return nil, false, errLegacyBedrockBooleans
+	}
+	lines := strings.Split(string(environment), "\n")
+	targets := map[string]int{"ENABLE_LAN_VISIBILITY": -1, "ALLOW_LIST": -1}
+	legacy := 0
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		// The deployed Bedrock generator emits one assignment per line. Refuse
+		// evidence that could hide a target inside a continued or quoted value.
+		match := bedrockEnvironmentAssignment.FindStringSubmatch(line)
+		if match == nil || strings.HasSuffix(line, `\`) {
+			return nil, false, errLegacyBedrockBooleans
+		}
+		key := match[1]
+		previous, target := targets[key]
+		if !target {
+			continue
+		}
+		if previous != -1 {
+			return nil, false, errLegacyBedrockBooleans
+		}
+		targets[key] = i
+		switch strings.TrimSuffix(raw, "\r") {
+		case key + "=FALSE":
+			legacy++
+		case key + "=false":
+		default:
+			return nil, false, errLegacyBedrockBooleans
+		}
+	}
+	for _, i := range targets {
+		if i < 0 || legacy == 1 {
+			return nil, false, errLegacyBedrockBooleans
+		}
+	}
+	if legacy == 0 {
+		return environment, false, nil
+	}
+	for _, i := range targets {
+		lines[i] = strings.Replace(lines[i], "=FALSE", "=false", 1)
+	}
+	return []byte(strings.Join(lines, "\n")), true, nil
+}
+
+type bedrockStartPreRepairKey struct{}
+
+// The caller holds maintenance. Keep already compatible runtime files intact.
+func (b *instanceRuntimeBackend) repairCommittedBedrockBooleans(ctx context.Context, record instanceRuntimeRecord) error {
+	env, _, err := b.readCommittedRuntimeFiles(record)
+	if err != nil {
+		return err
+	}
+	_, changed, err := migrateLegacyBedrockBooleans(env)
+	if err != nil || !changed {
+		return err
+	}
+	snapshot, _, _, err := b.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	records, err := b.records()
+	if err != nil {
+		return err
+	}
+	return b.applyRuntime(ctx, record, records, snapshot, false, false, true)
+}
+
+// Called by the verified ExecStartPre guard, including on deployed Quadlets.
+// Only a repair needs the flock. A synchronous maintenance start with a
+// compatible environment can finish while its caller owns maintenance.
+func (b *instanceRuntimeBackend) repairBedrockAtStartPre(ctx context.Context, id string) error {
+	record, err := b.readRecord(id)
+	if err != nil {
+		return err
+	}
+	if record.Runtime.Software != "bedrock" {
+		return errInstanceRecovery
+	}
+	env, _, err := b.readCommittedRuntimeFiles(record)
+	if err != nil {
+		return err
+	}
+	_, changed, err := migrateLegacyBedrockBooleans(env)
+	if err != nil || !changed {
+		return err
+	}
+	lock, err := acquirePluginRuntimeLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = b.requireNoInstanceRestore(); err != nil {
+		return err
+	}
+	dir, _, _ := b.paths(id)
+	for _, name := range []string{"factory-reset.json", "data-migration.json"} {
+		if _, err = os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return errInstanceRecovery
+		}
+	}
+	record, err = b.readRecord(id)
+	if err != nil {
+		return err
+	}
+	if record.Runtime.Software != "bedrock" {
+		return errInstanceRecovery
+	}
+	return b.repairCommittedBedrockBooleans(context.WithValue(ctx, bedrockStartPreRepairKey{}, id), record)
 }
 
 var bedrockPlayersPattern = regexp.MustCompile(`There are ([0-9]+)/([0-9]+) players online`)
 
-func (b *instanceRuntimeBackend) bedrockPlayers(ctx context.Context, id string) (instancePlayers, error) {
+func (b *instanceRuntimeBackend) bedrockConsole(ctx context.Context, c minecraftInstanceRuntimeConfig, command string) ([]byte, error) {
+	if c.Software != "bedrock" || c.UID == 0 || c.GID == 0 || c.UID == ^uint32(0) || c.GID == ^uint32(0) {
+		return nil, instanceRuntimeFailure("Native Bedrock console identity is unavailable.")
+	}
+	return b.command(ctx, "podman", "exec", "--user", fmt.Sprintf("%d:%d", c.UID, c.GID), "minecraft-"+c.ID, "send-command", command)
+}
+
+func (b *instanceRuntimeBackend) bedrockPlayers(ctx context.Context, c minecraftInstanceRuntimeConfig) (instancePlayers, error) {
+	id := c.ID
 	p := instancePlayers{ID: id, State: "unknown"}
 	since := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := b.command(ctx, "podman", "exec", "minecraft-"+id, "send-command", "list"); err != nil {
+	if _, err := b.bedrockConsole(ctx, c, "list"); err != nil {
 		return p, instanceRuntimeFailure("Bedrock player query failed")
 	}
 	for attempt := 0; attempt < 5; attempt++ {
@@ -193,8 +337,12 @@ func (b *instanceRuntimeBackend) validateNewNativeBedrock(ctx context.Context, c
 func (b *instanceRuntimeBackend) waitNativeBedrockReady(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
+	record, err := b.readRuntimeConfig(id)
+	if err != nil {
+		return err
+	}
 	for {
-		if _, err := b.bedrockPlayers(ctx, id); err == nil {
+		if _, err := b.bedrockPlayers(ctx, record.Runtime); err == nil {
 			return nil
 		}
 		state, err := b.observeRaw(ctx, id)

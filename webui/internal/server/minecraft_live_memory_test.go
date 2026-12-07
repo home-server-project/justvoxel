@@ -194,13 +194,13 @@ func decodeLiveMemory(t *testing.T, response *httptest.ResponseRecorder) []map[s
 	for _, row := range rows {
 		for key := range row {
 			switch key {
-			case "id", "state", "state_class", "card_health", "running", "can_switch", "usage_bytes", "limit_bytes":
+			case "id", "state", "runtime_state", "state_class", "card_health", "running", "can_switch", "can_start", "can_restart", "recovery_stop", "usage_bytes", "limit_bytes":
 			default:
 				t.Errorf("unexpected response field: %s", key)
 			}
 		}
 	}
-	for _, private := range []string{"private", "/host/", "secret", "configuration", "start_on_boot", "environment"} {
+	for _, private := range []string{"private", "/host/", "secret", `"configuration":`, "start_on_boot", "environment"} {
 		if strings.Contains(response.Body.String(), private) {
 			t.Errorf("private response content: %s", response.Body.String())
 		}
@@ -210,36 +210,47 @@ func decodeLiveMemory(t *testing.T, response *httptest.ResponseRecorder) []map[s
 
 func TestMinecraftLiveMemoryAuthoritativeState(t *testing.T) {
 	for _, tc := range []struct {
-		state, display, class string
-		running, canSwitch    bool
+		state, controlState, display, class                string
+		running, canSwitch, canStart, canRestart, recovery bool
 	}{
-		{"running", "Running", "success", true, true},
-		{"starting", "Starting", "warning", false, false},
-		{"stopped", "Stopped", "error", false, true},
-		{"stopping", "Stopping", "warning", false, false},
-		{"failed", "Failed", "error", false, false},
-		{"configured", "Configured", "warning", false, false},
-		{"recovery_required", "Recovery required", "warning", false, false},
-		{"invalid_configuration", "Configuration needs attention", "warning", false, false},
-		{"degraded", "Degraded", "warning", false, false},
-		{"not_configured", "Not configured", "warning", false, false},
-		{"unknown", "Status unavailable", "warning", false, false},
+		{"running", "running", "Running", "success", true, true, false, true, false},
+		{"running", "unready", "Server not ready", "warning", true, true, false, false, true},
+		{"starting", "starting", "Starting", "warning", true, true, false, false, true},
+		{"restart_pending", "restart_pending", "Restart pending", "warning", true, true, false, false, true},
+		{"stopped", "stopped", "Stopped", "error", false, true, true, false, false},
+		{"stopping", "stopping", "Stopping", "warning", false, false, false, false, false},
+		{"failed", "failed", "Failed", "error", false, false, true, false, true},
+		{"configured", "configured", "Configured", "warning", false, false, false, false, false},
+		{"recovery_required", "recovery_required", "Recovery required", "warning", false, false, false, false, false},
+		{"invalid_configuration", "invalid_configuration", "Configuration needs attention", "warning", false, false, false, false, false},
+		{"degraded", "degraded", "Degraded", "warning", false, false, false, false, false},
+		{"not_configured", "not_configured", "Not configured", "warning", false, false, false, false, false},
+		{"unknown", "unavailable", "Status unavailable", "warning", false, false, false, false, false},
+		{"unavailable", "unavailable", "Status unavailable", "warning", false, false, false, false, false},
 	} {
-		t.Run(tc.state, func(t *testing.T) {
+		name := tc.state
+		if tc.controlState == "unready" {
+			name = tc.controlState
+		}
+		t.Run(name, func(t *testing.T) {
 			app, f := newServerInventoryApp(t)
 			app.minecraftContainersURL = ":invalid"
-			f.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: tc.state}
+			f.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: tc.state, ConsoleUnavailable: tc.controlState == "unready"}
 			rows := decodeLiveMemory(t, httptestResponse(app, authenticatedAdminRequest("GET", liveMemoryPath, "")))
 			health := "error"
-			switch tc.state {
+			switch tc.controlState {
 			case "running":
 				health = "success"
 			case "stopped", "configured":
 				health = "neutral"
-			case "starting", "stopping":
+			case "starting", "restart_pending", "stopping", "unready":
 				health = "warning"
 			}
-			want := map[string]any{"card_health": health, "id": "jv-family1", "state": tc.display, "state_class": tc.class, "running": tc.running, "can_switch": tc.canSwitch}
+			want := map[string]any{
+				"card_health": health, "id": "jv-family1", "state": tc.display, "runtime_state": tc.controlState,
+				"state_class": tc.class, "running": tc.running, "can_switch": tc.canSwitch,
+				"can_start": tc.canStart, "can_restart": tc.canRestart, "recovery_stop": tc.recovery,
+			}
 			if len(rows) != 2 || !reflect.DeepEqual(rows[0], want) {
 				t.Fatalf("rows = %#v, want first row %#v", rows, want)
 			}
@@ -279,7 +290,7 @@ func TestMinecraftLiveMemoryIsolatesRowFailures(t *testing.T) {
 					t.Fatalf("malformed RAM poisoned state: %v", rows[0])
 				}
 			} else {
-				if rows[0]["state"] != nil || rows[0]["running"] != nil || rows[0]["can_switch"] != nil || rows[0]["usage_bytes"] != float64(100) {
+				if rows[0]["state"] != nil || rows[0]["running"] != nil || rows[0]["can_switch"] != nil || rows[0]["recovery_stop"] != nil || rows[0]["usage_bytes"] != float64(100) {
 					t.Fatalf("unavailable lifecycle fabricated state or lost RAM: %v", rows[0])
 				}
 			}

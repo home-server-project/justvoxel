@@ -10,8 +10,15 @@ const ids = ['jv-family1', 'jv-kids001', 'jv-new0001'];
 // Small DOM fixture for the page script's native buttons, visibility and moves.
 class Element {
   constructor(selector, dataset = {}) {
-    const classes = new Set();
-    this.classList = {toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); }, contains(name) { return classes.has(name); }};
+    const classes = () => new Set((this.className || '').split(/\s+/).filter(Boolean));
+    const toggle = (name, enabled = !classes().has(name)) => {
+      const names = classes();
+      if (enabled) names.add(name);
+      else names.delete(name);
+      this.className = [...names].join(' ');
+      return enabled;
+    };
+    this.classList = {add: name => toggle(name, true), toggle, contains: name => classes().has(name)};
     this.selector = selector;
     this.dataset = dataset;
     this.children = [];
@@ -250,13 +257,14 @@ test('dynamic inventory initialization is idempotent', () => {
 });
 
 // Exercise the production card coordination without starting the whole dashboard.
-function cardHarness({member = false, responses = [], bootChecked = false, runningChecked = false, connected = true, helperAvailable = true, launcherAvailable = true} = {}) {
-  const card = new Element('card', {serverId: ids[1], serverName: 'Kids Creative', networkMember: String(member)});
+function cardHarness({member = false, responses = [], liveResponses = [], bootChecked = false, runningChecked = false, connected = true, helperAvailable = true, launcherAvailable = true} = {}) {
+  const card = new Element('card', {serverId: ids[1], serverName: 'Kids Creative', networkMember: String(member), serverConfigured: 'true'});
   card.isConnected = connected;
   const status = card.appendChild(new Element('.minecraft-server-state'));
   status.textContent = runningChecked ? 'Running' : 'Stopped';
   status.className = 'minecraft-server-state ' + (runningChecked ? 'success' : 'error');
   const running = card.appendChild(new Element('[data-server-running]')); running.checked = runningChecked;
+  const runningLabel = card.appendChild(new Element('[data-server-running-label]'));
   const boot = card.appendChild(new Element('[data-server-boot]')); boot.checked = bootChecked;
   const restart = card.appendChild(new Element('[data-server-restart]'));
   const remove = card.appendChild(new Element('[data-server-delete]'));
@@ -282,6 +290,7 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
   const selectionEvents = [];
   const location = {href: `https://justvoxel.test/?workspace=minecraft-servers&server=${ids[0]}&operation=stale`, origin: 'https://justvoxel.test', search: `?workspace=minecraft-servers&server=${ids[0]}&operation=stale`};
   let refreshes = 0;
+  let poll;
   const inventoryRoot = {
     querySelector: selector => selector === '[data-server-csrf]' ? {dataset: {serverCsrf: 'csrf-token'}} : feedback,
     justVoxelRefreshServers: async () => {
@@ -296,12 +305,22 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     node.append = (...nodes) => nodes.forEach(child => node.appendChild(child));
     node.showModal = () => { node.open = true; dialogs.push(node); };
     node.close = () => { node.open = false; node.fire('close'); };
-    node.pressEscape = () => { if (!node.fire('cancel').prevented) node.close(); };
+    node.pressEscape = () => fire(node, 'cancel');
+    node.getClientRects = () => node.hidden ? [] : [{}];
+    node.click = () => { if (!node.disabled) fire(node, 'click'); };
+    if (tag === 'dialog') {
+      const queryAll = node.querySelectorAll.bind(node);
+      node.querySelectorAll = selector => selector.includes('data-popup-dismiss')
+        ? queryAll('button').concat(queryAll('[data-delete-cancel]'))
+            .filter(button => button.type === 'button' && Object.hasOwn(button.dataset, 'popupDismiss'))
+        : queryAll(selector);
+    }
     node.remove = () => { node.removed = true; };
     node.getBoundingClientRect = () => ({left: 100, right: 500, top: 100, bottom: 500});
     return node;
   };
   const context = vm.createContext({URLSearchParams,
+    setInterval(callback) { poll = callback; return 1; }, clearInterval() {},
     location,
     URL,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
@@ -313,6 +332,11 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
         launcherAvailable ? {click() { assert.equal(menu.open, false); launches.push(selector); }} : null},
     justVoxelOpenDeleteServer: options => deletes.push(options),
     fetch: async (url, options) => {
+      if (url === '/api/minecraft/servers/live-memory') {
+        const response = liveResponses.shift();
+        const rows = await (typeof response === 'function' ? response() : response);
+        return {ok: true, redirected: false, json: async () => rows};
+      }
       calls.push({url, body: options.body});
       const response = responses.shift() ?? {ok: true};
       const result = await (typeof response === 'function' ? response() : response);
@@ -330,12 +354,11 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     selections.push(args);
     return selectServer(...args);
   } : undefined;
-  const start = source.indexOf('  function initializeCard(');
   const end = source.indexOf("  window.addEventListener?.('resize'");
   const recoveryStart = source.indexOf('  const matchesRecovery =');
-  const recoveryEnd = source.indexOf('  function initializeLiveMemory(');
-  vm.runInContext(source.slice(recoveryStart, recoveryEnd) + source.slice(start, end) +
-    '\nglobalThis.initialize = initializeCard;', context);
+  const stopStart = app.indexOf('globalThis.justVoxelStopServer =');
+  vm.runInContext(app.slice(stopStart, app.indexOf('document.addEventListener("submit"', stopStart)) +
+    source.slice(recoveryStart, end) + '\nglobalThis.initialize = initializeCard; globalThis.initializeLive = initializeLiveMemory;', context);
   let arranging = false;
   context.initialize(card, inventoryRoot, () => arranging);
   const fire = (control, type, fields = {}) => {
@@ -344,7 +367,9 @@ function cardHarness({member = false, responses = [], bootChecked = false, runni
     for (const {handler} of control.listeners[type] || []) handler(event);
     return event;
   };
-  return {card, status, running, boot, restart, remove, invite, feedback, calls, deletes, dialogs, menu, links, guide, selections, launches, copied, context, location, dashboard, dropdowns, selectionEvents,
+  return {card, status, running, runningLabel, boot, restart, remove, invite, feedback, calls, deletes, dialogs, menu, links, guide, selections, launches, copied, context, location, dashboard, dropdowns, selectionEvents,
+    startLive: () => context.initializeLive({isConnected: true}, () => [card]),
+    poll: () => poll(),
     fire, arrange: () => { arranging = true; }, refreshes: () => refreshes,
     // operation() runs asynchronously from the native change/click handler.
     settle: async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); },
@@ -363,6 +388,7 @@ test('card running switch reverts until authoritative refresh, posts only start/
     assert.equal(f.calls[0].url, '/api/minecraft/servers/lifecycle?server=jv-kids001');
     assert.equal(f.calls[0].body.get('action'), current ? 'stop' : 'start');
     assert.equal(f.calls[0].body.get('csrf'), 'csrf-token');
+    assert.equal(f.calls[0].body.has('review_stop'), false);
     assert.equal(f.refreshes(), 1);
   }
 });
@@ -415,8 +441,132 @@ test('card delete delegates to shared two-stage helper and fixes immutable ident
   assert.equal(f.calls[0].url, '/api/minecraft/workspace/delete?server=jv-kids001');
   f.card.isConnected = false; assert.equal(options.isCurrent(), false);
   const shared = readFileSync(`${root}static/app.js`, 'utf8');
-  assert.equal((shared.match(/dialog.className = "minecraft-delete-dialog"/g) || []).length, 1);
+  assert.equal((shared.match(/dialog.className = "jv-popup minecraft-delete-dialog"/g) || []).length, 1);
   assert.ok(shared.includes('Number(slider.value) < 100 || !toggle.checked'));
+});
+
+function installSharedCardDeleteDialog(f) {
+  const app = readFileSync(`${root}static/app.js`, 'utf8');
+  const start = app.indexOf('globalThis.justVoxelOpenDeleteServer =');
+  const end = app.indexOf('const minecraftDialog =', start);
+  const document = f.context.document;
+  const create = document.createElement;
+  document.createElement = tag => {
+    const element = create(tag);
+    if (tag !== 'dialog') return element;
+    Object.defineProperty(element, 'innerHTML', {set(html) {
+      const form = element.appendChild(create('form'));
+      for (const [, attribute] of html.matchAll(/\s(data-[\w-]+)(?=[ =>])/g)) {
+        const selector = `[${attribute}]`;
+        if (!form.querySelector(selector)) {
+          const node = create(selector);
+          if (attribute === 'data-delete-cancel') {
+            node.type = 'button';
+            node.dataset.popupDismiss = '';
+          }
+          node.replaceChildren = () => { node.children = []; };
+          form.appendChild(node);
+        }
+      }
+    }});
+    return element;
+  };
+  f.context.window.addEventListener = () => {};
+  f.context.window.removeEventListener = () => {};
+  vm.runInContext(app.slice(start, end), f.context);
+  f.fire(f.remove, 'click');
+  const dialog = f.dialogs[0], form = dialog.querySelector('form');
+  return {
+    dialog,
+    slider: dialog.querySelector('[data-destructive-slider]'),
+    toggle: dialog.querySelector('[data-destructive-toggle]'),
+    feedback: dialog.querySelector('[data-delete-error]'),
+    submit: () => form.listeners.submit[0].handler({preventDefault() {}}),
+  };
+}
+
+function clickBackdrop(f, popup) {
+  const point = {clientX: 99, clientY: 200, isPrimary: true, pointerId: 1};
+  for (const type of ['pointerdown', 'pointerup', 'click']) f.fire(popup, type, point);
+}
+
+test('Servers Delete cancels without posting through Cancel, Escape and the backdrop', () => {
+  for (const dismiss of [
+    (f, popup) => f.fire(popup.querySelector('[data-delete-cancel]'), 'click'),
+    (_, popup) => assert.equal(popup.pressEscape().defaultPrevented, true),
+    clickBackdrop,
+  ]) {
+    const f = cardHarness();
+    const {dialog} = installSharedCardDeleteDialog(f);
+    dismiss(f, dialog);
+    assert.equal(dialog.open, false);
+    assert.equal(dialog.removed, true);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+const cardDeleteConfirmation = {ok: false, id: ids[1], action: 'delete',
+  confirmation_required: true, reason: 'players_online', online: 1, players: ['Alex']};
+
+test('Servers Delete shares the player review and refreshes only after confirmed success', async () => {
+  let reply;
+  const f = cardHarness({responses: [() => new Promise(resolve => { reply = resolve; }), {ok: true}]});
+  const review = installSharedCardDeleteDialog(f);
+  review.slider.value = '100';
+  await review.submit();
+  assert.equal(f.calls.length, 0);
+  review.toggle.checked = true;
+  const first = review.submit();
+  assert.equal(review.feedback.dataset.notification, 'busy');
+  assert.equal(review.toggle.disabled, true);
+  assert.equal(review.dialog.querySelector('[data-delete-cancel]').disabled, true);
+  review.dialog.pressEscape();
+  clickBackdrop(f, review.dialog);
+  assert.equal(review.dialog.open, true);
+  await review.submit();
+  assert.equal(f.calls.length, 1);
+  reply(cardDeleteConfirmation);
+  await first;
+  assert.equal(review.dialog.open, true);
+  assert.equal(review.toggle.checked, false);
+  assert.equal(f.refreshes(), 0);
+  assert.equal(review.feedback.dataset.notification, undefined);
+  await review.submit();
+  assert.equal(f.calls.length, 1);
+  review.toggle.checked = true;
+  const confirmed = review.submit();
+  assert.equal(review.feedback.dataset.notification, 'busy');
+  await confirmed;
+  assert.deepEqual(f.calls.map(call => call.url), Array(2).fill('/api/minecraft/workspace/delete?server=jv-kids001'));
+  assert.deepEqual(f.calls.map(call => call.body.get('confirm_players')), [null, 'true']);
+  assert.ok(f.calls.every(call => call.body.get('confirm_name') === 'Kids Creative' && call.body.get('csrf') === 'csrf-token'));
+  assert.equal(review.feedback.dataset.notification, undefined);
+  assert.equal(review.dialog.open, false);
+  assert.equal(f.refreshes(), 1);
+});
+
+test('Servers Delete keeps a shutdown failure visible and refuses confirmation from a stale card', async () => {
+  for (const stale of [false, true]) {
+    const f = cardHarness({responses: [cardDeleteConfirmation, {error: 'Shutdown could not be verified.'}]});
+    const review = installSharedCardDeleteDialog(f);
+    review.slider.value = '100'; review.toggle.checked = true;
+    await review.submit();
+    assert.equal(review.toggle.checked, false);
+    review.toggle.checked = true;
+    if (stale) f.card.isConnected = false;
+    await review.submit();
+    assert.equal(f.refreshes(), 0);
+    if (stale) {
+      assert.equal(f.calls.length, 1);
+      assert.equal(review.dialog.open, false);
+    } else {
+      assert.equal(f.calls.length, 2);
+      assert.equal(review.dialog.open, true);
+      assert.equal(review.toggle.checked, false);
+      assert.equal(review.feedback.dataset.notification, 'error');
+      assert.equal(f.feedback.textContent, 'Shutdown could not be verified.');
+    }
+  }
 });
 
 test('card invitation opens only a popup with Close before primary Copy', async () => {
@@ -425,10 +575,21 @@ test('card invitation opens only a popup with Close before primary Copy', async 
   assert.equal(f.calls[0].url, '/api/minecraft/servers/invitation?server=jv-kids001');
   assert.equal(f.refreshes(), 0);
   assert.equal(f.dialogs.length, 1);
-  const actions = f.dialogs[0].children.at(-1);
+  const actions = f.dialogs[0].children[0].children.find(node => node.classList.contains('jv-popup-actions'));
   assert.deepEqual(actions.children.map(node => node.textContent), ['Close','Copy invitation']);
   assert.equal(actions.children[0].className, 'secondary');
   assert.equal(actions.children[1].className, undefined);
+});
+
+test('the invitation response cannot open a popup for a removed card', async () => {
+  let reply;
+  const f = cardHarness({responses: [() => new Promise(resolve => { reply = resolve; })]});
+  f.fire(f.invite, 'click');
+  f.card.isConnected = false;
+  reply({name: 'Kids Creative', invitation: 'Java: 192.0.2.10:25568'});
+  await f.settle();
+  assert.equal(f.calls[0].url, '/api/minecraft/servers/invitation?server=jv-kids001');
+  assert.equal(f.dialogs.length, 0);
 });
 
 test('unavailable invitation offers selected guide without inventing an address', async () => {
@@ -451,7 +612,7 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   for (const name of ['storage-action-menu', 'storage-action-menu-popover', 'storage-action-danger']) assert.ok(template.includes(name));
   assert.match(template, />⋯<\/summary>/);
   assert.doesNotMatch(template, />\.\.\.<\/summary>|<span>Server<\/span>|Enabled ·/);
-  assert.match(template, /<span>Server running<\/span>/);
+  assert.match(template, /<span data-server-running-label>{{if and \.RecoveryStop \.Running}}Stop{{else}}Server running{{end}}<\/span>/);
   assert.match(template, /<span>{{if \.NetworkMember}}Bedrock via Network{{else}}Bedrock port{{end}}<\/span><strong>{{if \.ConnectionAvailable}}{{if \.ConnectionBedrockEnabled}}{{\.ConnectionBedrockPort}}{{else}}Disabled{{end}}{{else}}Unavailable{{end}}<\/strong>/);
   for (const page of [template, header]) assert.ok(page.includes('href="/static/storage-browser.css"'));
   assert.doesNotMatch(css, /minecraft-server-more>summary/);
@@ -464,7 +625,7 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   const shared = readFileSync(`${root}static/storage-browser.css`, 'utf8');
   assert.match(shared, /storage-action-menu\[open\]>summary/);
   assert.match(shared, /\.storage-action-menu-popover\{[^}]*box-shadow:0 14px 36px #0008/);
-  assert.match(shared, /\.storage-action-menu-popover,\.storage-action-dialog\{[^}]*box-shadow:0 14px 36px #0003/);
+  assert.match(shared, /\.storage-action-menu-popover\{[^}]*box-shadow:0 14px 36px #0003/);
   const typography = shared.match(/\.storage-action-menu-popover :is\(button,a\)\{([^}]+)\}/)[1];
   for (const declaration of ['font-family:inherit', 'font-size:.82rem', 'font-weight:650', 'line-height:normal', 'text-align:left', 'align-items:center', 'padding:.58rem .65rem']) assert.ok(typography.includes(declaration));
   assert.match(shared, /\.storage-action-menu-popover \.storage-action-danger\{color:#ffb29a\}/);
@@ -617,13 +778,15 @@ test('menu markup retains immutable hrefs and opens only the guide in a new tab'
 
 test('invitation closes outside its rectangle, keeps internal clicks and copy open, and cleans up', async () => {
   const invitation = 'Join my Minecraft Kids Creative on JustVoxel\n\nLocal connection IPv4\nJava: 192.0.2.10:25568';
-  const f = cardHarness({responses: [{name:'Kids Creative', invitation}]});
+  const f = cardHarness({responses: Array.from({length: 6}, () => ({name:'Kids Creative', invitation}))});
   f.fire(f.invite, 'click'); await f.settle();
   assert.equal(f.menu.open, false);
   assert.equal(f.selections.length, 0);
   const dialog = f.dialogs[0];
   const text = dialog.querySelector('textarea');
-  const [close, copy] = dialog.children.at(-1).children;
+  const buttons = dialog.querySelectorAll('button');
+  const close = buttons.find(node => node.textContent === 'Close');
+  const copy = buttons.find(node => node.textContent === 'Copy invitation');
   for (const target of [dialog, text, copy, dialog.children[0]]) {
     f.fire(dialog, 'click', {target, clientX:101, clientY:101});
     assert.equal(dialog.open, true, 'inside padding and contents stay open');
@@ -635,17 +798,19 @@ test('invitation closes outside its rectangle, keeps internal clicks and copy op
   assert.equal(dialog.open, false);
   assert.equal(dialog.removed, true);
   for (const point of [{clientX:99,clientY:200}, {clientX:501,clientY:200}, {clientX:200,clientY:99}, {clientX:200,clientY:501}]) {
-    dialog.open = true; dialog.removed = false;
-    f.fire(dialog, 'click', point);
-    assert.equal(dialog.open, false);
-    assert.equal(dialog.removed, true);
+    f.fire(f.invite, 'click'); await f.settle();
+    const popup = f.dialogs.at(-1);
+    f.fire(popup, 'pointerdown', {...point, isPrimary: true, pointerId: 1});
+    f.fire(popup, 'pointerup', {...point, isPrimary: true, pointerId: 1});
+    f.fire(popup, 'click', point);
+    assert.equal(popup.open, false);
+    assert.equal(popup.removed, true);
   }
-  // Native modal Escape cancellation is left enabled and reaches the same cleanup.
-  assert.equal(dialog.listeners.cancel, undefined);
-  assert.match(source, /dialog\.showModal\(\)/);
-  dialog.open = true; dialog.removed = false; dialog.pressEscape();
-  assert.equal(dialog.open, false);
-  assert.equal(dialog.removed, true);
+  f.fire(f.invite, 'click'); await f.settle();
+  const popup = f.dialogs.at(-1);
+  assert.equal(popup.pressEscape().defaultPrevented, true);
+  assert.equal(popup.open, false);
+  assert.equal(popup.removed, true);
   assert.doesNotMatch(source, /document\.addEventListener\(['"]click/);
 });
 
@@ -688,10 +853,16 @@ test('Minecraft menu scopes a full separator before the success/danger action gr
   const css = readFileSync(`${root}static/minecraft-servers.css`, 'utf8');
   const menu = template.slice(template.indexOf('class="storage-action-menu-popover'), template.indexOf('</details>'));
   let previous = -1;
-  for (const token of ['>Settings<', '>Backups<', '>Update<', '>Plugins &amp; Mods<', '>Invite friends<', '>How to connect<', '<hr>', '{{if .CanRestart}}', '>Restart<', '>Delete server<']) {
+  for (const token of ['>Settings<', '>Backups<', '>Update<', '>Plugins &amp; Mods<', '>Invite friends<', '>How to connect<', 'data-server-port-forwarding', '<hr>', '>Stop<', '>Restart<', '>Delete server<']) {
     const index = menu.indexOf(token);
     assert.ok(index > previous, token); previous = index;
   }
+  const actionGroup = menu.slice(menu.indexOf('<hr>')).split('\n').map(line => line.trim()).filter(Boolean);
+  assert.deepEqual(actionGroup.slice(0, 3), [
+    '<hr>',
+    '<button type="button" data-server-recovery-stop{{if not (and .RecoveryStop .CanStart)}} hidden{{end}}>Stop</button>',
+    '<button type="button" data-server-restart{{if not .CanRestart}} hidden{{end}}>Restart</button>',
+  ]);
   assert.match(css, /\.minecraft-server-more \.minecraft-server-more-items>hr \{[^}]*width: 100%;[^}]*height: 0;[^}]*border: 0;[^}]*border-top: 1px solid var\(--jv-border\)/);
   for (const [action, color] of [['restart', 'success'], ['delete', 'error']]) {
     assert.match(css, new RegExp(`\\.minecraft-server-more \\.minecraft-server-more-items>\\[data-server-${action}\\]\\s*\\{[^}]*\\bcolor:\\s*var\\(--jv-${color}\\);[^}]*\\}`));
@@ -717,13 +888,13 @@ test('Migration is scoped per server and the global Import launcher is removed',
 function liveMemoryHarness(states = ['Running', 'Running', 'Stopped', 'Starting']) {
   const list = {isConnected: true};
   const cards = states.map((state, index) => {
-    const card = new Element('card', {serverId: ids[index] || 'jv-start01'});
+    const card = new Element('card', {serverId: ids[index] || 'jv-start01', serverName: 'Test Server', serverConfigured: 'true'});
     const status = card.appendChild(new Element('.minecraft-server-state'));
     status.textContent = state;
     card.appendChild(new Element('[data-server-running]'));
     const menu = card.appendChild(new Element('details')); menu.open = true;
     const boot = card.appendChild(new Element('[data-server-boot]')); boot.checked = true;
-    const tile = card.appendChild(new Element('[data-server-ram]', {serverState: state}));
+    const tile = card.appendChild(new Element('[data-server-ram]', {serverState: state.toLowerCase()}));
     tile.appendChild(new Element('[data-server-ram-value]'));
     const graph = tile.appendChild(new Element('[data-server-ram-graph]'));
     graph.replaceChildren = () => { graph.children = []; };
@@ -751,7 +922,7 @@ function liveMemoryHarness(states = ['Running', 'Running', 'Stopped', 'Starting'
     clearInterval: id => cleared.push(id),
     list, cards: () => cards,
   });
-  const start = source.indexOf('  function initializeLiveMemory(');
+  const start = source.indexOf('  const cardOperations =');
   const end = source.indexOf('  function initializeCard(', start);
   vm.runInContext(source.slice(start, end) + '\nglobalThis.initialize = () => initializeLiveMemory(list, cards);', context);
   const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -785,7 +956,7 @@ test('one immediate authenticated RAM read serves all cards, then one 2000 ms ti
   assert.ok(f.points(3), 'transitional state may have live RAM');
   assert.equal(f.points(0), '112,3 116,3');
   assert.equal(f.points(1), '112,0 116,0', 'geometry clamps; displayed usage is measured');
-  f.cards[2].querySelector('[data-server-ram]').dataset.serverState = 'Running';
+  f.cards[2].querySelector('[data-server-ram]').dataset.serverState = 'running';
   f.responses.push(rows); await f.tick();
   assert.equal(f.points(2), undefined, 'stopped history must be empty when a new live run begins');
 });
@@ -850,13 +1021,85 @@ test('disconnection stops the shared timer and outstanding reads never update re
   assert.equal(replacement.intervals.length, 1);
 });
 
-const stateRow = (id, state, state_class, running, can_switch, card_health) => ({id, state, state_class, running, can_switch, card_health});
+const stateRow = (id, state, state_class, running, can_switch, card_health, fields = {}) => ({
+  id, state, state_class, running, can_switch, card_health,
+  runtime_state: state.toLowerCase(), can_start: state === 'Stopped' || state === 'Failed',
+  can_restart: state === 'Running', recovery_stop: ['Starting', 'Restart pending', 'Failed'].includes(state),
+  ...fields,
+});
+
+for (const [display, runtimeState] of [['Starting', 'starting'], ['Restart pending', 'restart_pending']]) {
+  test(`an open Network server card offers reviewed Stop when it enters ${display}`, async () => {
+    const startup = stateRow(ids[1], display, 'warning', true, true, 'warning', {runtime_state: runtimeState});
+    const healthy = stateRow(ids[1], 'Running', 'success', true, true, 'success');
+    let finishStop, finishPoll;
+    const f = cardHarness({
+      member: true, runningChecked: true,
+      liveResponses: [[healthy], [startup], () => new Promise(resolve => { finishPoll = resolve; }), [healthy]],
+      responses: [() => new Promise(resolve => { finishStop = resolve; })],
+    });
+    f.startLive();
+    await f.settle();
+    assert.equal(f.runningLabel.textContent, 'Server running');
+    await f.poll();
+    assert.equal(f.status.textContent, display);
+    assert.equal(f.running.checked, true);
+    assert.equal(f.running.disabled, false);
+    assert.equal(f.runningLabel.textContent, 'Stop');
+    assert.equal(f.running.ariaLabel, 'Stop');
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), true);
+    assert.equal(f.restart.hidden, true);
+
+    const poll = f.poll();
+    f.running.checked = false;
+    f.fire(f.running, 'change');
+    assert.equal(f.running.disabled, true);
+    assert.equal(f.status.textContent, 'Stopping');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url, '/api/minecraft/servers/lifecycle?server=jv-kids001');
+    assert.equal(f.calls[0].body.get('review_stop'), 'yes');
+    assert.equal(f.calls[0].body.get('action'), 'stop');
+    assert.equal(f.calls[0].body.has('stop_confirmation'), false);
+    finishPoll([healthy]);
+    await poll;
+    assert.equal(f.status.textContent, 'Stopping');
+    assert.equal(f.running.disabled, true);
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), true);
+    finishStop({ok: true, id: ids[1], action: 'stop'});
+    await f.settle();
+
+    await f.poll();
+    assert.equal(f.status.textContent, 'Running');
+    assert.equal(f.runningLabel.textContent, 'Server running');
+    assert.equal(f.running.ariaLabel, 'Server running for Kids Creative');
+    assert.equal(Object.hasOwn(f.running.dataset, 'recoveryStop'), false);
+    assert.equal(f.restart.hidden, false);
+    f.running.checked = false;
+    f.fire(f.running, 'change');
+    await f.settle();
+    assert.equal(f.running.checked, true);
+    assert.equal(f.calls.length, 1, 'healthy Network server refused an ordinary Stop');
+  });
+}
+
+test('live runtime evidence cannot enable controls for a card with unverified configuration', async () => {
+  const f = liveMemoryHarness(['Stopped']);
+  const card = f.cards[0];
+  card.dataset.serverConfigured = 'false';
+  f.responses.push([stateRow(ids[0], 'Starting', 'warning', true, true, 'warning')]);
+  f.start();
+  await f.settle();
+  const running = card.querySelector('[data-server-running]');
+  assert.equal(running.disabled, true);
+  assert.equal(Object.hasOwn(running.dataset, 'recoveryStop'), false);
+});
 
 for (const transition of [
   ['Starting', stateRow(ids[0], 'Running', 'success', true, true, 'success'), 'Unavailable'],
   ['Stopping', stateRow(ids[0], 'Stopped', 'error', false, true, 'neutral'), '---'],
   ['Running', stateRow(ids[0], 'Failed', 'error', false, false, 'error'), 'Unavailable'],
-  ['Stopped', stateRow(ids[0], 'Starting', 'warning', false, false, 'warning'), 'Unavailable'],
+  ['Stopped', stateRow(ids[0], 'Starting', 'warning', true, true, 'warning'), 'Unavailable'],
+  ['Stopped', stateRow(ids[0], 'Restart pending', 'warning', true, true, 'warning', {runtime_state: 'restart_pending'}), 'Unavailable'],
 ]) {
   test(`live lifecycle updates ${transition[0]} -> ${transition[1].state} in place without RAM`, async () => {
     const [initial, row, ram] = transition;
@@ -875,7 +1118,8 @@ for (const transition of [
     assert.equal(status.className, `minecraft-server-state ${row.state_class}`);
     assert.equal(running.checked, row.running);
     assert.equal(running.disabled, !row.can_switch);
-    assert.equal(tile.dataset.serverState, row.state);
+    assert.equal(Object.hasOwn(running.dataset, 'recoveryStop'), row.recovery_stop);
+    assert.equal(tile.dataset.serverState, row.runtime_state);
     assert.equal(f.value(0), ram);
     assert.equal(f.points(0), undefined);
     assert.equal(card.querySelector('details').open, true);
@@ -887,18 +1131,18 @@ for (const transition of [
 
 test('live lifecycle and RAM share one response and preserve graph history across Starting -> Running', async () => {
   const f = liveMemoryHarness(['Stopped']);
-  const row = (state, running, canSwitch, usage) => [{
-    ...stateRow(ids[0], state, running ? 'success' : 'warning', running, canSwitch),
+  const row = (state, stateClass, usage) => [{
+    ...stateRow(ids[0], state, stateClass, true, true, stateClass),
     ...memoryRow(ids[0], usage, 100),
   }];
-  f.responses.push(row('Starting', false, false, 25)); f.start(); await f.settle();
+  f.responses.push(row('Starting', 'warning', 25)); f.start(); await f.settle();
   assert.equal(f.value(0), '0 MB');
-  f.responses.push(row('Running', true, true, 50)); await f.tick();
+  f.responses.push(row('Running', 'success', 50)); await f.tick();
   assert.equal(f.points(0), '112,9 116,6');
   f.responses.push([stateRow(ids[0], 'Stopped', 'error', false, true, 'neutral')]); await f.tick();
   assert.equal(f.value(0), '---');
   assert.equal(f.points(0), undefined);
-  f.responses.push(row('Running', true, true, 50)); await f.tick();
+  f.responses.push(row('Running', 'success', 50)); await f.tick();
   assert.equal(f.points(0), undefined, 'stopped history is cleared');
 });
 
@@ -910,7 +1154,7 @@ test('memory-only rows and poll failures never infer or overwrite lifecycle stat
     f.responses.push(response); await f.tick();
     assert.equal(f.cards[0].querySelector('.minecraft-server-state').textContent, 'Running');
     assert.equal(f.cards[0].querySelector('[data-server-running]').checked, true);
-    assert.equal(f.cards[0].querySelector('[data-server-ram]').dataset.serverState, 'Running');
+    assert.equal(f.cards[0].querySelector('[data-server-ram]').dataset.serverState, 'running');
   }
 });
 
@@ -953,7 +1197,8 @@ test('Network running OFF restores ON, warns in yellow and sends no Stop', async
   assert.equal(f.running.checked, true);
   assert.equal(f.calls.length, 0);
   assert.equal(f.refreshes(), 0);
-  assert.equal(f.feedback.className, 'notice warning');
+  assert.equal(f.feedback.className, 'notice warning workspace-notification');
+  assert.equal(f.feedback.dataset.notification, undefined);
   assert.equal(f.feedback.hidden, false);
   assert.equal(f.feedback.textContent, 'Managed by Minecraft Network. Remove this server from Network or disable Minecraft Network before stopping it.');
   const css = readFileSync(`${root}static/minecraft-servers.css`, 'utf8');
@@ -974,7 +1219,7 @@ test('standalone Stop, stopped member Start, and member Restart retain mutations
     if (action === 'restart') assert.ok(url.includes('/restart?server=' + ids[1]));
     else assert.equal(body.get('action'), action);
     assert.equal(body.get('csrf'), 'csrf-token');
-    assert.notEqual(f.feedback.className, 'notice warning');
+    assert.equal(f.feedback.classList.contains('warning'), false);
   }
 });
 
@@ -983,10 +1228,12 @@ test('Network informational warning does not change backend error treatment', as
   const f = cardHarness({member: true, runningChecked: true, responses: [{error: 'Restart could not be completed.'}]});
   f.running.checked = false;
   f.fire(f.running, 'change');
-  assert.equal(f.feedback.className, 'notice warning');
+  assert.equal(f.feedback.className, 'notice warning workspace-notification');
+  assert.equal(f.feedback.dataset.notification, undefined);
   f.fire(f.restart, 'click');
   await f.settle();
   assert.equal(f.calls.length, 1);
-  assert.equal(f.feedback.className, 'notice error');
+  assert.equal(f.feedback.className, 'notice error workspace-notification');
+  assert.equal(f.feedback.dataset.notification, 'error');
   assert.equal(f.feedback.textContent, 'Restart could not be completed.');
 });

@@ -18,6 +18,8 @@ import (
 
 const instanceDeleteHelper = "/usr/libexec/justvoxel/mjust/instance-delete"
 
+var errInstanceDeleteNotStopped = instanceRuntimeFailure("Stop this server normally before deleting it. Server state must be definitely stopped.")
+
 type instanceDeleteJournal struct {
 	DataScope    string                `json:"data_scope,omitempty"`
 	DataAction   string                `json:"data_action,omitempty"`
@@ -90,17 +92,9 @@ func (b *instanceRuntimeBackend) requireNoInstanceDelete() error {
 	return nil
 }
 func (b *instanceRuntimeBackend) deleteStorage(ctx context.Context, action string, j instanceDeleteJournal) (string, error) {
-	c, st := j.Record.Runtime, j.Record.Storage
-	if st.DataPath != filepath.Join(st.Root, "minecraft-instances", j.ID, "data") || validateInstanceRuntimePath(st.Root) != nil || validateInstanceRuntimePath(st.DataPath) != nil {
-		return "", errInstanceRecovery
-	}
-	evidence := j.DataIdentity
-	if evidence == "" {
-		evidence = "-"
-	}
-	out, err := b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", instanceDeleteHelper, action, j.ID, st.Root, st.DataPath, st.MountPoint, st.UUID, st.Source, strconv.FormatUint(uint64(c.UID), 10), strconv.FormatUint(uint64(c.GID), 10), evidence)
+	out, err := b.instanceDeletionStorage(ctx, action, j)
 	if err != nil {
-		return "", instanceRuntimeFailure("Selected server storage could not be verified or removed. Retry Delete Server.")
+		return "", err
 	}
 	if action == "inspect" {
 		var result struct {
@@ -113,11 +107,31 @@ func (b *instanceRuntimeBackend) deleteStorage(ctx context.Context, action strin
 	}
 	return "", nil
 }
+func (b *instanceRuntimeBackend) instanceDeletionStorage(ctx context.Context, action string, j instanceDeleteJournal) ([]byte, error) {
+	c, st := j.Record.Runtime, j.Record.Storage
+	if st.DataPath != filepath.Join(st.Root, "minecraft-instances", j.ID, "data") || validateInstanceRuntimePath(st.Root) != nil || validateInstanceRuntimePath(st.DataPath) != nil {
+		return nil, errInstanceRecovery
+	}
+	evidence := j.DataIdentity
+	if evidence == "" {
+		evidence = "-"
+	}
+	out, err := b.command(ctx, "nsenter", "--mount=/proc/1/ns/mnt", "--", instanceDeleteHelper, action, j.ID, st.Root, st.DataPath, st.MountPoint, st.UUID, st.Source, strconv.FormatUint(uint64(c.UID), 10), strconv.FormatUint(uint64(c.GID), 10), evidence)
+	if err != nil {
+		return nil, instanceRuntimeFailure("Selected server storage could not be verified or removed. Retry Delete Server.")
+	}
+	return out, nil
+}
+
 func (b *instanceRuntimeBackend) deleteStopped(ctx context.Context, id string, retry bool) error {
 	state, err := b.observeRaw(ctx, id)
 	if err != nil || (state.State != "stopped" && !(retry && state.State == "configured")) {
-		return instanceRuntimeFailure("Stop this server normally before deleting it. Server state must be definitely stopped.")
+		return errInstanceDeleteNotStopped
 	}
+	return b.deleteJobsIdle(ctx, id)
+}
+
+func (b *instanceRuntimeBackend) deleteJobsIdle(ctx context.Context, id string) error {
 	// Pending native worker jobs and transitional/unknown service states refuse.
 	out, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,Job", "--", instanceBackupUnit(id, "service"))
 	if err != nil {
@@ -148,6 +162,32 @@ func (b *instanceRuntimeBackend) deleteInstance(ctx context.Context, id, name st
 
 // Reset supplies a durable, separate data policy; ordinary Delete always removes data.
 func (b *instanceRuntimeBackend) retireSelectedInstance(ctx context.Context, id, name, resetPolicy string) error {
+	return b.retireSelectedInstanceOwned(ctx, id, name, resetPolicy, "")
+}
+
+func instanceDeleteKnownState(name string) bool {
+	switch name {
+	case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *instanceRuntimeBackend) retireSelectedInstanceOwned(ctx context.Context, id, name, resetPolicy, dataIdentity string) error {
+	return b.retireSelectedInstanceWithShutdown(ctx, id, name, resetPolicy, dataIdentity, nil)
+}
+
+// Only the authenticated Delete Server operation opts into automatic shutdown.
+func (b *instanceRuntimeBackend) deleteInstanceGracefully(ctx context.Context, id, name string, confirmPlayers bool) error {
+	err := b.retireSelectedInstanceWithShutdown(ctx, id, name, "", "", &confirmPlayers)
+	if errors.Is(err, errInstanceDeleteNotStopped) {
+		return instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
+	}
+	return err
+}
+
+func (b *instanceRuntimeBackend) retireSelectedInstanceWithShutdown(ctx context.Context, id, name, resetPolicy, dataIdentity string, confirmPlayers *bool) error {
 	network, networkErr := networkRead(b)
 	if networkErr != nil {
 		return networkErr
@@ -184,7 +224,7 @@ func (b *instanceRuntimeBackend) retireSelectedInstance(ctx context.Context, id,
 	defer syscall.Flock(int(registry.Fd()), syscall.LOCK_UN)
 	j, err := b.deleteJournal(id)
 	retry := err == nil
-	if retry && j.ResetPolicy != resetPolicy {
+	if retry && (j.ResetPolicy != resetPolicy || dataIdentity != "" && j.DataIdentity != dataIdentity) {
 		return errInstanceRecovery
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -246,14 +286,14 @@ func (b *instanceRuntimeBackend) retireSelectedInstance(ctx context.Context, id,
 			return e
 		}
 		for _, entry := range entries {
-			switch entry.Name() {
-			case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json":
-			default:
+			if !instanceDeleteKnownState(entry.Name()) {
 				return errInstanceRecovery
 			}
 		}
-		if e = b.deleteStopped(ctx, id, false); e != nil {
-			return e
+		if confirmPlayers == nil {
+			if e = b.deleteStopped(ctx, id, false); e != nil {
+				return e
+			}
 		}
 		j = instanceDeleteJournal{ResetPolicy: resetPolicy, Schema: 1, ID: id, Name: name, Record: record, Stage: "intent"}
 		if resetPolicy == "start_over" {
@@ -262,6 +302,14 @@ func (b *instanceRuntimeBackend) retireSelectedInstance(ctx context.Context, id,
 		j.DataIdentity, e = b.deleteStorage(ctx, "inspect", j)
 		if e != nil {
 			return e
+		}
+		if dataIdentity != "" && j.DataIdentity != dataIdentity {
+			return errInstanceRecovery
+		}
+		if confirmPlayers != nil {
+			if e = b.stopForDelete(ctx, j, *confirmPlayers); e != nil {
+				return e
+			}
 		}
 		if f, e := b.privateDirectory(b.staging, true); e != nil {
 			return e
@@ -335,6 +383,44 @@ func (b *instanceRuntimeBackend) retireSelectedInstance(ctx context.Context, id,
 	}
 	return b.removePrivate(b.deletePath(id))
 }
+
+func (b *instanceRuntimeBackend) stopForDelete(ctx context.Context, j instanceDeleteJournal, confirmPlayers bool) error {
+	state, err := b.observeRaw(ctx, j.ID)
+	if err != nil {
+		return err
+	}
+	switch state.State {
+	case "running":
+		if err = b.deleteJobsIdle(ctx, j.ID); err != nil {
+			return err
+		}
+		beforeStop := func() error {
+			state, err := b.observeRaw(ctx, j.ID)
+			if err != nil || state.State != "running" {
+				return instanceRuntimeFailure("Instance player presence cannot be safely determined in its current state.")
+			}
+			return b.deleteJobsIdle(ctx, j.ID)
+		}
+		if err = b.actionWithObservedRecordWarnings(ctx, j.Record, state, "stop", confirmPlayers, beforeStop); err != nil {
+			return err
+		}
+		identity, err := b.deleteStorage(ctx, "inspect", j)
+		if err != nil {
+			return err
+		}
+		if identity != j.DataIdentity {
+			return errInstanceRecovery
+		}
+	case "stopped":
+	default:
+		return instanceRuntimeFailure("Lifecycle actions are unavailable in the current server state.")
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return b.deleteStopped(ctx, j.ID, false)
+}
+
 func (s *server) instanceDelete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdministrator(w, r); !ok {
 		return
@@ -345,10 +431,20 @@ func (s *server) instanceDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Decode a non-null object and prove EOF before reserving mutation exclusion.
 	var request *struct {
-		ConfirmName *string `json:"confirm_name"`
+		ConfirmName    *string         `json:"confirm_name"`
+		ConfirmPlayers json.RawMessage `json:"confirm_players"`
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
 	if err != nil || instanceDecode(raw, &request) != nil || request == nil || request.ConfirmName == nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON request")
+		return
+	}
+	confirmPlayers := false
+	switch string(request.ConfirmPlayers) {
+	case "", "false":
+	case "true":
+		confirmPlayers = true
+	default:
 		writeError(w, http.StatusBadRequest, "invalid JSON request")
 		return
 	}
@@ -357,10 +453,19 @@ func (s *server) instanceDelete(w http.ResponseWriter, r *http.Request) {
 		instanceRuntimeError(w, err, id)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
-	err = instanceRuntimes.deleteInstance(ctx, id, *request.ConfirmName)
+	// Allow for console readiness, the warning countdown, the service's
+	// graceful stop deadline, and the storage retirement within one request.
+	ctx, cancel := context.WithTimeout(r.Context(), 420*time.Second)
+	err = instanceRuntimes.deleteInstanceGracefully(ctx, id, *request.ConfirmName, confirmPlayers)
 	cancel()
-	err = errors.Join(err, release())
+	releaseErr := release()
+	var confirmation *instancePlayersConfirmation
+	if errors.As(err, &confirmation) && releaseErr == nil {
+		writeJSON(w, http.StatusOK, minecraftActionResponse{ID: id, Action: "delete", ConfirmationRequired: true,
+			Reason: "players_online", Online: confirmation.Players.Online, Players: confirmation.Names})
+		return
+	}
+	err = errors.Join(err, releaseErr)
 	if err != nil {
 		instanceRuntimeError(w, err, id)
 		return

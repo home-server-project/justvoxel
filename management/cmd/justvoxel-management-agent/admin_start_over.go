@@ -43,6 +43,7 @@ type startOverPlan struct {
 	entries                      []instanceDeleteJournal
 	legacyBackupPath             string
 	legacyIdentity               string
+	retirementJournals           map[string]instanceDeleteJournal
 	retirementNames              map[string]minecraftInstanceNameRecord
 	preserved                    map[string]string
 }
@@ -208,46 +209,72 @@ func (s *server) adminStartOverApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *instanceRuntimeBackend) startOverJournals() (map[string]instanceDeleteJournal, error) {
-	return b.applianceRetirementJournals("start_over")
+	return b.applianceRetirementJournals("start_over", nil)
 }
-func (b *instanceRuntimeBackend) applianceRetirementJournals(policy string) (map[string]instanceDeleteJournal, error) {
+func (b *instanceRuntimeBackend) applianceRetirementJournals(policy string, store *operationStore) (map[string]instanceDeleteJournal, error) {
 	out := map[string]instanceDeleteJournal{}
-	files, err := os.ReadDir(b.staging)
+	dir, err := b.privateDirectory(b.staging, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, resetVerification(resetTransaction, "")
 	}
+	defer dir.Close()
+	files, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, resetVerification(resetTransaction, "")
+	}
+	matrixMembers := map[string]map[string]bool{}
+	checked := map[string]operationJournal{}
 	for _, f := range files {
-		// Activation and other unpublished transactions must not be guessed away.
-		if !strings.HasPrefix(f.Name(), "delete-") || !strings.HasSuffix(f.Name(), ".json") {
-			return nil, errInstanceRecovery
+		name, journal := strings.CutSuffix(f.Name(), ".json")
+		id, retirement := strings.CutPrefix(name, "delete-")
+		if !journal || !retirement {
+			if policy == "start_over" {
+				return nil, errInstanceRecovery
+			}
+			if err := b.checkResetHistory(f.Name(), store, matrixMembers, checked); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		id := strings.TrimSuffix(strings.TrimPrefix(f.Name(), "delete-"), ".json")
 		j, e := b.deleteJournal(id)
-		if e != nil || j.ResetPolicy != policy {
-			return nil, errInstanceRecovery
+		if e != nil {
+			return nil, resetVerification(resetTransaction, id)
+		}
+		if j.ResetPolicy != policy || len(out) != 0 {
+			return nil, resetVerification(resetUnfinished, id)
 		}
 		out[id] = j
-	}
-	if len(out) > 1 {
-		return nil, errInstanceRecovery
 	}
 	return out, nil
 }
 func (b *instanceRuntimeBackend) planStartOver(ctx context.Context) (startOverPlan, error) {
 	return b.planApplianceRetirement(ctx, "start_over")
 }
-func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, policy string) (startOverPlan, error) {
+func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, policy string, stores ...*operationStore) (startOverPlan, error) {
 	if policy != "start_over" && policy != "reset_all" {
 		return startOverPlan{}, errInstanceRecovery
 	}
 	p := startOverPlan{OK: true, SchemaVersion: "v1", Mode: "start_over", Participants: []startOverParticipant{}, ConfigurationBackupSupported: true, DataAction: "preserve", BackupAction: "preserve", StorageLayoutAction: "preserve", AuthenticationAction: "preserve", WebUIUsersAction: "preserve", PodmanImagesAction: "preserve"}
-	journals, err := b.applianceRetirementJournals(policy)
+	var store *operationStore
+	if len(stores) != 0 {
+		store = stores[0]
+	}
+	if policy == "reset_all" {
+		if err := store.checkResetOperationStates(operationTypeMinecraftReset); err != nil {
+			return p, err
+		}
+		if err := b.resetNetworkState(); err != nil {
+			return p, err
+		}
+	}
+	journals, err := b.applianceRetirementJournals(policy, store)
 	if err != nil {
 		return p, err
 	}
+	p.retirementJournals = journals
 	ids, err := b.migrationRegisteredInstances()
 	if err != nil {
 		return p, err
@@ -276,13 +303,13 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 	for _, d := range dirs {
 		id := d.Name()
 		if !instanceIDPattern.MatchString(id) || !d.IsDir() {
-			return p, errInstanceRecovery
+			return p, resetVerification(resetMetadata, id)
 		}
 		r, e := b.readRecord(id)
 		if e != nil {
 			j, ok := journals[id]
 			if !ok || (j.Stage != "data_removed" && j.Stage != "identity_retired") || (!errors.Is(e, os.ErrNotExist) && !errors.Is(e, errInstanceNotFound)) {
-				return p, errInstanceRecovery
+				return p, resetVerification(resetMetadata, id)
 			}
 		} else {
 			records[id] = r
@@ -344,24 +371,24 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 			}
 		} else {
 			if !registered[id] || !hasRecord || names[id].DisplayName == "" {
-				return p, errInstanceRecovery
+				return p, resetVerification(resetMetadata, id)
 			}
 			if err = b.verifyLive(r); err != nil {
-				return p, err
+				return p, resetRuntimeCheck(err, id)
 			}
-			if err = b.startOverInstanceIdle(ctx, id); err != nil {
+			if err = b.retirementInstanceIdle(ctx, r, policy); err != nil {
 				return p, err
 			}
 			observed, e := b.observe(ctx, id)
 			if e != nil || (observed.State != "running" && observed.State != "stopped" && observed.State != "failed") {
-				return p, errInstanceRecovery
+				return p, resetRuntimeCheck(e, id)
 			}
 			state = observed.State
 			if state == "failed" {
 				// observeRaw rejects live failed containers; repeat it before disruption.
 				raw, e := b.observeRaw(ctx, id)
 				if e != nil || raw.State != "failed" {
-					return p, errInstanceRecovery
+					return p, resetRuntimeCheck(e, id)
 				}
 			}
 			if state == "running" {
@@ -379,20 +406,20 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 			}
 			j.DataIdentity, err = b.deleteStorage(ctx, "inspect", j)
 			if err != nil {
-				return p, err
+				return p, resetVerification(resetStorage, id)
 			}
 		}
 		if policy == "reset_all" && !retry {
 			j.DataScope, j.DataAction, err = b.resetAllDataPolicy(ctx, j.Record.Storage.DataPath)
 			if err != nil {
-				return p, err
+				return p, resetVerification(resetStorage, id)
 			}
 		}
 		if validateInstanceRecordPlacement(j.Record) != nil {
-			return p, errInstanceRecovery
+			return p, resetVerification(resetMetadata, id)
 		}
 		if err = b.validateRetirementStorage(ctx, j); err != nil {
-			return p, err
+			return p, resetVerification(resetStorage, id)
 		}
 		bounded := j
 		bounded.Stage = "identity_retired"
@@ -408,15 +435,12 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 	// This existing coverage check rejects orphan modern units/containers and
 	// refuses fixed-runtime activity; it never operates a fixed runtime.
 	if err = b.factoryResetCoverage(ctx, coverage); err != nil {
+		return p, resetRuntimeCheck(err, "")
+	}
+	if err = b.requireNoFixedRetirementFiles(); err != nil {
 		return p, err
 	}
-	// Also refuse inactive fixed files: no legacy ownership is assumed here.
-	for _, path := range []string{filepath.Join(b.quadlets, "minecraft.container"), filepath.Join(instanceBackupUnits, "minecraft-backup.service"), filepath.Join(instanceBackupUnits, "minecraft-backup.timer")} {
-		if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
-			return p, errInstanceRecovery
-		}
-	}
-	evidence, err := b.startOverConfigurationEvidence(p.entries)
+	evidence, err := b.startOverConfigurationEvidence(p.entries, policy == "reset_all")
 	if err != nil {
 		return p, err
 	}
@@ -424,6 +448,9 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 		if j.Record.Backups == nil {
 			snapshot, _, _, snapshotErr := b.snapshot(ctx)
 			if snapshotErr != nil {
+				if policy == "reset_all" {
+					return p, resetVerification(resetPreservedStorage, j.ID)
+				}
 				return p, snapshotErr
 			}
 			p.legacyBackupPath = snapshot.BackupPath
@@ -432,10 +459,10 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 	}
 	if policy == "reset_all" {
 		if err = resetAllBackupSeparation(p.entries, p.legacyBackupPath); err != nil {
-			return p, err
+			return p, resetVerification(resetStorage, "")
 		}
 	}
-	p.preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath)
+	p.preserved, err = b.startOverPreservationEvidence(p.entries, p.legacyBackupPath, policy == "reset_all")
 	if err != nil {
 		return p, err
 	}
@@ -464,39 +491,69 @@ func (b *instanceRuntimeBackend) planApplianceRetirement(ctx context.Context, po
 	}
 	return p, nil
 }
-func (b *instanceRuntimeBackend) startOverInstanceIdle(ctx context.Context, id string) error {
-	if err := b.factoryResetBackupIdle(ctx, id); err != nil {
-		return err
-	}
-	status, err := b.backupStatus(id)
-	if err != nil || status.State == "running" || status.RestartRequired {
-		return errInstanceRecovery
-	}
-	if restore, e := b.restoreJournal(id); e == nil {
-		if !restoreTerminal(restore.Stage) {
-			return errInstanceRecovery
+
+// An inactive fixed-runtime artifact still has no registered owner.
+func (b *instanceRuntimeBackend) requireNoFixedRetirementFiles() error {
+	for _, path := range []string{filepath.Join(b.quadlets, "minecraft.container"), filepath.Join(instanceBackupUnits, "minecraft-backup.service"), filepath.Join(instanceBackupUnits, "minecraft-backup.timer")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return resetVerification(resetRuntime, "")
 		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return e
 	}
+	return nil
+}
+
+func (b *instanceRuntimeBackend) checkOriginalStartOverFiles(id string, retry bool) error {
 	dir, _, _ := b.paths(id)
 	files, err := os.ReadDir(dir)
+	if retry && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		switch f.Name() {
-		case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json":
-		default:
+		if !instanceDeleteKnownState(f.Name()) {
 			return errInstanceRecovery
 		}
-		if _, err = b.readPrivate(filepath.Join(dir, f.Name())); err != nil {
-			return err
+		if !retry {
+			if _, err = b.readPrivate(filepath.Join(dir, f.Name())); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
+}
+func (b *instanceRuntimeBackend) startOverInstanceIdle(ctx context.Context, id string) error {
+	return b.retirementInstanceIdle(ctx, instanceRuntimeRecord{Runtime: minecraftInstanceRuntimeConfig{ID: id}}, "start_over")
+}
+func (b *instanceRuntimeBackend) retirementInstanceIdle(ctx context.Context, record instanceRuntimeRecord, policy string) error {
+	id := record.Runtime.ID
+	if err := b.factoryResetBackupIdle(ctx, id); err != nil {
+		return resetRuntimeCheck(err, id)
+	}
+	status, err := b.backupStatus(id)
+	if err != nil {
+		return resetVerification(resetMetadata, id)
+	}
+	if status.State == "running" || status.RestartRequired {
+		return resetVerification(resetActive, id)
+	}
+	if err := b.checkResetRestore(id); err != nil {
+		return err
+	}
+	if policy == "reset_all" {
+		if err := b.validateResetInstanceState(ctx, instanceDeleteJournal{ID: id, Record: record, Stage: "intent", ResetPolicy: policy}, false, false); err != nil {
+			return err
+		}
+	} else if err := b.checkOriginalStartOverFiles(id, false); err != nil {
+		return err
+	}
 	job, err := b.command(ctx, "systemctl", "show", "--property=Job", "--value", "--", "minecraft-"+id+".service")
+	if policy == "reset_all" && err != nil {
+		return resetVerification(resetRuntime, id)
+	}
 	if !systemdJobIdle(job, err) {
-		return errInstanceBusy
+		return resetVerification(resetActive, id)
 	}
 	return nil
 }
@@ -506,65 +563,60 @@ func (b *instanceRuntimeBackend) checkStartOverRetirement(ctx context.Context, j
 	}
 	if j.ResetPolicy == "reset_all" {
 		if err := b.checkResetAllJournal(j); err != nil {
-			return err
+			return resetVerification(resetMetadata, j.ID)
 		}
 	}
 	if err := b.factoryResetBackupIdle(ctx, j.ID); err != nil {
-		return err
+		return resetRuntimeCheck(err, j.ID)
 	}
 	status, err := b.backupStatus(j.ID)
-	if err != nil || status.State == "running" || status.RestartRequired {
-		return errInstanceRecovery
+	if err != nil {
+		return resetVerification(resetMetadata, j.ID)
 	}
-	if restore, e := b.restoreJournal(j.ID); e == nil {
-		if !restoreTerminal(restore.Stage) {
-			return errInstanceRecovery
+	if status.State == "running" || status.RestartRequired {
+		return resetVerification(resetActive, j.ID)
+	}
+	if err := b.checkResetRestore(j.ID); err != nil {
+		return err
+	}
+	late := j.Stage == "data_removed" || j.Stage == "identity_retired"
+	if j.ResetPolicy == "reset_all" {
+		if err := b.validateResetInstanceState(ctx, j, late, true); err != nil {
+			return err
 		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return e
-	}
-	dirPath, _, _ := b.paths(j.ID)
-	files, e := os.ReadDir(dirPath)
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return e
-	}
-	for _, f := range files {
-		switch f.Name() {
-		case "config.json", "minecraft.env", "backup-settings.json", "backup-status.json", "restore-result.json", "backup-restore-result.json", "restore-journal.json":
-		default:
-			return errInstanceRecovery
-		}
+	} else if err := b.checkOriginalStartOverFiles(j.ID, true); err != nil {
+		return err
 	}
 	if err := b.checkRetirementDataPolicy(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if err := b.validateRetirementStorage(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	if j.ResetPolicy == "reset_all" && j.Stage == "intent" {
 		observed, e := b.observeRaw(ctx, j.ID)
 		if e != nil {
-			return e
+			return resetRuntimeCheck(e, j.ID)
 		}
 		switch observed.State {
 		case "running", "failed":
 			if e = b.checkResetAllLiveRuntime(j); e != nil {
-				return e
+				return resetRuntimeCheck(e, j.ID)
 			}
 		case "stopped", "configured":
 			if e = b.deleteStopped(ctx, j.ID, true); e != nil {
-				return e
+				return resetRuntimeCheck(e, j.ID)
 			}
 		default:
 			return errInstanceRecovery
 		}
 	} else if err := b.deleteStopped(ctx, j.ID, true); err != nil {
-		return err
+		return resetRuntimeCheck(err, j.ID)
 	}
 	r, err := b.readRecord(j.ID)
 	if err == nil {
 		if !reflect.DeepEqual(r, j.Record) {
-			return errInstanceRecovery
+			return resetVerification(resetMetadata, j.ID)
 		}
 	} else if (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInstanceNotFound)) || (j.Stage != "data_removed" && j.Stage != "identity_retired") {
 		return errInstanceRecovery
@@ -574,7 +626,7 @@ func (b *instanceRuntimeBackend) checkStartOverRetirement(ctx context.Context, j
 	if e == nil {
 		var record instanceRuntimeRecord
 		if instanceDecode(raw, &record) != nil || !reflect.DeepEqual(record, j.Record) {
-			return errInstanceRecovery
+			return resetVerification(resetMetadata, j.ID)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) || (j.Stage != "data_removed" && j.Stage != "identity_retired") {
 		return errInstanceRecovery
@@ -589,7 +641,7 @@ func (b *instanceRuntimeBackend) checkStartOverRetirement(ctx context.Context, j
 				return errInstanceRecovery
 			}
 			if instanceHash(raw) != hash {
-				return errInstanceRecovery
+				return resetVerification(resetRuntime, j.ID)
 			}
 		} else if !errors.Is(e, os.ErrNotExist) {
 			return e
@@ -609,15 +661,20 @@ func (b *instanceRuntimeBackend) resumeStartOverRetirement(ctx context.Context, 
 	save := func(stage string) error { j.Stage = stage; return b.writeJSON(b.deletePath(j.ID), j, true) }
 	if j.Stage == "intent" {
 		if err := b.retireInstanceRuntime(ctx, j); err != nil {
-			return err
+			return resetVerification(resetRetirement, j.ID)
 		}
 		if err := save("runtime_retired"); err != nil {
 			return err
 		}
 	}
 	if j.Stage == "runtime_retired" {
+		if j.ResetPolicy == "reset_all" {
+			if err := b.retireResetInstanceMetadata(ctx, j); err != nil {
+				return err
+			}
+		}
 		if err := b.applyInstanceRetirementDataPolicy(ctx, j); err != nil {
-			return err
+			return resetVerification(resetStorage, j.ID)
 		}
 		if err := save("data_removed"); err != nil {
 			return err
@@ -625,29 +682,29 @@ func (b *instanceRuntimeBackend) resumeStartOverRetirement(ctx context.Context, 
 	}
 	if j.Stage == "data_removed" {
 		if err := b.retireInstanceStateAndIdentity(j); err != nil {
-			return err
+			return resetVerification(resetFinal, j.ID)
 		}
 		if err := save("identity_retired"); err != nil {
 			return err
 		}
 	}
 	if err := b.checkRetirementDataPolicy(ctx, j); err != nil {
-		return err
+		return resetVerification(resetStorage, j.ID)
 	}
 	dir, env, q := b.paths(j.ID)
 	for _, path := range []string{dir, env, q, filepath.Join(b.identities().directory, j.ID+".json"), filepath.Join(instanceBackupUnits, instanceBackupUnit(j.ID, "service")), filepath.Join(instanceBackupUnits, instanceBackupUnit(j.ID, "timer"))} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return errInstanceRecovery
+			return resetVerification(resetFinal, j.ID)
 		}
 	}
 	out, err := b.command(ctx, "podman", "ps", "--all", "--filter", "name=^minecraft-"+j.ID+"$", "--format", "{{.Names}}")
 	if err != nil || strings.TrimSpace(string(out)) != "" {
-		return errInstanceRecovery
+		return resetVerification(resetFinal, j.ID)
 	}
 	for _, rule := range j.Record.Firewall {
 		present, err := b.queryFirewall(ctx, rule)
 		if err != nil || present {
-			return errInstanceRecovery
+			return resetVerification(resetFinal, j.ID)
 		}
 	}
 	// Identity retirement syncs its parent; journal removal is the final commit.

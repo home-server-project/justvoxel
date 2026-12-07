@@ -1,6 +1,7 @@
 name: Installation / first boot problem
 description: Installer, installation, first boot, or initial WebUI access problems.
 title: "[Install]: "
+labels: ["bug", "Installer", "needs triage"]
 body:
   - type: checkboxes
     id: existing-issues
@@ -45,6 +46,20 @@ body:
         - Not sure
     validations:
       required: true
+  - type: dropdown
+    id: reported-impact
+    attributes:
+      label: How seriously does this problem affect you?
+      description: Help maintainers understand the impact. Final priority is determined during triage.
+      options:
+        - System unusable or potential data loss
+        - Essential functionality unavailable
+        - Functionality affected, but a workaround exists
+        - Minor inconvenience or visual problem
+        - Not sure
+    validations:
+      required: false
+
   - type: textarea
     id: what-happened
     attributes:
@@ -113,6 +128,18 @@ body:
     validations:
       required: false
       accept: ".log,.txt,.png,.jpg,.jpeg,.gif,.webp"
+  - type: checkboxes
+    id: contributing
+    attributes:
+      label: Contributing
+      description: Would you like to help resolve this issue? Select any options that apply. See the [contribution guidelines](https://github.com/home-server-project/justvoxel/blob/testing/CONTRIBUTING.md) for more information.
+      options:
+        - label: I am willing to help investigate or test a solution.
+          required: false
+        - label: I am willing to work on a fix and submit a pull request.
+          required: false
+        - label: I already have a proposed solution or working fix.
+          required: false
   - type: textarea
     id: anything-else
     attributes:

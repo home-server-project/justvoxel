@@ -50,11 +50,11 @@ func TestDateTimeAndVersionWorkspaceContracts(t *testing.T) {
 		`await settleSelectChange()`,
 		`setTimeout(resolve, 0)`,
 		`previewTicket !== previewSequence`,
-		`includes(minecraft.version_mode) ? minecraft.version_mode : "recommended"`,
+		`includes(preferredPolicy) ? preferredPolicy : "pinned"`,
 		`line("Installed", status.installed || "Not detected")`,
 		`line("Newest available", status.available ?`,
 		`line("Configured", status.configured_version === "LATEST" ?`,
-		`line("Version", policyLabel(minecraft.version_mode))`,
+		`line("Version", policyLabel(preferredPolicy))`,
 		`form.querySelector("[data-version-specific]").hidden = policy !== "pinned"`,
 		`form.elements.version.required = policy === "pinned"`,
 		`line(policy === "latest" ? "Will install now" : "Will install", candidate.selected_candidate)`,
@@ -119,7 +119,8 @@ func TestDateTimeAndVersionWorkspaceContracts(t *testing.T) {
 		`configuration.className = "version-container-configuration"`,
 		`configurationHeading.textContent = "Container configuration"`,
 		`controls.appendChild(actionLane)`,
-		`configuration.append(configurationHeading, controls, helper)`,
+		`configurationHeader.append(configurationHeading, helper)`,
+		`configuration.append(configurationHeader, controls)`,
 		`panel.append(identity, configuration, library)`,
 		`historyHeading.textContent = "Previous Container Images"`,
 	} {
@@ -254,7 +255,7 @@ func TestApprovedSystemAndNetworkRepairContracts(t *testing.T) {
 			t.Fatalf("shared format form missing %s", want)
 		}
 	}
-	for _, want := range []string{`.system-users-table th:last-child,.system-users-table td:last-child{text-align:center}`, `.system-user-menu{display:inline-block;width:max-content`, `.system-security-heading{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}`, `margin-inline:auto`, `max-width:380px`, `font-size:.84rem!important`} {
+	for _, want := range []string{`.system-users-table th:last-child,.system-users-table td:last-child{text-align:center}`, `.system-user-menu{display:inline-block;width:max-content`, `.jv-popup .jv-popup-heading {`, `margin-inline:auto`, `max-width:380px`, `font-size:.84rem!important`} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("layout repair missing %s", want)
 		}

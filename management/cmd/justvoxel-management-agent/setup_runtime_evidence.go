@@ -2,15 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
-
-const setupRuntimeDiagnosticImageRepo = "docker.io/itzg/minecraft-server"
 
 func (s *operationStore) appendSetupRuntimeHelperEvidenceBestEffort(operationID, action string, evidence map[string]string) {
 	if s == nil || !validOperationID(operationID) || len(evidence) == 0 {
@@ -168,7 +165,10 @@ func collectSetupRuntimeRecordEvidence(plan *adminSetupNormalizedPlan, record in
 		if dataPath == "" {
 			values["data_selinux_type"] = setupDiagnosticSELinuxType(plan.Storage.Path)
 		}
-		imageRef := fmt.Sprintf("%s:%s", setupRuntimeDiagnosticImageRepo, plan.Minecraft.ImageTag)
+		imageRef := instanceRuntimeImage(minecraftInstanceRuntimeConfig{Software: plan.Minecraft.ServerType, ImageTag: plan.Minecraft.ImageTag})
+		if record.Runtime.ImageDigest != "" {
+			imageRef = instanceRuntimeImage(record.Runtime)
+		}
 		if setupDiagnosticCommandPresence(4*time.Second, "podman", "image", "exists", imageRef) == "present" {
 			values["minecraft_image_digest"] = setupDiagnosticCommandValue(4*time.Second, "podman", "image", "inspect", imageRef, "--format", "{{.Digest}}")
 			values["minecraft_image_local_id"] = setupDiagnosticCommandValue(4*time.Second, "podman", "image", "inspect", imageRef, "--format", "{{.Id}}")
@@ -221,7 +221,7 @@ func setupDiagnosticSELinuxType(path string) string {
 	if strings.TrimSpace(path) == "" {
 		return "<unavailable>"
 	}
-	output, err := setupDiagnosticRunCommand(4*time.Second, "ls", "-Zd", "--", path)
+	output, err := setupStorageDiagnosticRunCommand("ls", "-Zd", "--", path)
 	if err != nil {
 		return "<unavailable>"
 	}
@@ -339,6 +339,9 @@ func (s *operationStore) setupRuntimeEvidenceForOperation(operationID string, pl
 	}
 	e, err := setupInstanceRead(operationID, operation.PlanFingerprint)
 	if err == nil && instanceIDPattern.MatchString(e.Record.Runtime.ID) {
+		if e.Record.Runtime.ImageDigest != "" && e.Publication != nil && !e.RolledBack {
+			return collectSetupRuntimeRecordEvidence(plan, e.Record, "<unavailable>")
+		}
 		return collectSetupRuntimeEvidence(plan, e.Record.Runtime.ID)
 	}
 	if operation.InstanceSetup || err == nil {

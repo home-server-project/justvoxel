@@ -58,15 +58,17 @@ func (b *instanceRuntimeBackend) rcon(ctx context.Context, id, command string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tool := "rcon-cli"
 	record, readErr := b.readRuntimeConfig(id)
 	if readErr != nil {
 		return nil, readErr
 	}
+	var out []byte
+	var err error
 	if record.Runtime.Software == "bedrock" {
-		tool = "send-command"
+		out, err = b.bedrockConsole(ctx, record.Runtime, command)
+	} else {
+		out, err = b.command(ctx, "podman", "exec", "minecraft-"+id, "rcon-cli", command)
 	}
-	out, err := b.command(ctx, "podman", "exec", "minecraft-"+id, tool, command)
 	if err != nil {
 		return nil, instanceRuntimeFailure("Instance console is unavailable.")
 	}
@@ -81,7 +83,7 @@ func (b *instanceRuntimeBackend) players(ctx context.Context, id string) (instan
 		return instancePlayers{ID: id, State: "unknown"}, err
 	}
 	if record.Runtime.Software == "bedrock" {
-		return b.bedrockPlayers(ctx, id)
+		return b.bedrockPlayers(ctx, record.Runtime)
 	}
 	out, err := b.rcon(ctx, id, "list")
 	if err != nil {
@@ -142,8 +144,11 @@ func (b *instanceRuntimeBackend) shutdownAnnouncement(ctx context.Context, id st
 	return nil
 }
 
-// NeoForge needs the systemd stop job queued before the graceful signal.
 func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) error {
+	return b.stopGracefullyWithRecovery(ctx, id, true)
+}
+
+func (b *instanceRuntimeBackend) stopGracefullyWithRecovery(ctx context.Context, id string, recoverFailure bool) error {
 	if !instanceIDPattern.MatchString(id) {
 		return errInstanceID
 	}
@@ -162,18 +167,20 @@ func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) 
 		if _, err = b.rcon(ctx, id, "stop"); err != nil {
 			return err
 		}
-	case !neoForge:
+	case !neoForge && record.Runtime.Software != "leaf":
 		if err = signal(); err != nil {
 			return signalFailure
 		}
 	}
+	// For Leaf, let the unit stop drive the runner's graceful shutdown once.
+	// NeoForge needs the systemd stop job queued before the graceful signal.
 	unit := "minecraft-" + id + ".service"
 	if _, err = b.command(ctx, "systemctl", "--no-block", "stop", "--", unit); err != nil {
 		return instanceRuntimeFailure("Instance graceful stop request failed.")
 	}
 	if neoForge && signal() != nil {
 		// The stop job may have finished before the signal could be delivered.
-		state, err := b.observeRaw(ctx, id)
+		state, err := b.observeShutdown(ctx, id)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -183,24 +190,42 @@ func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) 
 		if state.State == "stopped" {
 			return nil
 		}
-		if state.resettableFailure {
+		if recoverFailure && state.resettableFailure {
 			return b.normalizeStoppedFailure(ctx, state)
 		}
 		return signalFailure
 	}
+	return b.waitForGracefulShutdownWithRecovery(ctx, id, recoverFailure)
+}
+
+func (b *instanceRuntimeBackend) waitForGracefulShutdown(ctx context.Context, id string) error {
+	return b.waitForGracefulShutdownWithRecovery(ctx, id, true)
+}
+
+func (b *instanceRuntimeBackend) waitForGracefulShutdownWithRecovery(ctx context.Context, id string, recoverFailure bool) error {
+	return b.waitForInstanceStop(ctx, id, recoverFailure, false)
+}
+
+func (b *instanceRuntimeBackend) waitForInstanceStop(ctx context.Context, id string, recoverFailure, acceptInactiveFailure bool) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		state, err := b.observeRaw(ctx, id)
+		state, err := b.observeShutdown(ctx, id)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return instanceRuntimeFailure("Graceful shutdown state is unavailable.")
 		}
-		if state.State == "stopped" {
+		if state.State == "stopped" || (acceptInactiveFailure && state.inactiveFailure) {
 			return nil
 		}
 		if state.State == "failed" {
-			return b.normalizeStoppedFailure(ctx, state)
+			if !recoverFailure {
+				return instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
+			}
+			return b.normalizeStoppedFailureWithExit(ctx, state, acceptInactiveFailure)
 		}
 		if err = b.waitMaintenance(ctx, time.Second); err != nil {
 			return err
@@ -208,7 +233,25 @@ func (b *instanceRuntimeBackend) stopGracefully(ctx context.Context, id string) 
 	}
 }
 
+// Retry snapshots that can straddle container removal only after shutdown
+// has been authorized. Exhausted or invalid evidence stays unverified.
+func (b *instanceRuntimeBackend) observeShutdown(ctx context.Context, id string) (instanceRuntimeStatus, error) {
+	for attempt := 0; ; attempt++ {
+		state, err := b.observeRaw(ctx, id)
+		if !state.shutdownObservationTransient || attempt == 3 {
+			return state, err
+		}
+		if err = b.waitMaintenance(ctx, time.Second); err != nil {
+			return state, err
+		}
+	}
+}
+
 func (b *instanceRuntimeBackend) normalizeStoppedFailure(ctx context.Context, observed instanceRuntimeStatus) error {
+	return b.normalizeStoppedFailureWithExit(ctx, observed, false)
+}
+
+func (b *instanceRuntimeBackend) normalizeStoppedFailureWithExit(ctx context.Context, observed instanceRuntimeStatus, acceptInactiveFailure bool) error {
 	unconfirmed := instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
 	if !observed.resettableFailure {
 		return unconfirmed
@@ -224,17 +267,28 @@ func (b *instanceRuntimeBackend) normalizeStoppedFailure(ctx context.Context, ob
 	if err != nil {
 		return instanceRuntimeFailure("Failed instance unit could not be stopped.")
 	}
-	state, err := b.observeRaw(ctx, id)
+	state, err := b.observeShutdown(ctx, id)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if err != nil || state.State != "stopped" {
+	if err != nil || (state.State != "stopped" && !(acceptInactiveFailure && state.inactiveFailure)) {
 		return unconfirmed
 	}
 	return nil
 }
 
 func (b *instanceRuntimeBackend) stopWithWarnings(ctx context.Context, id string) error {
+	if err := b.announceShutdown(ctx, id); err != nil {
+		return err
+	}
+	return b.stopGracefully(ctx, id)
+}
+
+func (b *instanceRuntimeBackend) announceShutdown(ctx context.Context, id string) error {
+	return b.announceShutdownDuringStop(ctx, id, false)
+}
+
+func (b *instanceRuntimeBackend) announceShutdownDuringStop(ctx context.Context, id string, allowStartup bool) error {
 	previous := 60
 	for _, seconds := range []int{60, 30, 15, 10, 5, 4, 3, 2, 1, 0} {
 		if previous != seconds {
@@ -243,7 +297,7 @@ func (b *instanceRuntimeBackend) stopWithWarnings(ctx context.Context, id string
 			}
 		}
 		state, err := b.observeRaw(ctx, id)
-		if err != nil || state.State != "running" {
+		if err != nil || (state.State != "running" && !(allowStartup && state.canCheckStartupPlayers())) {
 			return instanceRuntimeFailure("Shutdown countdown state is unavailable; the instance was not interrupted.")
 		}
 		if seconds > 0 {
@@ -253,7 +307,7 @@ func (b *instanceRuntimeBackend) stopWithWarnings(ctx context.Context, id string
 		}
 		previous = seconds
 	}
-	return b.stopGracefully(ctx, id)
+	return nil
 }
 
 func registerInstanceMaintenanceRoutes(mux *http.ServeMux, s *server) {
@@ -283,17 +337,21 @@ func (s *server) instanceMaintenanceRead(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	state, err := instanceRuntimes.observe(ctx, id)
-	if err != nil || (state.State != "running" && state.State != "stopped" && state.State != "configured" && state.State != "failed") {
-		writeError(w, http.StatusConflict, "Instance runtime is unavailable.")
-		return
-	}
 	if strings.HasSuffix(r.URL.Path, "/players") {
-		p := instancePlayers{ID: id, State: "offline"}
-		if state.State == "running" {
-			p, _ = instanceRuntimes.players(ctx, id)
+		p := instancePlayers{ID: id, State: "unknown"}
+		if err == nil {
+			switch {
+			case state.State == "running":
+				p, _ = instanceRuntimes.players(ctx, id)
+			case state.State == "stopped", state.State == "configured", state.resettableFailure, state.inactiveFailure:
+				p.State = "offline"
+			}
+		}
+		if p.State == "unknown" {
+			writeJSON(w, http.StatusOK, map[string]string{"id": id, "state": "unknown"})
+			return
 		}
 		writeJSON(w, http.StatusOK, p)
-		return
 	}
 }
 func instanceDiagnosticText(out []byte, secret string) string {
@@ -418,4 +476,132 @@ func (s *server) instanceVersionVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "version": request.Version, "available": true, "backup_available": true})
+}
+
+// Explicit Stop can cancel a pending start without issuing a Minecraft console
+// command or signaling the container. Configuration and storage are checked on
+// both sides of the systemd Stop.
+var errInstancePlayersUnknown = instanceRuntimeFailure("Player presence cannot be verified. Connected players may be interrupted.")
+
+func (b *instanceRuntimeBackend) verifyStoppedRuntime(ctx context.Context, id string, normalize bool) error {
+	state, err := b.observe(ctx, id)
+	if err != nil {
+		return err
+	}
+	if normalize && state.resettableFailure {
+		if err = b.normalizeStoppedFailureWithExit(ctx, state, true); err != nil {
+			return err
+		}
+		state, err = b.observe(ctx, id)
+	}
+	if err != nil || (state.State != "stopped" && !state.inactiveFailure) {
+		return instanceRuntimeFailure("The server could not be verified as stopped.")
+	}
+	state, err = b.observeRaw(ctx, id)
+	if err != nil || (state.State != "stopped" && !state.inactiveFailure) {
+		return instanceRuntimeFailure("The server could not be verified as stopped.")
+	}
+	return nil
+}
+
+func (state instanceRuntimeStatus) canCheckStartupPlayers() bool {
+	return state.containerRunning && (state.State == "starting" || state.State == "restart_pending")
+}
+
+type instanceStopOptions struct {
+	warnings, allowUnknown, protectNetwork bool
+	beforeInterrupt                        func()
+}
+
+func (b *instanceRuntimeBackend) stopInstance(ctx context.Context, id string, options instanceStopOptions) error {
+	state, err := b.observe(ctx, id)
+	if err != nil {
+		return err
+	}
+	if state.State == "stopped" || state.resettableFailure || state.inactiveFailure {
+		return b.verifyStoppedRuntime(ctx, id, true)
+	}
+	if state.State != "running" && state.State != "starting" && state.State != "restart_pending" {
+		return instanceRuntimeFailure("The server cannot be safely stopped in its current state.")
+	}
+	record, err := b.readRecord(id)
+	if err != nil {
+		return err
+	}
+
+	interruption := func(state instanceRuntimeStatus, wait bool) (instancePlayers, error) {
+		if state.State != "running" && state.State != "starting" && state.State != "restart_pending" {
+			return instancePlayers{}, instanceRuntimeFailure("The server cannot be safely stopped in its current state.")
+		}
+		if state.State != "running" && !state.canCheckStartupPlayers() {
+			return instancePlayers{}, errInstancePlayersUnknown
+		}
+		players, err := b.interruptionPlayers(ctx, record, options.warnings, wait && state.State == "running")
+		var confirmation *instancePlayersConfirmation
+		if err != nil && !errors.As(err, &confirmation) && ctx.Err() == nil {
+			return players, errInstancePlayersUnknown
+		}
+		return players, err
+	}
+
+	// A healthy Network member still follows the Network lifecycle policy.
+	// A recovery approval can finish the requested Stop if the console returns
+	// while the administrator is reviewing it, using normal player warnings.
+	players, playerErr := interruption(state, !options.allowUnknown && !options.protectNetwork && options.beforeInterrupt == nil)
+	if options.protectNetwork && state.State == "running" && !options.allowUnknown && !errors.Is(playerErr, errInstancePlayersUnknown) {
+		return instanceRuntimeFailure(networkManagedStopMessage)
+	}
+	if playerErr != nil && (!options.allowUnknown || !errors.Is(playerErr, errInstancePlayersUnknown)) {
+		return playerErr
+	}
+
+	// Take fresh committed and runtime evidence before the interruption. A
+	// server that became ready goes through the regular shutdown countdown.
+	latest, err := b.observe(ctx, id)
+	if err != nil {
+		return err
+	}
+	if latest.State == "stopped" || latest.resettableFailure || latest.inactiveFailure {
+		return b.verifyStoppedRuntime(ctx, id, true)
+	}
+	if latest.State != state.State || latest.containerRunning != state.containerRunning ||
+		(playerErr != nil && (latest.State == "running" || latest.canCheckStartupPlayers())) {
+		players, playerErr = interruption(latest, false)
+	}
+	err = playerErr
+	switch {
+	case err == nil:
+		if players.Online > 0 {
+			allowStartup := latest.canCheckStartupPlayers()
+			if err = b.announceShutdownDuringStop(ctx, id, allowStartup); err != nil {
+				return err
+			}
+			latest, err := b.observe(ctx, id)
+			if err != nil {
+				return err
+			}
+			if latest.State != "running" && !(allowStartup && latest.canCheckStartupPlayers()) {
+				return instanceRuntimeFailure("The server changed during the shutdown countdown.")
+			}
+			if _, err := b.players(ctx, id); err != nil {
+				return errInstancePlayersUnknown
+			}
+		}
+		if options.beforeInterrupt != nil {
+			options.beforeInterrupt()
+		}
+		if err = b.stopGracefully(ctx, id); err != nil {
+			return err
+		}
+	case options.allowUnknown && errors.Is(err, errInstancePlayersUnknown):
+		if _, err = b.command(ctx, "systemctl", "--no-block", "stop", "--", "minecraft-"+id+".service"); err != nil {
+			return instanceRuntimeFailure("The server Stop request failed.")
+		}
+		if err = b.waitForInstanceStop(ctx, id, true, true); err != nil {
+			return errors.Join(instanceRuntimeFailure("The server could not be verified as stopped."), err)
+		}
+	default:
+		return err
+	}
+	return b.verifyStoppedRuntime(ctx, id, false)
 }

@@ -29,15 +29,17 @@ test('Files uses shared workspace header controls in approved order', () => {
   assert.equal((header.match(/data-files-csrf/g)||[]).length,1);
 });
 test('File Browser settings is a separate compact dialog with one ordered availability enum', () => {
-  const settings = header.match(/<dialog class="system-action-dialog"[^>]*data-files-settings-dialog[\s\S]*?<\/dialog>/)[0];
-  assert.match(settings,/class="system-action-dialog-content"/);
+  const settings = header.match(/<dialog class="jv-popup"[^>]*data-files-settings-dialog[\s\S]*?<\/dialog>/)[0];
+  assert.match(settings,/class="jv-popup-card"/);
   assert.doesNotMatch(settings,/data-workspace-window|<dialog[\s\S]*<dialog|system-monitor-profile|date-time-automatic|date-time-switch/);
   for (const text of ['Files','File Browser settings','Availability','On demand','Starts when Files is opened and stops when Files is closed.','Always available','Starts with JustVoxel and remains available in the background.','Close']) assert.ok(settings.includes(text));
   assert.deepEqual([...settings.matchAll(/type="radio" name="([^"]+)" value="([^"]+)"/g)].map(m=>[m[1],m[2]]),[['filebrowser-availability','on-demand'],['filebrowser-availability','always']]);
   assert.equal((header.match(/data-files-mode\b/g)||[]).length,2);
   assert.match(settings,/value="on-demand" data-files-mode checked/);
-  assert.equal((settings.match(/<button\b/g)||[]).length,1);
-  assert.match(settings,/class="action-row"[\s\S]*class="secondary"[^>]*data-files-settings-dismiss>Close/);
+  assert.equal((settings.match(/<button\b/g)||[]).length,2);
+  assert.match(settings,/role="radiogroup"[\s\S]*Container updates[\s\S]*Installed version:[\s\S]*Channel:[\s\S]*stable-slim[\s\S]*https:\/\/github\.com\/gtsteffaniak\/filebrowser\/releases[\s\S]*data-files-update-status[\s\S]*class="action-row jv-popup-actions"[^>]*>[\s\S]*data-files-settings-dismiss>Close[\s\S]*data-files-update disabled>Update now/);
+  assert.match(settings,/A restart can interrupt active transfers\./);
+  assert.equal((settings.match(/class="action-row jv-popup-actions"/g)||[]).length,1);
   // The modal follows the complete workspace, rather than nesting in it.
   assert.match(header, /data-workspace-window="files"(?:(?!<\/dialog>)[\s\S])*<\/dialog>\s*<dialog[^>]*data-files-settings-dialog/);
 });
@@ -66,7 +68,11 @@ test('container image, persistence, isolated listener and mounts follow the cont
   assert.match(container,/record.Backups.Root/);
   assert.match(container,/"private":\s*true/);
   assert.match(container,/"ignoreSymlinks":\s*true/);
-  for (const forbidden of [/:[zZ]\b/,/\bchcon\b/,/\bsemanage\b/,/\brestorecon\b/,/firewall-cmd/,/--privileged/,/--network=host/,/digest/]) assert.doesNotMatch(container,forbidden);
+  for (const forbidden of [/:[zZ]\b/,/\bchcon\b/,/\bsemanage\b/,/\brestorecon\b/,/firewall-cmd/,/--privileged/,/--network=host/]) assert.doesNotMatch(container,forbidden);
+  const launch = container.slice(container.indexOf('func fileBrowserContainerArgs('));
+  assert.doesNotMatch(launch, /digest|@sha256:/);
+  assert.match(launch, /"--pull=newer"/);
+  assert.match(launch, /append\(args, fileBrowserImage\)/);
   const unit = read('system_files/usr/lib/systemd/system/justvoxel-filebrowser.service');
   assert.match(unit,/WantedBy=multi-user.target/);
   assert.match(unit,/management-agent filebrowser-run/);
@@ -168,7 +174,7 @@ test('supported proxy auth disables second login and internal settings', () => {
 });
 
 class Element {
-  constructor() { this.events={}; this.hidden=false; this.checked=false; this.value=''; this.textContent=''; this.srcWrites=0; this.srcRemovals=0; this.open=false; }
+  constructor() { this.events={}; this.dataset={}; this.hidden=false; this.checked=false; this.value=''; this.textContent=''; this.srcWrites=0; this.srcRemovals=0; this.open=false; }
   set src(value) { this.frameSrc=value; this.srcWrites++; }
   get src() { return this.frameSrc; }
   showModal() { this.open=true; }
@@ -179,8 +185,8 @@ class Element {
   dispatchEvent(event) { return Promise.all((this.events[event.type]||[]).map(fn=>fn(event))); }
   click() { return this.dispatchEvent({type:'click'}); }
 }
-function browser({availability='on-demand', ready=true, failed=false, failedAvailability=false}={}) {
-  const selectors=['frame','state','retry','settings-dialog','settings-toggle','settings-dismiss','settings-status','csrf','close','refresh'];
+function browser({availability='on-demand', ready=true, failed=false, failedAvailability=false, version='2.0.1-stable', cachedVersion='', updateResponse, availabilityChecks=[]}={}) {
+  const selectors=['frame','state','retry','settings-dialog','settings-toggle','settings-dismiss','settings-status','csrf','close','refresh','update','update-status','version','cached-row','cached-version'];
   const elements=Object.fromEntries(selectors.map(key=>[key,new Element()]));
   elements.csrf.value='csrf';
   const modes=['on-demand','always'].map(value=>Object.assign(new Element(),{value,checked:value==='on-demand'}));
@@ -189,7 +195,7 @@ function browser({availability='on-demand', ready=true, failed=false, failedAvai
   elements['settings-dialog'].querySelector=selector=>elements[selector.match(/data-files-(.+)\]/)[1]];
   elements['settings-dialog'].querySelectorAll=()=>modes;
   const launcher=new Element();const calls=[];let callbacks;
-  const context={URLSearchParams, Date, Event:class{constructor(type){this.type=type;}},
+  const context={URLSearchParams, AbortController, Date, Event:class{constructor(type){this.type=type;}},
     setTimeout:fn=>{fn();return 0;},
     document:{querySelector:selector=>selector==='[data-files-dialog]'?dialog:selector==='[data-files-settings-dialog]'?elements['settings-dialog']:launcher,body:{classList:{contains:role=>role==='primary-administrator'}}},
     controlCenter:{open:true},readWorkspaceWindowState:()=>({open:false}),
@@ -197,7 +203,17 @@ function browser({availability='on-demand', ready=true, failed=false, failedAvai
     fetch:async (url, options)=>{
       calls.push({url,options});
       if(url==='/api/files/availability')availability=options.body.get('availability');
-      return {ok:!failed && !(failedAvailability && url==='/api/files/availability'),json:async()=>url==='/api/files'?{availability,ready,state:ready?'active':'activating'}:{ok:true}};
+      if(url==='/api/files/update' && updateResponse){
+        const result=await updateResponse;
+        return {ok:!!result,json:async()=>result};
+      }
+      const status={availability,ready,state:ready?'active':'activating'};
+      if(url==='/api/files/update-check'){
+        const result=availabilityChecks.length ? await availabilityChecks.shift() : 'current';
+        return {ok:result!==null,json:async()=>({availability,state:cachedVersion?'inactive':'active',version,cached_version:cachedVersion,update_availability:result})};
+      }
+      if(url==='/api/files?details=version')Object.assign(status,{version,cached_version:cachedVersion});
+      return {ok:!failed && !(failedAvailability && url==='/api/files/availability'),json:async()=>url==='/api/files'||url==='/api/files?details=version'?status:{ok:true}};
     },
   };
   vm.runInNewContext(filesJS,context);
@@ -224,7 +240,8 @@ test('settings select one enum and save one authoritative value',async()=>{
   assert.ok(b.modes.every(m=>m.disabled));
   await saving;await b.flush();
   assert.deepEqual(b.modes.map(m=>m.checked),[false,true]);
-  assert.equal(b.elements['settings-status'].textContent,'Saved.');
+  assert.equal(b.elements['settings-status'].textContent,'');
+  assert.equal(b.elements['settings-status'].dataset.notification,undefined);
   assert.ok(b.modes.every(m=>!m.disabled));
   const saved=b.calls.find(c=>c.url==='/api/files/availability');
   assert.equal(saved.options.body.get('availability'),'always');
@@ -239,11 +256,11 @@ test('opening settings rereads authoritative mode and closing only dismisses the
   for(const mode of ['always','on-demand']){
     b.setAvailability(mode);
     b.elements['settings-status'].textContent='Saved.';
-    const reads=b.calls.filter(c=>c.url==='/api/files').length;
+    const reads=b.calls.filter(c=>c.url==='/api/files/update-check').length;
     await b.elements['settings-toggle'].click();await b.flush();
     assert.equal(b.elements['settings-dialog'].open,true);
     assert.equal(b.elements['settings-status'].textContent,'');
-    assert.equal(b.calls.filter(c=>c.url==='/api/files').length,reads+1);
+    assert.equal(b.calls.filter(c=>c.url==='/api/files/update-check').length,reads+1);
     assert.deepEqual(b.modes.map(m=>m.checked),[mode==='on-demand',mode==='always']);
     await b.elements['settings-dismiss'].click();await b.flush();
     assert.equal(b.elements['settings-dialog'].open,false);
@@ -261,9 +278,12 @@ test('availability failure rereads persisted mode and the selected radio can ret
   assert.deepEqual(b.modes.map(m=>m.checked),[false,true]);
   assert.equal(b.elements['settings-status'].textContent,'Availability could not be applied. Select the mode again to retry.');
   assert.ok(b.modes.every(m=>!m.disabled));
+  assert.equal(b.elements['settings-status'].dataset.notification,'error');
+  b.elements['settings-status'].textContent = 'Translated retry guidance';
   b.setFailedAvailability(false);await b.modes[1].click();await b.flush();
   assert.equal(b.calls.filter(c=>c.url==='/api/files/availability').length,2);
-  assert.equal(b.elements['settings-status'].textContent,'Saved.');
+  assert.equal(b.elements['settings-status'].textContent,'');
+  assert.equal(b.elements['settings-status'].dataset.notification,undefined);
   assert.equal(b.elements.frame.src,'/files/');
   assert.equal(b.dialog.open,true);
 });
@@ -345,4 +365,192 @@ test('closing immediately after refresh does not restart after the managed stop'
   assert.equal(b.elements.frame.src,undefined);
   assert.equal(b.calls.at(-1).url,'/api/files/stop');
   assert.equal(b.calls.filter(c=>c.url.endsWith('/refresh')).length,0);
+});
+
+test('settings show observed version and distinguish a cached image from an unavailable running version',async()=>{
+  for(const [version,cachedVersion] of [['2.0.1-stable',''],['','2.0.2-stable'],['','']]){
+    const b=browser({version,cachedVersion});
+    await b.launcher.click();await b.flush();
+    assert.equal(b.calls.some(c=>c.url.includes('details=version')),false);
+    await b.elements['settings-toggle'].click();
+    assert.equal(b.elements.version.textContent,version||'Unavailable');
+    assert.equal(b.elements['cached-row'].hidden,!cachedVersion);
+    assert.equal(b.elements['cached-version'].textContent,cachedVersion);
+  }
+});
+
+test('update keeps the iframe connected during download and reconnects only for activation',async()=>{
+  for(const result of ['current','activated']){
+    let complete;
+    const updateResponse=new Promise(resolve=>{complete=resolve;});
+    const b=browser({updateResponse});
+    await b.launcher.click();await b.flush();
+    await b.elements['settings-toggle'].click();
+    const {frame,update,refresh,retry}=b.elements;
+    const notice=b.elements['update-status'];
+    const writes=frame.srcWrites,removals=frame.srcRemovals;
+    const updating=update.click();
+    assert.equal(notice.dataset.notification,'busy');
+    assert.equal(notice.textContent,'Updating File Browser…');
+    assert.ok(update.disabled && refresh.disabled && retry.disabled && b.modes.every(mode=>mode.disabled));
+    await update.click();
+    await refresh.click();
+    await retry.click();
+    await b.modes[1].dispatchEvent({type:'change'});
+    assert.ok(b.elements['settings-dismiss'].disabled);
+    await b.elements['settings-dismiss'].click();
+    assert.equal(b.elements['settings-dialog'].open,true);
+    await b.launcher.click();
+    assert.equal(frame.src,'/files/');
+    assert.equal(frame.hidden,false);
+    assert.equal(frame.srcWrites,writes);
+    assert.equal(frame.srcRemovals,removals);
+    const version=result==='activated'?'2.0.2-stable':'2.0.1-stable';
+    complete({result,version});
+    await updating;await b.flush();
+    assert.equal(frame.srcWrites,writes+(result==='activated'?1:0));
+    assert.equal(frame.srcRemovals,removals);
+    assert.equal(b.elements.version.textContent,version);
+    assert.equal(notice.dataset.notification,'success');
+    assert.equal(notice.textContent,result==='activated'?'File Browser is updated and ready.':'File Browser is already up to date.');
+    assert.ok(!update.disabled && !refresh.disabled && !retry.disabled && b.modes.every(mode=>!mode.disabled));
+    const actions=b.calls.filter(c=>c.options.method==='POST');
+    assert.deepEqual(actions.map(c=>c.url),['/api/files/update']);
+    assert.equal(actions[0].options.body.get('csrf'),'csrf');
+  }
+});
+
+test('failed update shows retry guidance and preserves a healthy iframe',async()=>{
+  const b=browser({updateResponse:Promise.resolve(null)});
+  await b.launcher.click();await b.flush();
+  await b.elements['settings-toggle'].click();
+  const {frame,update}=b.elements;
+  const writes=frame.srcWrites,removals=frame.srcRemovals;
+  await update.click();
+  assert.equal(b.elements['update-status'].dataset.notification,'error');
+  assert.match(b.elements['update-status'].textContent,/Update now to retry/);
+  assert.equal(b.elements.version.textContent,'2.0.1-stable');
+  assert.equal(frame.srcWrites,writes);
+  assert.equal(frame.srcRemovals,removals);
+  assert.equal(update.disabled,false);
+});
+
+test('failed activation leaves the normal workspace retry available',async()=>{
+  const b=browser({updateResponse:Promise.resolve(null)});
+  await b.launcher.click();await b.flush();
+  await b.elements['settings-toggle'].click();
+  b.setReady(false);
+  await b.elements.update.click();
+  assert.equal(b.elements.frame.hidden,true);
+  assert.equal(b.elements.retry.hidden,false);
+  assert.equal(b.elements.state.dataset.notification,'error');
+  b.setReady(true);
+  await b.elements['settings-dismiss'].click();
+  await b.elements.retry.click();await b.flush();
+  assert.equal(b.elements.frame.src,'/files/');
+  assert.equal(b.calls.some(c=>c.url==='/api/files/refresh'),false);
+});
+
+test('a download without activation shows only a cached version and does not reconnect',async()=>{
+  const b=browser({updateResponse:Promise.resolve({result:'downloaded',cached_version:'2.0.2-stable'})});
+  await b.launcher.click();await b.flush();
+  await b.elements['settings-toggle'].click();
+  const writes=b.elements.frame.srcWrites;
+  await b.elements.update.click();
+  assert.equal(b.elements.frame.srcWrites,writes);
+  assert.equal(b.elements.version.textContent,'Unavailable');
+  assert.equal(b.elements['cached-row'].hidden,false);
+  assert.equal(b.elements['cached-version'].textContent,'2.0.2-stable');
+  assert.match(b.elements['update-status'].textContent,/next time it starts/);
+});
+
+test('closing during update queues on-demand stop and ignores the stale activation',async()=>{
+  let complete;
+  const b=browser({updateResponse:new Promise(resolve=>{complete=resolve;})});
+  await b.launcher.click();await b.flush();
+  await b.elements['settings-toggle'].click();
+  const updating=b.elements.update.click();
+  await b.elements.close.click();
+  assert.equal(b.elements.frame.src,undefined);
+  await b.flush();
+  assert.equal(b.calls.at(-1).url,'/api/files/update');
+  complete({result:'activated',version:'2.0.2-stable'});
+  await updating;await b.flush();
+  assert.equal(b.elements.frame.src,undefined);
+  assert.equal(b.elements['settings-dialog'].open,false);
+  assert.equal(b.calls.at(-1).url,'/api/files/stop');
+  await b.launcher.click();await b.flush();
+  assert.equal(b.elements.frame.src,'/files/');
+});
+
+test('every File Browser update message is present in all 21 catalogs',()=>{
+  const fs=require('node:fs');
+  const root=`${__dirname}/../webui/internal/server`;
+  const source=fs.readFileSync(root+'/templates/header.html','utf8')+fs.readFileSync(root+'/static/app.js','utf8');
+  const keys=new Set(source.match(/filebrowser\.update\.[a-z_]+/g));
+  const files=fs.readdirSync(root+'/locales').filter(file=>file.endsWith('.json'));
+  assert.equal(keys.size,18);
+  assert.equal(files.length,21);
+  const english=JSON.parse(fs.readFileSync(root+'/locales/en.json','utf8'));
+  for(const file of files){
+    const catalog=JSON.parse(fs.readFileSync(root+'/locales/'+file,'utf8'));
+    assert.deepEqual(Object.keys(catalog).filter(key=>key.startsWith('filebrowser.update.')).sort(),[...keys].sort(),file);
+    for(const key of keys){
+      assert.ok(catalog[key]?.trim(),`${file}: ${key}`);
+      if(file!=='en.json')assert.notEqual(catalog[key],english[key],`${file}: ${key}`);
+    }
+  }
+});
+
+
+test('settings checks once, shows a green spinner, and paints each result with a notification', async () => {
+  for (const [result, kind, copy] of [
+    ['current', 'success', /already up to date/],
+    ['available', 'warning', /update is available/],
+    ['unavailable', 'warning', /could not be compared/],
+    ['failed', 'error', /Reopen settings to retry/],
+    [null, 'error', /Reopen settings to retry/],
+  ]) {
+    let finish;
+    const check = new Promise(resolve => { finish = resolve; });
+    const b = browser({availabilityChecks: [check]});
+    await b.launcher.click(); await b.flush();
+    assert.deepEqual(b.calls.map(call => call.url), ['/api/files']);
+    const opening = b.elements['settings-toggle'].click();
+    await b.flush();
+    assert.equal(b.elements['update-status'].dataset.notification, 'busy');
+    assert.match(b.elements['update-status'].textContent, /Checking for updates/);
+    assert.equal(b.elements['settings-dismiss'].disabled, false);
+    assert.equal(b.elements.update.disabled, true);
+    const calls = b.calls.filter(call => call.url === '/api/files/update-check');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.method || 'GET', 'GET');
+    assert.equal(calls[0].options.body, undefined);
+    assert.equal(b.calls.some(call => call.options.method === 'POST'), false);
+    finish(result);
+    await opening;
+    assert.equal(b.elements['update-status'].dataset.notification, kind);
+    assert.match(b.elements['update-status'].textContent, copy);
+    assert.equal(b.elements.update.disabled, false, 'manual update stays available after checking');
+  }
+});
+
+test('closing and reopening settings invalidates an in-flight availability response', async () => {
+  let finishOld;
+  const oldCheck = new Promise(resolve => { finishOld = resolve; });
+  const b = browser({availabilityChecks: [oldCheck, 'available']});
+  await b.launcher.click(); await b.flush();
+  const oldOpen = b.elements['settings-toggle'].click();
+  await b.flush();
+  const oldRequest = b.calls.at(-1);
+  assert.equal(oldRequest.url, '/api/files/update-check');
+  await b.elements['settings-dismiss'].click();
+  assert.ok(oldRequest.options.signal.aborted);
+  assert.equal(b.elements['settings-dialog'].open, false);
+  await b.elements['settings-toggle'].click();
+  assert.equal(b.elements['update-status'].dataset.notification, 'warning');
+  finishOld('current');
+  await oldOpen;
+  assert.equal(b.elements['update-status'].textContent, 'An update is available.');
+  assert.equal(b.elements.update.disabled, false);
 });

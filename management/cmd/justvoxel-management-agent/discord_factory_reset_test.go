@@ -62,7 +62,7 @@ func TestFactoryResetDiscordRevocationBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint); err == nil {
+			if err := executeFactoryReset(context.Background(), s, operation.OperationID, fingerprint, false); err == nil {
 				t.Fatal("expected reset failure")
 			}
 			if client.closes.Load() == 0 || s.discordRuntime != nil {

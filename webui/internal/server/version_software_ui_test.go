@@ -16,7 +16,23 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const source = ` + fmt.Sprintf("%q", string(script)) + `;
 class Element {
- constructor(tag="div") { this.tagName=tag; this.dataset={}; this.children=[]; this.events={}; this.disabled=false; this.hidden=false; this.checked=false; this.isConnected=true; this.attributes={}; this.ownText=""; this.classes=new Set(); this.classList={toggle:(key,value)=>value?this.classes.add(key):this.classes.delete(key)}; }
+ constructor(tag="div") {
+  this.tagName=tag; this.dataset={}; this.children=[]; this.events={}; this.disabled=false; this.hidden=false; this.checked=false; this.isConnected=true; this.attributes={}; this.ownText="";
+  this.classList = {
+   add: (...names) => { this.className = [...new Set([...this.classes, ...names])].join(" "); },
+   contains: name => this.classes.has(name),
+   toggle: (name, enabled = !this.classes.has(name)) => {
+    const classes = this.classes;
+    if (Boolean(enabled) !== classes.has(name)) {
+     if (enabled) classes.add(name);
+     else classes.delete(name);
+     this.className = [...classes].join(" ");
+    }
+    return Boolean(enabled);
+   },
+  };
+ }
+ get classes() { return new Set(this.className?.match(/[^\t\n\f\r ]+/g)); }
  set textContent(value) {this.ownText=String(value);this.children=[];}
  get textContent() {return this.ownText+this.children.map(child=>child.textContent).join(" ");}
  append(...nodes) {this.children.push(...nodes);}
@@ -103,11 +119,11 @@ async function open(fail=false) {
 
  cards[1].events.click();await flush();const confirm=page.review.all().find(node=>node.tagName==="input");
  const actions=page.review.children.at(-1);
- assert.equal(actions.className,"action-row");
+ assert.equal(actions.className,"action-row migration-switch-action");
  assert.equal(page.review.children.at(-2).children.includes(confirm),true);
  assert.deepEqual(actions.children.map(node=>node.textContent),["Plugins & Mods","Convert existing server","Clone and convert"]);
- assert.equal(actions.children[0].tagName,"a");assert.equal(actions.children[0].className,"button-link secondary");
- assert.equal(actions.children[0].href,"/?workspace=plugins&server=jv-family1");
+ assert.equal(actions.children[0].tagName,"button");assert.equal(actions.children[0].className,"secondary");
+ assert.equal(actions.children[0].type,"button");assert.equal(actions.children[0].href,undefined);
  assert.doesNotMatch(page.review.textContent,/Open Plugins & Mods/);
  const convert=page.review.all().find(node=>node.tagName==="button"&&node.textContent==="Convert existing server");
  const clone=page.review.all().find(node=>node.tagName==="button"&&node.textContent==="Clone and convert");

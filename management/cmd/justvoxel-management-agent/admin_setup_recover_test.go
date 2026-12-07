@@ -111,11 +111,11 @@ func TestAdminSetupRecoverSuccessReleasesSetupLock(t *testing.T) {
 	s, store, op := setupRecoveryOperation(t, operationNeedsAttention, "storage_rollback")
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, body []byte) ([]byte, error) {
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, body []byte) ([]byte, []byte, error) {
 		if action != "recover" || !strings.Contains(string(body), op.OperationID) || !strings.Contains(string(body), testSetupFingerprint) || strings.Contains(string(body), "smb_password") {
 			t.Fatalf("invalid recovery request: %s %s", action, body)
 		}
-		return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+		return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), []byte("mount retained for an existing backup reference\n"), nil
 	}
 	rr := httptest.NewRecorder()
 	s.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+op.OperationID+`","retry_recovery":true}`))
@@ -139,8 +139,8 @@ func TestAdminSetupRecoverFailureKeepsNeedsAttention(t *testing.T) {
 	s, store, op := setupRecoveryOperation(t, operationNeedsAttention, "storage_rollback")
 	old := runAdminSetupStorageTransactionHelper
 	defer func() { runAdminSetupStorageTransactionHelper = old }()
-	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, body []byte) ([]byte, error) {
-		return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"conflicting fstab"}`), nil
+	runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, body []byte) ([]byte, []byte, error) {
+		return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"conflicting fstab"}`), nil, nil
 	}
 	rr := httptest.NewRecorder()
 	s.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+op.OperationID+`","retry_recovery":true}`))
@@ -219,7 +219,7 @@ func TestRuntimeSetupRecoverySequenceAndLock(t *testing.T) {
 				}
 				return []byte(`{"ok":true,"applied":false,"phase":"runtime_rolled_back"}`), nil, nil
 			}
-			runAdminSetupStorageTransactionHelper = func(ctx context.Context, action string, body []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(ctx context.Context, action string, body []byte) ([]byte, []byte, error) {
 				events = append(events, "storage:"+action)
 				if !store.setupLockHeld {
 					t.Fatal("lock released before storage verification")
@@ -229,9 +229,9 @@ func TestRuntimeSetupRecoverySequenceAndLock(t *testing.T) {
 					t.Fatalf("stage = %s", journal.Stage)
 				}
 				if outcome == "storage_failed" {
-					return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"changed mount"}`), nil
+					return []byte(`{"ok":false,"applied":false,"phase":"storage_rollback","rollback_state":"failed","rollback_result":"needs_attention","error":"changed mount"}`), nil, nil
 				}
-				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 			}
 			rr := httptest.NewRecorder()
 			s.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+op.OperationID+`","retry_recovery":true}`))
@@ -382,13 +382,13 @@ func TestSetupRecoveryRetriesNormalDeleteBusy(t *testing.T) {
 			oldStorage := runAdminSetupStorageTransactionHelper
 			t.Cleanup(func() { runAdminSetupStorageTransactionHelper = oldStorage })
 			storageRecovered := false
-			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, error) {
+			runAdminSetupStorageTransactionHelper = func(_ context.Context, action string, _ []byte) ([]byte, []byte, error) {
 				recovered, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
 				if action != "recover" || !d.removed || !journalSeen || err != nil || !recovered.RolledBack || !store.setupLockHeld {
 					t.Fatal("storage recovery before verified runtime retirement", recovered, err)
 				}
 				storageRecovered = true
-				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil
+				return []byte(`{"ok":true,"applied":false,"phase":"storage_rolled_back","rollback_state":"succeeded","rollback_result":"rolled_back"}`), nil, nil
 			}
 			rr := httptest.NewRecorder()
 			s.adminSetupRecover(rr, surfaceRequest(http.MethodPost, "/v1/admin/setup/recover", `{"operation_id":"`+op.OperationID+`","retry_recovery":true}`))

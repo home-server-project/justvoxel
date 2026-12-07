@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -328,7 +327,7 @@ func (s *server) adminFactoryResetApply(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, statusCode, adminFactoryResetApplyResponse{OK: true, Created: created, Operation: &operation})
 	if created || retrying {
-		startFactoryResetWorker(s, operation.OperationID, plan.PlanFingerprint)
+		startFactoryResetWorker(s, operation.OperationID, plan.PlanFingerprint, request.ConfirmPlayers)
 	}
 }
 
@@ -351,7 +350,10 @@ func authoritativeAdminFactoryResetPlan(parent context.Context) (adminFactoryRes
 		plan.Warnings = []string{}
 	}
 	if runErr != nil || !plan.OK {
-		if plan.Error == "" {
+		switch plan.Code {
+		case "unsafe_data_path", "invalid_data_scope", "unsafe_backup_path", "invalid_backup_scope":
+			plan.Error = resetStorage
+		default:
 			plan.Error = "full factory reset could not be planned"
 		}
 		return plan, http.StatusBadRequest
@@ -493,20 +495,22 @@ func writeAdminFactoryResetApplyFailure(w http.ResponseWriter, status int, code,
 	})
 }
 
-var startFactoryResetWorker = func(s *server, operationID, expectedFingerprint string) {
+var startFactoryResetWorker = func(s *server, operationID, expectedFingerprint string, confirmPlayers bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), adminFactoryResetWorkerTimeout)
 		defer cancel()
-		if err := executeFactoryReset(ctx, s, operationID, expectedFingerprint); err != nil {
+		if err := executeFactoryReset(ctx, s, operationID, expectedFingerprint, confirmPlayers); err != nil {
 			log.Printf("full factory reset operation %s finished with error: %v", operationID, err)
 		}
 	}()
 }
 
-func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFingerprint string) error {
+func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFingerprint string, confirmPlayers bool) error {
 	ctx = withOperationTrace(ctx, s.operations, operationID)
 	failInstances := func(err error) error {
-		_, _ = s.operations.transition(operationID, operationNeedsAttention, "instance_cleanup_failed", "Factory Reset could not complete verified Minecraft instance cleanup. Review and retry Factory Reset.")
+		message := resetDiagnostic(err, resetRetirement)
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, "instance_cleanup_failed", message)
 		return err
 	}
 	lock, err := acquirePluginRuntimeLock()
@@ -526,8 +530,20 @@ func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFi
 
 	plan, status := s.factoryResetPlan(ctx)
 	if status != 0 || !plan.OK || plan.PlanFingerprint != expectedFingerprint {
-		_, _ = s.operations.transition(operationID, operationNeedsAttention, "plan_changed", "Full factory reset stopped because the reviewed plan changed.")
+		message := "Full factory reset stopped because the reviewed plan changed."
+		if status != 0 && plan.Error != "" {
+			message = plan.Error
+		}
+		traceStage(ctx, message)
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, "plan_changed", message)
 		return errors.New("factory reset plan changed before execution")
+	}
+
+	if plan.PlayersOnline > 0 && !confirmPlayers {
+		failure := resetVerification(resetPlayersConfirmation, "")
+		traceStage(ctx, failure.Error())
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, factoryResetPlayersReviewStage, failure.Error())
+		return failure
 	}
 
 	if err := s.telegramFactoryRevoke(); err != nil {
@@ -557,27 +573,24 @@ func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFi
 		return err
 	}
 
-	if err := s.retireFactoryResetInstances(ctx, operationID, plan); err != nil {
+	if err := s.retireFactoryResetInstances(ctx, operationID, plan, confirmPlayers); err != nil {
 		return failInstances(err)
 	}
 	output, runErr := runAdminFactoryResetHelper(ctx, "apply", "--confirm-players")
 	var applied adminFactoryResetHelperApplyResponse
 	if decodeErr := decodeAdminFactoryResetApplyResponse(output, &applied); decodeErr != nil || runErr != nil || !applied.OK {
-		status := "Full factory reset did not complete local runtime cleanup. Review appliance state before retrying."
-		if strings.TrimSpace(applied.Error) != "" {
-			status = "Factory reset stopped: " + strings.TrimSpace(applied.Error)
-			if len(status) > 512 {
-				status = status[:512]
-			}
+		category := resetRetirement
+		switch applied.Code {
+		case "data_cleanup_failed", "backup_cleanup_failed", "mount_cleanup_failed":
+			category = resetStorage
+		case "config_backup_cleanup_failed", "configuration_cleanup_failed":
+			category = resetConfiguration
+		case "runtime_cleanup_incomplete":
+			category = resetFinal
 		}
-		_, _ = s.operations.transition(operationID, operationNeedsAttention, "reset_failed", status)
-		if decodeErr != nil {
-			return decodeErr
-		}
-		if applied.Error != "" {
-			return errors.New(applied.Error)
-		}
-		return runErr
+		failure := resetVerification(category, "")
+		_, _ = s.operations.transition(operationID, operationNeedsAttention, "reset_failed", failure.Error())
+		return failure
 	}
 	if err := validateFactoryResetApplyResult(plan, applied); err != nil {
 		_, _ = s.operations.transition(operationID, operationNeedsAttention, "verification_failed", "Full factory reset returned an invalid storage preservation result.")
@@ -636,10 +649,10 @@ func executeFactoryReset(ctx context.Context, s *server, operationID, expectedFi
 	}
 
 	if err := instanceRuntimes.factoryResetEmpty(ctx); err != nil {
-		return failInstances(err)
+		return failInstances(resetVerification(resetFinal, ""))
 	}
 	if err := minecraftInstances.retire(); err != nil {
-		failure := fmt.Errorf("Minecraft Instance ID retirement failed: %w", err)
+		failure := resetVerification(resetFinal, "")
 		_, _ = s.operations.transition(operationID, operationNeedsAttention, "instance_retirement_failed", failure.Error())
 		return failure
 	}

@@ -1,6 +1,6 @@
 # JustVoxel developer guide
 
-This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Development takes place on `testing`. Reviewed changes reach `main` after appliance validation.
+This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Upstream development takes place on `testing`. Reviewed changes reach `main` after appliance validation.
 
 For installation and a product overview, see the [JustVoxel README](README.md).
 
@@ -41,6 +41,149 @@ The main audience is an advanced home user rather than a professional Linux admi
 If you can install Windows or Linux yourself, create a VM, write an ISO to a USB drive, follow installation instructions, and understand basic ideas such as an IP address and a disk, JustVoxel is intended to handle the deeper appliance work for you.
 
 Experienced administrators are not locked out. JustVoxel remains a normal immutable EL10 server built on Home Server Base 10 / AlmaLinux 10, and standard Linux administration tools remain available when deeper control or troubleshooting is wanted.
+
+## Development principles
+
+**Simple. Safe. Stable. Secure.**
+
+JustVoxel is designed as an appliance that hides unnecessary technical complexity from its users.
+
+When contributing, prefer small, understandable changes that reuse existing architecture, preserve established functionality, and maintain appliance security and recovery boundaries.
+
+See [AGENTS.md](AGENTS.md) for repository guidance.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for ways to contribute and what to verify before opening a pull request.
+
+### Preserve working functionality
+
+**Working functionality must remain working.**
+
+Bug fixes, repairs, new features, refactoring, and improvements must not break, remove, or unnecessarily alter existing working functionality.
+
+Changes must remain within their intended scope. Relevant regression testing must verify that affected existing functionality continues to work.
+
+If a proposed change requires modifying another established working feature, obtain explicit maintainer approval for that additional scope before proceeding.
+
+See [AGENTS.md](AGENTS.md#known-working-behavior) for the authoritative requirements.
+
+### Protected CurseForge integration
+
+The existing handling of CurseForge `allowModDistribution` is a protected JustVoxel product invariant.
+
+Contributors must not modify, override, reinterpret, or introduce new restrictions on this behavior without explicit maintainer approval.
+
+The existing artifact verification, compatibility checks, and installation safety mechanisms must remain intact.
+
+See [AGENTS.md](AGENTS.md#curseforge-distribution-permission-is-protected) for the authoritative development requirements.
+
+## Issue classification and triage
+
+Maintainers determine priority during triage based on verified impact, who is
+affected, and available workarounds. Reported impact helps inform triage and
+does not automatically assign a priority. Assign exactly one priority label to
+each triaged issue. Priority indicates urgency without promising a completion
+date. Feature requests may receive a higher priority when the evidence justifies it.
+
+| Priority | Criteria |
+| --- | --- |
+| `P0 - Critical` | Data loss, critical security vulnerability, or widespread system failure. |
+| `P1 - High` | Essential functionality broken with no reasonable workaround. |
+| `P2 - Medium` | Significant functional problem with limited impact or a workaround. |
+| `P3 - Low` | Minor bugs, usability problems, and noncritical improvements. |
+| `P4 - Backlog` | Optional enhancements, feature requests, and cosmetic improvements. |
+
+### Component labels
+
+Apply a label for each affected component. Multiple component labels may apply
+to a single issue.
+
+| Label | Scope |
+| --- | --- |
+| `Minecraft` | Server management and game runtime. |
+| `Plugins & Mods` | Catalogs, installation, and compatibility. |
+| `Minecraft Network` | Velocity, lobby, and connected servers. |
+| `WebUI` | Control Center functionality. |
+| `Management Agent` | Backend and Management API. |
+| `System` | Operating system and services. |
+| `Networking` | Network, VPN, tunneling, and routers. |
+| `Storage` | Disks, mounts, and data management. |
+| `Backup & Migration` | Backups, restore, import, and export. |
+| `Installer` | ISO, installation, and first boot. |
+| `HWS` | Physical hardware, UPS, and laptop controls. |
+| `VM` | Virtual machine edition. |
+| `AI & API` | MCP, REST, and external integrations. |
+
+### Cross-component labels
+
+| Label | Scope |
+| --- | --- |
+| `UX` | User experience and interface usability. |
+| `security` | Security-related work. |
+| `performance` | Speed and resource consumption. |
+| `regression` | Previously working functionality is broken. |
+| `translation` | Localization and language corrections. |
+| `build` | Image composition and packaging. |
+| `ci` | GitHub Actions and automation. |
+| `refactor` | Internal restructuring. |
+| `maintenance` | Dependencies and general maintenance. |
+
+The `regression` label identifies failures covered by the existing requirement
+to [preserve working functionality](#preserve-working-functionality).
+Report suspected security vulnerabilities privately using the instructions in
+[SECURITY.md](SECURITY.md).
+
+### Development status labels
+
+| Label | Meaning |
+| --- | --- |
+| `needs triage` | Awaiting maintainer assessment. |
+| `more info needed` | Additional diagnostics required. |
+| `confirmed` | Problem reproduced or verified. |
+| `in progress` | Someone is actively working on it. |
+| `testing required` | Implementation requires human validation. |
+| `PR opened` | A related pull request exists. |
+| `blocked` | Waiting for another change or dependency. |
+
+The normal lifecycle is New issue → Triage → Investigation → Implementation →
+Human validation → Resolution.
+
+Keep status labels aligned with verified progress and remove obsolete labels as
+the issue advances. Apply `confirmed` only after reproducing the problem or
+obtaining sufficient supporting evidence. Track implementation completion
+separately from runtime verification. Verify the outcome before marking an issue
+resolved. For appliance runtime changes, have a human validate the result in the
+affected environment.
+
+### Standard labels
+
+Keep the existing GitHub standard labels, including `bug`, `enhancement`,
+`documentation`, `accessibility`, `good first issue`, `help wanted`, `duplicate`,
+`invalid`, `question`, and `wontfix`.
+
+## AI-assisted development
+
+AI-assisted development and contributions are welcome. Contributors are free to choose their preferred development tools, environment, and workflow.
+
+The repository provides [AGENTS.md](AGENTS.md) and task-specific guidance under [.agents/skills/](.agents/skills/) to help both developers and AI coding agents understand the architecture, conventions, security boundaries, and protected functionality of JustVoxel.
+
+All contributions, whether developed manually or with AI assistance, are subject to the same review, quality, and validation expectations.
+
+### JustVoxel development workflow
+
+The following diagram illustrates how JustVoxel is actively developed and maintained. It is not a mandatory development methodology for external contributors.
+
+```mermaid
+flowchart TB
+    research["Research & propose<br/>Understand the existing implementation"]
+    approval["Human approval<br/>Define the permitted scope"]
+    implementation["Implementation<br/>Human developer or AI coding agent"]
+    verification["Independent verification<br/>Review changes and run relevant tests"]
+    submit["Commit & push<br/>Submit reviewed changes"]
+    build["Build<br/>Local infrastructure or GitHub Actions"]
+    runtime["Real appliance testing<br/>Validate actual runtime behavior"]
+
+    research --> approval --> implementation --> verification --> submit --> build --> runtime
+```
 
 ## Image composition
 
@@ -137,9 +280,75 @@ Start with the document that matches what you are trying to do:
 
 ## Branches and builds
 
-Pull requests into `testing` validate source and build Development locally in CI. Dispatch **Development** to publish the full WebUI showcase or **Testing** to build VM and HWS from the current checkout and Home Server Base stable. Both workflows share the verified testing-channel Management Agent.
+JustVoxel is open source. Developers are free to clone, fork, modify, build, test, and distribute their own versions using their preferred tools, infrastructure, and workflows, subject to the applicable licenses.
 
-The protected `main` branch is reserved for stable promotion. Development takes place on `testing`. After validation, promote only by pull request from this repository’s `testing` branch to `main`. The required `promotion` check rejects other branches and forks. The **Protect main** ruleset blocks force pushes and deletion and has no bypass actors. Stable builds compile both products from the promoted revision. The [build guide](docs/BUILD.md) covers tags, local development, and release triggers.
+### Local development
+
+Developers can clone or fork JustVoxel and work locally using their preferred development environment and tools. Source code, build scripts, Containerfiles, and validation tools are available in this repository.
+
+Local development can include source testing, building appliance images, and testing on virtual machines or physical hardware. The existing build scripts can be adapted to suit individual development environments.
+
+### GitHub development and contributions
+
+Developers can use GitHub forks, branches, and GitHub Actions for their own development, builds, and testing. The existing workflows can be adapted to individual projects and environments.
+
+Contributions to upstream JustVoxel should be submitted through pull requests targeting the upstream testing branch. Applicable source changes trigger source checks and Development image validation in GitHub Actions without publishing images.
+
+Documentation-only changes covered by the workflow path filters do not trigger an automatic Development image build.
+
+### Official upstream build channels
+
+| Channel | Purpose | Build source and trigger | Published tags |
+| --- | --- | --- | --- |
+| Development | Full WebUI showcase and development integration testing | Manual dispatch from `testing` for publication | `justvoxel-dev:testing` |
+| Testing | Final VM and HWS appliance testing | Manual dispatch from `testing` | `justvoxel-vm:testing`, `justvoxel-hws:testing` |
+| Stable | Official VM and HWS appliance releases | Validated `main` revision | `justvoxel-vm:stable`, `justvoxel-hws:stable` |
+
+Development and Testing use Home Server Base 10 stable and share the verified testing-channel Management Agent package. Stable uses its separate verified stable Management Agent package. Official publishing signs and verifies image digests with Cosign.
+
+### Stable promotion
+
+These branch protections and release policies govern official upstream JustVoxel releases. Independent forks can choose their own development and release policies.
+
+`testing` is the upstream integration branch. `main` is reserved for stable promotion. After source validation, image validation, and real appliance testing, promote through a pull request from the upstream `testing` branch to `main`. The required `promotion` check rejects promotion from contributor branches and forks. The **Protect main** ruleset requires a pull request and a passing `promotion` check, blocks force pushes and branch deletion, and has no bypass actors.
+
+The official Stable workflow publishes and verifies both images under a shared
+`stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` tag and updates the moving
+`:stable` channels. A separate job uses the same tag for the GitHub release.
+A maintainer publishes the first release using the exact build metadata in the
+workflow summary. Later releases use Git history between published releases
+and report the versions installed in the completed VM and HWS images. The
+online ISO has its own workflow and artifact.
+
+See the [build guide](docs/BUILD.md#official-stable-releases) for the first
+release procedure and publication recovery.
+
+### Commit message conventions
+
+Use `type(optional-scope): short descriptive subject` where practical. Scopes
+are optional. Prefer one coherent purpose per commit and describe the actual
+change. Existing descriptive subjects remain supported, including historical
+commits.
+
+Supported types are `feat`, `fix`, `improve`, `perf`, `security`, `docs`,
+`i18n`, `refactor`, `deps`, `build`, `ci`, `test`, `chore`, and `revert`.
+
+```text
+feat(network): add managed MikroTik port forwarding
+fix(minecraft): resolve current container image
+improve(webui): simplify server management dialogs
+docs: update project comparison
+i18n: improve Ukrainian translations
+security(api): strengthen token validation
+build: update Go toolchain
+test: extend migration regression coverage
+```
+
+Mark a breaking change with `!` immediately before the colon, as in
+`feat(api)!: change the token format`, or add a
+`BREAKING CHANGE: description` footer that explains the impact.
+`BREAKING-CHANGE:` is also accepted as a footer marker. The release notes
+generator uses these conventions to group changes.
 
 ## License
 

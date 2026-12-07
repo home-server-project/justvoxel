@@ -187,24 +187,36 @@ test('Export Done clears operation navigation, selects Export, and reopening loa
   const loads = [];
   const root = { addEventListener(name, handler) { this[name] = handler; }, contains: () => true };
   const location = { href: 'http://example/?workspace=migration&operation=old-operation&server=jv-a1b2c3', origin: 'http://example', pathname: '/', search: '?workspace=migration&operation=old-operation&server=jv-a1b2c3' };
+  const classes = new Set();
   let windowOptions;
   const context = vm.createContext({
     URL, URLSearchParams, Object, justVoxelSelectedURL: selectedMigrationURL, root, currentTab: 'export', currentURL: '/workspace/migration/progress/old-operation',
     justVoxelServerSelection: async (_, refresh) => { assert.equal(refresh, true); },
-    migrationDialog: {querySelector: () => ({})}, migrationSourceSMBPassword: '', migrationExportSMBPassword: '', migrationSubmitController: null,
+    migrationDialog: {open: true, querySelector: () => ({}), classList: {toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name)}},
+    state: new Element('p'), migrationSourceSMBPassword: '', migrationExportSMBPassword: '', migrationSubmitController: null,
+    justVoxelSelectionGeneration: {migration: 0}, migrationBusyOwner: null,
     tabURLs: { export: '/workspace/migration/export', import: '/workspace/migration/import', recovery: '/workspace/migration/recovery' },
     window: { location, history: { state: {}, replaceState(_, __, next) { const url = new URL(next, location.href); location.href = url.href; location.search = url.search; } } },
     setupWorkspaceWindow: (_, options) => { windowOptions = options; return { close: options.onClose }; },
     syncMigrationTabs: () => { loads.push('select-export'); },
     loadMigration: async url => { loads.push(url); }, loadMigrationEntry: async () => { loads.push('normal-entry'); }, abortMigrationRequests() {},
   });
-  const update = app.slice(app.indexOf('  const updateMigrationLocation ='), app.indexOf('  const setMigrationBusy ='));
+  const busyEnd = app.indexOf('\n\n', app.indexOf('  const clearMigrationBusy ='));
+  const update = app.slice(app.indexOf('  const updateMigrationLocation ='), busyEnd);
   const start = app.indexOf('    root.addEventListener("click", async (event) => {', app.indexOf('const renderMigrationMarkup ='));
   const click = app.slice(start, app.indexOf('    initializeMigrationRoot(root);', start));
-  const windowStart = app.indexOf('  const refreshSelection = () => globalThis.justVoxelServerSelection(migrationDialog');
-  const windowSource = app.slice(windowStart, app.indexOf('  migrationOpen.addEventListener', windowStart));
+  const windowStart = app.indexOf('  const refreshSelection =');
+  const windowEnd = app.indexOf('  migrationOpen.addEventListener', windowStart);
+  assert.ok(windowStart >= 0 && windowEnd > windowStart, 'migration workspace window source found');
+  const windowSource = app.slice(windowStart, windowEnd);
   vm.runInContext(update + windowSource + click, context);
-  const link = { getAttribute: () => selectedMigrationURL('/?workspace=migration&tab=export') };
+  const link = {
+    getAttribute: () => selectedMigrationURL('/?workspace=migration&tab=export'),
+    hasAttribute(name) {
+      assert.equal(name, 'data-migration-open-dashboard');
+      return false;
+    },
+  };
   let prevented = false;
   await root.click({ target: { closest: () => link }, preventDefault() { prevented = true; } });
   assert.ok(prevented);
@@ -516,35 +528,38 @@ test('Installed lifecycle actions derive one toggle and preserve read-only owner
   }
 });
 
-async function pluginLifecycleReview(action, kind = "plugins") {
+async function pluginLifecycleReview(action, kind = "plugins", playersOnline = false) {
   const start = app.indexOf('  const reviewManagedPlugin =');
   const end = app.indexOf('  const pluginRequest =', start);
   const body = lifecycleElement('div');
+  const footer = lifecycleElement('footer');
   const submissions = [];
   let installed = 0;
-  const plan = { action, project_id: 'root', project_name: 'Root', state: action === 'enable' ? 'disabled' : 'enabled', plan_fingerprint: 'sha256:' + 'a'.repeat(64), confirmation_required: false };
+  const plan = { action, project_id: 'root', project_name: 'Root', state: action === 'enable' ? 'disabled' : 'enabled', plan_fingerprint: 'sha256:' + 'a'.repeat(64), confirmation_required: playersOnline, online: playersOnline ? 1 : 0, players: playersOnline ? ['Alex'] : [] };
   const context = vm.createContext({
     AbortController, Array, Number, Math, String, installGeneration: 0, installController: null, operationIdentity: null, pollTimer: null,
     document: { createElement: tag => lifecycleElement(tag) }, text: lifecycleElement, panelBody: body,
-    stopPolling: () => { context.installGeneration++; }, showPanel: () => body.replaceChildren(),
+    stopPolling: () => { context.installGeneration++; },
+    showPanel: () => { body.replaceChildren(); footer.replaceChildren(); },
     acceptedServer: {content_kind: kind},
     overlayHeader() {}, blockPluginInstall: async () => false,
     returnToInstalled: () => { installed++; },
     panelAction: (label, handler) => { const button = lifecycleElement('button', label); button.addEventListener('click', handler); return button; },
     pluginAction: (label, handler, style) => { const button = lifecycleElement('button', label, style); button.addEventListener('click', handler); return button; },
-    overlayActions: (...buttons) => body.append(...buttons),
+    panelDismiss: (label = 'Close', handler = () => {}) => context.panelAction(label, handler),
+    overlayActions: (...buttons) => footer.replaceChildren(...buttons),
     pluginRequest: async (route, request) => { if (route === 'manage/plan') return plan; submissions.push({ route, request }); return { operation: { operation_id: '12345678-1234-4123-8123-123456789abc', state: 'succeeded' } }; },
     showOperation: () => true, panelError: error => { throw error; },
   });
   vm.runInContext(app.slice(start, end) + '\nthis.review = reviewManagedPlugin;', context);
   await context.review({ project_id: 'root', name: 'Root', version: '1.0' }, action);
-  return { body, submissions, installed: () => installed };
+  return { body, footer, submissions, installed: () => installed };
 }
 
 test('Enable and Disable reviews have Cancel and one yellow final action with no destructive slider', async () => {
   for (const action of ['enable', 'disable']) {
     const page = await pluginLifecycleReview(action);
-    const buttons = page.body.all().filter(node => node.tag === 'button');
+    const buttons = page.footer.children.filter(node => node.tag === 'button');
     assert.deepEqual(buttons.map(node => node.textContent), ['Cancel', action === 'enable' ? 'Enable' : 'Disable']);
     assert.equal(buttons[1].className, 'plugins-state-action');
     assert.ok(!page.body.all().some(node => node.type === 'range'));
@@ -557,7 +572,7 @@ test('Enable and Disable reviews have Cancel and one yellow final action with no
 
 test('Remove review requires both a fully armed slider and the final confirmation switch', async () => {
   const page = await pluginLifecycleReview('remove', 'mods');
-  const buttons = page.body.all().filter(node => node.tag === 'button');
+  const buttons = page.footer.children.filter(node => node.tag === 'button');
   assert.deepEqual(buttons.map(node => node.textContent), ['Cancel', 'Remove']);
   const remove = buttons[1];
   assert.equal(remove.className, 'plugins-remove-action');
@@ -576,6 +591,25 @@ test('Remove review requires both a fully armed slider and the final confirmatio
   assert.equal(page.submissions.length, 1);
   assert.equal(page.submissions[0].route, 'manage');
   assert.equal(page.submissions[0].request.action, 'remove');
+});
+
+test('Remove keeps the online-player confirmation in addition to both destructive controls', async () => {
+  const page = await pluginLifecycleReview('remove', 'plugins', true);
+  const remove = page.footer.children.find(node => node.textContent === 'Remove');
+  const slider = page.body.all().find(node => node.type === 'range');
+  const confirm = page.body.all().find(node => node.className === 'destructive-confirm-toggle');
+  const players = page.body.all().find(node => node.type === 'checkbox' && node !== confirm);
+  slider.value = '100';
+  slider.events.input();
+  confirm.checked = true;
+  confirm.events.change();
+  assert.equal(remove.disabled, true);
+  players.checked = true;
+  players.events.change();
+  assert.equal(remove.disabled, false);
+  await remove.click();
+  assert.equal(page.submissions.length, 1);
+  assert.equal(page.submissions[0].request.confirm_players, 'true');
 });
 
 test('Add-ons sections render host-aware local file controls and exact managed content', () => {
@@ -686,22 +720,96 @@ test('Recommended memory tiers agree in both forms and do not grow with player c
   }
 });
 
-test('installed memory above simultaneous capacity is informational', () => {
-  const classes = new Set();
-  const status = { classList: { remove: (...names) => names.forEach(name => classes.delete(name)), add: name => classes.add(name) } };
-  const game = { value: '4G', addEventListener() {} };
-  const max = { value: '6G', addEventListener() {} };
-  const panel = { dataset: { systemMemoryMib: '7867', otherMemoryMib: '6144' }, querySelectorAll: () => [] };
-  const context = vm.createContext({ document: {
+function openSetupMemory({total = 23962, running = 16384, boot = 4096, installed = 20480,
+  limit = '8G', history = {replaceState(state) { this.state = state; }}} = {}) {
+  const node = (id, value = '') => {
+    const classes = new Set();
+    return {
+      id, value, classes, events: {},
+      addEventListener(name, listener) { this.events[name] = listener; },
+      classList: {
+        remove(...names) { names.forEach(name => classes.delete(name)); },
+        add(name) { classes.add(name); },
+        toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+      },
+    };
+  };
+  const fields = {};
+  for (const [id, value] of [
+    ['java-memory', '1G'], ['container-memory', limit], ['memory-status'],
+    ['installed-memory-status'], ['start-after-setup'], ['start-on-boot'],
+    ['start-after-preference', 'on'], ['start-boot-preference', 'on'],
+    ['start-after-warning'], ['start-boot-warning'], ['start-boot-headroom'],
+  ]) fields[id] = node(id, value);
+  const panel = {dataset: {
+    systemMemoryMib: String(total), runningMemoryMib: running === null ? '' : String(running),
+    bootMemoryMib: boot === null ? '' : String(boot), otherMemoryMib: String(installed),
+    networkMemoryMib: '0', memoryRevision: '123',
+  }, querySelectorAll: () => []};
+  const context = vm.createContext({history, document: {
     querySelectorAll: () => [],
     querySelector: selector => selector === '[data-memory-settings]' ? panel : null,
-    getElementById: id => ({ 'java-memory': game, 'container-memory': max, 'memory-status': status })[id] || null,
-  }, window: { location: { hash: '' } } });
+    getElementById: id => fields[id] || null,
+  }, window: {location: {hash: ''}}});
   vm.runInContext(read('webui/internal/server/static/settings.js'), context);
-  assert.equal(classes.has('danger'), false);
-  assert.equal(classes.has('warning'), true);
-  assert.match(status.textContent, /can remain installed/);
-  assert.match(status.textContent, /cannot all run at the same time/);
+  return {
+    after: fields['start-after-setup'], boot: fields['start-on-boot'], status: fields['memory-status'],
+    installed: fields['installed-memory-status'], bootHeadroom: fields['start-boot-headroom'], history,
+    afterPreference: fields['start-after-preference'],
+    changeLimit(value) {
+      fields['container-memory'].value = value;
+      fields['container-memory'].events.input();
+    },
+  };
+}
+
+test('Advanced Memory changes start availability without losing the explicit OFF preference', () => {
+  const memory = openSetupMemory();
+  assert.equal(memory.after.disabled, true);
+  assert.equal(memory.boot.disabled, false);
+  assert.equal(memory.afterPreference.value, 'on');
+  memory.changeLimit('2G');
+  assert.equal(memory.after.disabled, false);
+  assert.equal(memory.after.checked, true);
+  assert.match(memory.status.textContent, /5\.4 GiB/);
+  memory.after.checked = false;
+  memory.after.events.change();
+  memory.changeLimit('8G');
+  assert.equal(memory.after.disabled, true);
+  assert.equal(memory.afterPreference.value, 'off');
+  const refreshed = openSetupMemory({history: memory.history});
+  refreshed.changeLimit('2G');
+  assert.equal(refreshed.after.disabled, false);
+  assert.equal(refreshed.after.checked, false);
+  assert.equal(refreshed.boot.checked, true);
+});
+
+test('installed memory above simultaneous capacity is informational', () => {
+  const memory = openSetupMemory({limit: '4G'});
+  assert.equal(memory.after.disabled, false);
+  assert.equal(memory.boot.disabled, false);
+  assert.equal(memory.status.classes.has('danger'), false);
+  assert.equal(memory.installed.hidden, false);
+  assert.match(memory.installed.textContent, /20 GiB/);
+  assert.match(memory.installed.textContent, /can remain installed/);
+  assert.match(memory.installed.textContent, /cannot all run at the same time/);
+});
+
+test('Advanced Memory independently enforces startup reserve thresholds and unknown evidence', () => {
+  for (const remaining of [1023, 1024, 1535, 1536]) {
+    const reserved = 8192 - 2048 - remaining;
+    const live = openSetupMemory({total: 8192, limit: '2G', running: reserved, boot: 0});
+    const reboot = openSetupMemory({total: 8192, limit: '2G', running: 0, boot: reserved});
+    assert.equal(live.after.disabled, remaining < 1024);
+    assert.equal(live.boot.disabled, false);
+    assert.equal(reboot.boot.disabled, remaining < 1024);
+    assert.equal(reboot.after.disabled, false);
+    assert.equal(reboot.bootHeadroom.classes.has('warning'), remaining >= 1024 && remaining < 1536);
+  }
+  const unknown = openSetupMemory({limit: '2G', running: null});
+  assert.equal(unknown.after.disabled, true);
+  assert.equal(unknown.boot.disabled, false);
+  assert.doesNotMatch(unknown.status.textContent, /21\.4 GiB/);
 });
 
 test('System accepts bounded dynamic Logs navigation and preserves exact Plugins diagnostic IDs', async () => {
@@ -735,4 +843,126 @@ test('System accepts bounded dynamic Logs navigation and preserves exact Plugins
   const setup = app.slice(app.indexOf('const setupWorkspaceWindow ='), app.indexOf('const setupWorkspaceWindow =') + 4500);
   assert.match(setup, /const open = \(\) => \{[\s\S]*?bringToFront\(\);[\s\S]*?options.onOpen\?\.\(\);/);
   assert.ok(app.includes('entry.category === requestedMigrationLog.group.toLowerCase() && entry.log_id === requestedMigrationLog.id'));
+});
+
+function setupNavigation(state, scenario = 'add-server') {
+  const script = read('webui/internal/server/static/setup-operation.js');
+  const navigation = script.slice(script.indexOf('  const dashboardOpener ='), script.indexOf('  let failures ='));
+  const terminal = script.match(/^  const terminalState = .*;$/m)[0];
+  const origin = 'https://justvoxel.test';
+  const calls = [];
+  const requests = [];
+  const opener = {
+    closed: scenario === 'closed',
+    get location() {
+      if (scenario === 'cross-origin') throw new Error('cross-origin access');
+      return { origin, assign: url => calls.push(url) };
+    },
+    focus: () => calls.push('focus'),
+  };
+  const window = {
+    name: scenario === 'first-run' ? '' : 'justvoxel-add-server',
+    opener: scenario === 'direct' ? null : opener,
+    location: { origin, assign: url => calls.push(url) },
+    JustVoxelLiveConsole: { close: () => calls.push('console') },
+    close() {
+      calls.push('close');
+      if (scenario === 'close throws') throw new Error('close failed');
+    },
+  };
+  const panel = { dataset: { operationId: '01234567-89ab-4cde-8f01-23456789abcd' } };
+  const dashboardLink = new Element('a');
+  dashboardLink.href = '/';
+  const startOverForm = new Element('form');
+  const reviewLink = new Element('a');
+  const recoverForm = new Element('form');
+  const button = { disabled: false };
+  const statusText = {};
+  startOverForm.querySelector = () => button;
+  vm.runInNewContext(terminal + '\n' + navigation, {
+    window, dashboardLink, startOverForm, reviewLink, recoverForm, statusText, panel,
+    consoleState: state, jvT: key => key, URLSearchParams,
+    FormData: class { constructor(form) { assert.equal(form, startOverForm); return [['csrf', 'token']]; } },
+    fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })),
+  });
+  const event = { preventDefault: () => calls.push('intercept') };
+  return { calls, requests, panel, button, statusText, reviewLink, recoverForm,
+    dashboard: () => dashboardLink.events.click(event),
+    restart: () => startOverForm.events.submit(event),
+  };
+}
+
+test('Open Dashboard returns terminal Add Server results to the original tab', () => {
+  for (const state of ['succeeded', 'rolled_back', 'needs_attention']) {
+    const flow = setupNavigation(state);
+    flow.dashboard();
+    assert.deepEqual(flow.calls, ['console', 'intercept', '/?workspace=minecraft-servers', 'focus', 'close']);
+    assert.deepEqual(flow.requests, []);
+  }
+  const closeFailed = setupNavigation('succeeded', 'close throws');
+  closeFailed.dashboard();
+  assert.deepEqual(closeFailed.calls, ['console', 'intercept', '/?workspace=minecraft-servers', 'focus', 'close', '/']);
+});
+
+test('Start setup over waits for one authenticated cleanup before closing the wizard', async () => {
+  const flow = setupNavigation('rolled_back');
+  const pending = flow.restart();
+  await flow.restart();
+  assert.deepEqual(flow.calls, ['intercept', 'intercept']);
+  assert.equal(flow.button.disabled, true);
+  assert.equal(flow.requests.length, 1);
+  const [{ url, options, resolve }] = flow.requests;
+  assert.equal(url, '/minecraft/servers/add/cancel');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.headers.Accept, 'application/json');
+  assert.equal(options.body.get('csrf'), 'token');
+  assert.equal(options.body.get('operation_id'), flow.panel.dataset.operationId);
+  resolve({ status: 204 });
+  await pending;
+  assert.deepEqual(flow.calls, ['intercept', 'intercept', 'console', '/?workspace=minecraft-servers', 'focus', 'close']);
+});
+
+test('Start setup over leaves failed cleanup available for retry', async () => {
+  for (const failure of [403, 409, 500, 'network']) {
+    const flow = setupNavigation('rolled_back');
+    const pending = flow.restart();
+    if (failure === 'network') flow.requests[0].reject(new Error('request failed'));
+    else flow.requests[0].resolve({ status: failure });
+    await pending;
+    assert.deepEqual(flow.calls, ['intercept']);
+    assert.equal(flow.button.disabled, false);
+    assert.ok(flow.statusText.textContent);
+    const retry = flow.restart();
+    assert.equal(flow.requests.length, 2);
+    flow.requests[1].resolve({ status: 204 });
+    await retry;
+    assert.equal(flow.calls.at(-1), 'close');
+  }
+});
+
+test('Setup navigation falls back to native actions without a usable opener', async () => {
+  for (const scenario of ['first-run', 'direct', 'closed', 'cross-origin']) {
+    const flow = setupNavigation('rolled_back', scenario);
+    flow.dashboard();
+    await flow.restart();
+    assert.deepEqual(flow.calls, ['console'], scenario);
+    assert.deepEqual(flow.requests, [], scenario);
+  }
+  const attention = setupNavigation('needs_attention');
+  await attention.restart();
+  assert.deepEqual(attention.calls, []);
+  assert.deepEqual(attention.requests, []);
+});
+
+test('Return to Review and Retry recovery keep native navigation in the wizard', () => {
+  const template = read('webui/internal/server/templates/setup_progress.html');
+  assert.match(template, /id="setup-review-link" href="[^"]*\/minecraft\/servers\/add\/review[^"]*\/setup\/review[^"]*"/);
+  assert.match(template, /<form method="post" action="\/setup\/recover" id="setup-recover-form"/);
+  assert.doesNotMatch(template.split('id="setup-review-link"')[1].split('>')[0], /target=/);
+  const flow = setupNavigation('rolled_back');
+  assert.deepEqual(flow.reviewLink.events, {});
+  assert.deepEqual(flow.recoverForm.events, {});
+  assert.deepEqual(flow.calls, []);
 });

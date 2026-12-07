@@ -16,17 +16,22 @@ builder_state="${cache_dir}/management-builder-base"
 stage() { printf '\n== %s ==\n' "$*"; }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+build_sudo() {
+    if ! sudo -n -v 2>/dev/null && ! printf '%s\n' "${build_password}" | sudo -S -p '' -v; then
+        printf 'ERROR: Local build password failed sudo reauthentication.\n' >&2
+        # Reserve status 1 for commands such as podman image exists.
+        return 125
+    fi
+    sudo -n "$@"
+}
+
 stage 'Check local build prerequisites'
 for command in git go node python3 rg podman skopeo jq cosign curl sudo flock sha256sum; do
     command -v "${command}" >/dev/null || fail "Missing required tool: ${command} (no packages are installed by this script)."
 done
-[[ -f "${repo_root}/.go-version" && -r "${repo_root}/.go-version" ]] || fail 'Missing readable .go-version file.'
-repo_go="$(tr -d '[:space:]' < "${repo_root}/.go-version")"
-[[ ${repo_go} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '.go-version must contain an exact stable Go version (major.minor.patch).'
-export GOTOOLCHAIN="go${repo_go}"
-go_version="$(go env GOVERSION)" || fail "Cannot use Go toolchain ${GOTOOLCHAIN}; a modern bootstrap Go command and access to its toolchain cache/download are required."
-[[ ${go_version} == "${GOTOOLCHAIN}" ]] || fail "Go selected ${go_version}; expected ${GOTOOLCHAIN}."
-printf 'Go toolchain: %s (.go-version)\n' "${go_version}"
+source "${repo_root}/build_files/go-toolchain.sh"
+JUSTVOXEL_GO_TOOLCHAIN="$(resolve_stable_go)"
+select_go_toolchain
 for file in cosign.pub "${config_dir}/cosign.key" "${config_dir}/cosign.pub" "${config_dir}/ManagementAgentBuilder.Containerfile"; do
     [[ -r "${file}" ]] || fail "Missing readable prerequisite: ${file}"
 done
@@ -43,7 +48,7 @@ if [[ -z "${build_password}" ]]; then
     unset build_password
     fail 'Local build password must not be empty.'
 fi
-if ! printf '%s\n' "${build_password}" | sudo -S -k -p '' -v; then
+if ! sudo -k || ! printf '%s\n' "${build_password}" | sudo -S -p '' -v; then
     unset build_password
     fail 'Local build password failed sudo authentication.'
 fi
@@ -57,7 +62,15 @@ if [[ "${derived_public_key}" != "$(cat "${config_dir}/cosign.pub")" ]]; then
 fi
 unset derived_public_key
 work_dir="$(mktemp -d "${cache_dir}/build.XXXXXX")"
-cleanup() { sudo rm -rf -- "${work_dir}"; }
+cleanup() {
+    local exit_status=$? cleanup_status=0
+    build_sudo rm -rf -- "${work_dir}" || cleanup_status=$?
+    unset build_password
+    if (( exit_status == 0 )); then
+        exit_status=${cleanup_status}
+    fi
+    exit "${exit_status}"
+}
 trap cleanup EXIT
 source_commit="$(git rev-parse HEAD)"
 immutable_tag="local-$(date -u +%Y%m%d-%H%M%S)-${source_commit:0:7}"
@@ -73,7 +86,7 @@ assert_base_unchanged() {
 }
 
 stage 'Clean dangling images from prior local builds'
-sudo podman image prune -f
+build_sudo podman image prune -f
 
 stage 'Verify Home Server Base stable and refresh the reusable builder'
 # Verify the exact manifest as well as the channel, preventing a tag-movement race.
@@ -82,7 +95,7 @@ base_digest="$(base_digest_now)"
 base_identity="${base_image}@sha256:${base_digest}"
 cosign verify --new-bundle-format=false --key ./cosign.pub "${base_identity}" >/dev/null
 builder_exists=0
-if sudo podman image exists "${builder}"; then
+if build_sudo podman image exists "${builder}"; then
     builder_exists=1
 else
     status=$?
@@ -93,7 +106,7 @@ if [[ -f "${builder_state}" ]]; then stored_base="$(cat "${builder_state}")"; fi
 if [[ ${builder_exists} == 0 || "${stored_base}" != "${base_digest}" ]]; then
     # Keep the local signing keys out of the builder's build context.
     mkdir "${work_dir}/builder-context"
-    sudo podman build --pull=always --tag "${builder}" \
+    build_sudo podman build --pull=always --tag "${builder}" \
         --file "${config_dir}/ManagementAgentBuilder.Containerfile" "${work_dir}/builder-context"
     assert_base_unchanged
     printf '%s\n' "${base_digest}" >"${work_dir}/management-builder-base"
@@ -182,16 +195,16 @@ jq -e --arg commit "${source_commit}" '.source_commit == $commit and .management
 stage 'Resolve Management Agent working-tree inputs'
 # Same dependency set as testing CI, but read actual files, including untracked
 # non-ignored files. Include path, executable mode and symlink target, not mtimes.
-input_identity="$(python3 - "${base_identity}" <<'HASH_INPUTS'
+input_identity="$(python3 - "${base_identity}" "${JUSTVOXEL_GO_TOOLCHAIN}" <<'HASH_INPUTS'
 import hashlib
 import os
 import stat
 import subprocess
 import sys
 
-paths = [".go-version", "management", "templates", "mjust", "system_files",
+paths = ["management", "templates", "mjust", "system_files",
          "runtime/system-update-reboot-worker", "build_files/build-common.sh",
-         "build_files/build-management-agent.sh",
+         "build_files/build-management-agent.sh", "build_files/go-toolchain.sh",
          "build_files/management-agent-package.Containerfile",
          "tests/run-pam-integration-alma.sh"]
 entries = subprocess.check_output(
@@ -211,25 +224,26 @@ for path in sorted(set(entries.split(b"\0")) - {b""}):
     else:
         raise SystemExit("Unsupported Management input: " + os.fsdecode(path))
     h.update(mode + b" " + path + b"\0" + hashlib.sha256(content).digest())
-h.update(sys.argv[1].encode() + b"\0management-api=v1\0")
+h.update(sys.argv[1].encode() + b"\0management-api=v1\0development\0" + sys.argv[2].encode() + b"\0")
 print(h.hexdigest())
 HASH_INPUTS
 )"
 agent_cache="${cache_dir}/management/${input_identity}"
 mkdir -p build_artifacts/management
 management_result=rebuilt
-if [[ -s "${agent_cache}/management-agent" && -x "${agent_cache}/management-agent" &&
-      -f "${agent_cache}/management-agent.sha256" ]] &&
-    (cd "${agent_cache}" && sha256sum --status -c management-agent.sha256); then
+if [[ -s "${agent_cache}/management-agent-development" && -x "${agent_cache}/management-agent-development" &&
+      -f "${agent_cache}/management-agent-development.sha256" ]] &&
+    (cd "${agent_cache}" && sha256sum --status -c management-agent-development.sha256); then
     stage 'Reuse validated Management Agent binary'
-    install -m0755 "${agent_cache}/management-agent" build_artifacts/management/management-agent
+    install -m0755 "${agent_cache}/management-agent-development" build_artifacts/management/management-agent-development
     management_result=reused
 else
     stage 'Build and validate Management Agent in the reusable builder'
     mkdir -p "${cache_dir}/go-build" "${cache_dir}/go-path"
     mkdir "${work_dir}/management"
-    sudo podman run --rm --pull=never --security-opt=label=disable \
+    build_sudo podman run --rm --pull=never --security-opt=label=disable \
         -e JUSTVOXEL_MANAGEMENT_SKIP_DNF=1 \
+        -e "JUSTVOXEL_GO_TOOLCHAIN=${JUSTVOXEL_GO_TOOLCHAIN}" \
         -v "${cache_dir}/go-build:/tmp/go-build-cache" \
         -v "${cache_dir}/go-path:/tmp/go-path" \
         -v "${repo_root}:/repo:ro" \
@@ -237,19 +251,19 @@ else
         -v "${repo_root}/system_files/etc/pam.d/justvoxel:/etc/pam.d/justvoxel:ro" \
         -v "${repo_root}/tests/run-pam-integration-alma.sh:/run-pam-integration-alma.sh:ro" \
         -v "${work_dir}/management:/out" \
-        "${builder}" /bin/bash /repo/build_files/build-management-agent.sh
+        "${builder}" /bin/bash /repo/build_files/build-management-agent.sh development
     assert_base_unchanged
-    sudo chmod 0755 "${work_dir}/management/management-agent"
-    install -m0755 "${work_dir}/management/management-agent" build_artifacts/management/management-agent
+    build_sudo chmod 0755 "${work_dir}/management/management-agent-development"
+    install -m0755 "${work_dir}/management/management-agent-development" build_artifacts/management/management-agent-development
     mkdir -p "${agent_cache}"
-    install -m0755 build_artifacts/management/management-agent "${agent_cache}/management-agent.tmp"
-    mv "${agent_cache}/management-agent.tmp" "${agent_cache}/management-agent"
-    (cd "${agent_cache}" && sha256sum management-agent >management-agent.sha256)
+    install -m0755 build_artifacts/management/management-agent-development "${agent_cache}/management-agent-development.tmp"
+    mv "${agent_cache}/management-agent-development.tmp" "${agent_cache}/management-agent-development"
+    (cd "${agent_cache}" && sha256sum management-agent-development >management-agent-development.sha256)
 fi
 
 stage 'Build complete JustVoxel development image'
 assert_base_unchanged
-sudo podman build --pull=always --security-opt=label=disable --cap-add=all --device /dev/fuse \
+build_sudo podman build --pull=always --security-opt=label=disable --cap-add=all --device /dev/fuse \
     --build-arg "HOME_SERVER_BASE_IMAGE=${base_image}" \
     --build-arg JUSTVOXEL_DEV_REPOSITORY=ghcr.io/home-server-project/justvoxel-dev \
     --label "org.opencontainers.image.revision=${source_commit}" \
@@ -262,16 +276,16 @@ assert_base_unchanged
 stage 'Rechunk complete image (target 127 layers, hard limit 128)'
 mkdir "${work_dir}/rechunk"
 chmod 1777 "${work_dir}/rechunk"
-sudo podman run --rm --privileged \
+build_sudo podman run --rm --privileged \
     -v /var/lib/containers:/var/lib/containers -v "${work_dir}/rechunk:/var/tmp" \
     --entrypoint /usr/libexec/bootc-base-imagectl localhost/justvoxel-dev:unrechunked \
     rechunk --max-layers 127 localhost/justvoxel-dev:unrechunked localhost/justvoxel-dev:local
-layer_count="$(sudo skopeo inspect --raw containers-storage:localhost/justvoxel-dev:local | jq -r '.layers | length')"
+layer_count="$(build_sudo skopeo inspect --raw containers-storage:localhost/justvoxel-dev:local | jq -r '.layers | length')"
 [[ "${layer_count}" =~ ^[0-9]+$ ]]
 (( layer_count > 0 && layer_count <= 128 ))
 
 stage 'Validate completed image: common health, Glances and bootc lint'
-sudo podman run --rm \
+build_sudo podman run --rm \
   --entrypoint /bin/bash \
   localhost/justvoxel-dev:local \
   -c '
@@ -303,7 +317,7 @@ sudo podman run --rm \
   '
 
 stage 'Remove validated build temporary image'
-sudo podman image rm localhost/justvoxel-dev:unrechunked
+build_sudo podman image rm localhost/justvoxel-dev:unrechunked
 
 stage 'Push immutable image, sign and verify its exact digest'
 # Check registry availability and refuse to overwrite an immutable tag.
@@ -315,7 +329,7 @@ else
     [[ "${status}" == 404 ]] && jq -e '.errors | length == 1 and .[0].code == "NAME_UNKNOWN"' \
         "${work_dir}/registry-error.json" >/dev/null || fail 'Could not verify the destination tag is unused.'
 fi
-sudo podman push --tls-verify=false --digestfile "${work_dir}/digest" \
+build_sudo podman push --tls-verify=false --digestfile "${work_dir}/digest" \
     localhost/justvoxel-dev:local "docker://${repository}:${immutable_tag}"
 digest="$(cat "${work_dir}/digest")"
 [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -323,7 +337,6 @@ COSIGN_PASSWORD="${build_password}" cosign sign -y --allow-http-registry --new-b
     --tlog-upload=false --key "${config_dir}/cosign.key" "${repository}@${digest}"
 cosign verify --allow-http-registry --new-bundle-format=false --insecure-ignore-tlog=true \
     --key "${config_dir}/cosign.pub" "${repository}@${digest}" >/dev/null
-unset build_password
 
 stage 'Publish verified image as :local'
 # Copy the signed remote digest verbatim; moving :local cannot trigger conversion.
@@ -359,7 +372,7 @@ for tag_digest in "${!expired_digests[@]}"; do
 done
 
 stage 'Clean dangling images from the completed local build'
-sudo podman image prune -f
+build_sudo podman image prune -f
 
 stage 'Local development build complete'
 printf 'WebUI version: %s\nManagement Agent: %s\nHome Server Base: %s\nImmutable tag: %s:%s\nMoving tag: %s:local\nFinal digest: %s\nRechunked layers: %s / 128\n' \

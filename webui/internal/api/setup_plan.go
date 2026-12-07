@@ -25,19 +25,21 @@ type AdminSetupPlanServerRequest struct {
 }
 
 type AdminSetupPlanMinecraftRequest struct {
-	LoaderVersion   string `json:"loader_version,omitempty"`
-	ServerType      string `json:"server_type"`
-	GameMode        string `json:"game_mode"`
-	JavaMemory      string `json:"java_memory"`
-	ContainerMemory string `json:"container_memory"`
-	JavaPort        int    `json:"java_port"`
-	BedrockPort     int    `json:"bedrock_port"`
-	BedrockTCPPort  int    `json:"bedrock_tcp_port,omitempty"`
-	BedrockUDPStart int    `json:"bedrock_udp_start,omitempty"`
-	BedrockUDPEnd   int    `json:"bedrock_udp_end,omitempty"`
-	ImageTag        string `json:"image_tag"`
-	VersionPolicy   string `json:"version_policy"`
-	Version         string `json:"version"`
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
+	LoaderVersion          string `json:"loader_version,omitempty"`
+	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
+	ServerType             string `json:"server_type"`
+	GameMode               string `json:"game_mode"`
+	JavaMemory             string `json:"java_memory"`
+	ContainerMemory        string `json:"container_memory"`
+	JavaPort               int    `json:"java_port"`
+	BedrockPort            int    `json:"bedrock_port"`
+	BedrockTCPPort         int    `json:"bedrock_tcp_port,omitempty"`
+	BedrockUDPStart        int    `json:"bedrock_udp_start,omitempty"`
+	BedrockUDPEnd          int    `json:"bedrock_udp_end,omitempty"`
+	ImageTag               string `json:"image_tag"`
+	VersionPolicy          string `json:"version_policy"`
+	Version                string `json:"version"`
 }
 
 type AdminSetupPlanStorageRequest struct {
@@ -86,7 +88,9 @@ type AdminSetupPlanServer struct {
 }
 
 type AdminSetupPlanMinecraft struct {
+	PreferredVersionPolicy string `json:"preferred_version_policy,omitempty"`
 	LoaderVersion          string `json:"loader_version,omitempty"`
+	PufferfishBuild        int    `json:"pufferfish_build,omitempty"`
 	ServerType             string `json:"server_type"`
 	GameMode               string `json:"game_mode"`
 	JavaMemory             string `json:"java_memory"`

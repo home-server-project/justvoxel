@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 const minecraftMemoryReserveMiB int64 = 1024
@@ -19,39 +20,13 @@ func (b *instanceRuntimeBackend) admitMemory(ctx context.Context, total int64, r
 	if err != nil {
 		return instanceRuntimeFailure("Minecraft memory capacity could not be verified.")
 	}
-	network, err := networkRead(b)
+	proxy, err := b.networkMemoryReservation()
 	if err != nil {
-		return instanceRuntimeFailure("Minecraft Network memory reservation could not be verified.")
+		return err
 	}
-	var used int64
-	if network.Config.Enabled {
-		used = minecraftNetworkProxyMemoryMiB
-	}
-	seen := map[string]bool{}
-	for _, record := range records {
-		c := record.Runtime
-		if seen[c.ID] || !instanceIDPattern.MatchString(c.ID) {
-			return errInstanceRecovery
-		}
-		seen[c.ID] = true
-		if c.ID == candidate.ID {
-			continue
-		}
-		count := c.StartOnBoot || record.NetworkMember
-		if !boot {
-			var err error
-			count, err = b.memoryInUse(ctx, c.ID)
-			if err != nil {
-				return err
-			}
-		}
-		if count {
-			limit, err := instanceRuntimeMemoryMiB(c.ContainerMemory)
-			if err != nil {
-				return instanceRuntimeFailure("Minecraft memory capacity could not be verified.")
-			}
-			used += limit
-		}
+	used, err := b.reservedMemory(ctx, records, candidate.ID, boot, proxy)
+	if err != nil {
+		return err
 	}
 	if !instanceMemoryCapacity(total, used, required) {
 		if boot {
@@ -60,6 +35,87 @@ func (b *instanceRuntimeBackend) admitMemory(ctx context.Context, total int64, r
 		return instanceRuntimeFailure("Not enough Minecraft memory capacity to start this server. Stop another server or reduce a memory limit, then try again.")
 	}
 	return nil
+}
+
+func (b *instanceRuntimeBackend) networkMemoryReservation() (int64, error) {
+	network, err := networkRead(b)
+	if err != nil {
+		return 0, instanceRuntimeFailure("Minecraft Network memory reservation could not be verified.")
+	}
+	if network.Config.Enabled {
+		return minecraftNetworkProxyMemoryMiB, nil
+	}
+	return 0, nil
+}
+
+func (b *instanceRuntimeBackend) reservedMemory(ctx context.Context, records []instanceRuntimeRecord, excludeID string, boot bool, proxy int64) (int64, error) {
+	used := proxy
+	seen := map[string]bool{}
+	for _, record := range records {
+		c := record.Runtime
+		if seen[c.ID] || !instanceIDPattern.MatchString(c.ID) {
+			return 0, errInstanceRecovery
+		}
+		seen[c.ID] = true
+		if c.ID == excludeID {
+			continue
+		}
+		count := c.StartOnBoot || record.NetworkMember
+		if !boot {
+			var err error
+			count, err = b.memoryInUse(ctx, c.ID)
+			if err != nil {
+				return 0, err
+			}
+		}
+		if count {
+			limit, err := instanceRuntimeMemoryMiB(c.ContainerMemory)
+			if err != nil {
+				return 0, instanceRuntimeFailure("Minecraft memory capacity could not be verified.")
+			}
+			used += limit
+		}
+	}
+	return used, nil
+}
+
+type setupMemoryReservations struct {
+	InstalledMiB *int64 `json:"installed_mib"`
+	RunningMiB   *int64 `json:"running_mib"`
+	BootMiB      *int64 `json:"boot_mib"`
+	NetworkMiB   *int64 `json:"network_mib"`
+}
+
+func (b *instanceRuntimeBackend) setupMemoryReservations(ctx context.Context) (out setupMemoryReservations) {
+	records, err := b.records()
+	if err != nil {
+		return out
+	}
+	var installed int64
+	for _, record := range records {
+		limit, err := instanceRuntimeMemoryMiB(record.Runtime.ContainerMemory)
+		if err != nil {
+			return out
+		}
+		installed += limit
+	}
+	out.InstalledMiB = &installed
+	proxy, err := b.networkMemoryReservation()
+	if err != nil {
+		return out
+	}
+	out.NetworkMiB = &proxy
+	if boot, err := b.reservedMemory(ctx, records, "", true, proxy); err == nil {
+		out.BootMiB = &boot
+	}
+	// Leave time to return independently verified boot and installed evidence
+	// if querying a live unit does not finish within the discovery request.
+	liveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if running, err := b.reservedMemory(liveCtx, records, "", false, proxy); err == nil {
+		out.RunningMiB = &running
+	}
+	return out
 }
 
 // Active systemd units reserve memory even when container observation would

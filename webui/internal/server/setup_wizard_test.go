@@ -705,7 +705,7 @@ func TestSetupWizardServerStepValidatesAndPersistsChoices(t *testing.T) {
 			t.Fatalf("Resources step missing %q: %s", want, body)
 		}
 	}
-	for _, forbidden := range []string{"Container updates", "<h2>Version</h2>", "Timezone follows"} {
+	for _, forbidden := range []string{"Container updates", "<h2>Version</h2>", "Timezone follows", `name="start_after_setup"`, `name="start_on_boot"`} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("Cross-play contains %q", forbidden)
 		}
@@ -716,7 +716,7 @@ func TestSetupWizardServerStepValidatesAndPersistsChoices(t *testing.T) {
 	}
 	page = httptestResponse(app, authenticatedAdminRequest(http.MethodGet, "http://example/setup", ""))
 	body = page.Body.String()
-	for _, want := range []string{"<h2>Memory</h2>", "Memory", "Minecraft game memory", "Technical name: Java heap", "Maximum Minecraft memory", "container memory limit", "8.0 GiB detected", "1.5 GiB", "1.0 GiB", "Presets are starting points based on system memory and headroom. Larger servers or heavier plugins may need High memory or Custom settings.", "Recommended", "High memory", "/static/settings.js"} {
+	for _, want := range []string{"<h2>Memory</h2>", "Memory", "Minecraft game memory", "Technical name: Java heap", "Maximum Minecraft memory", "container memory limit", "8.0 GiB detected", "1.5 GiB", "1.0 GiB", `name="start_after_setup"`, `name="start_on_boot"`, "Presets are starting points based on system memory and headroom. Larger servers or heavier plugins may need High memory or Custom settings.", "Recommended", "High memory", "/static/settings.js"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("Resources step missing %q: %s", want, body)
 		}
@@ -750,17 +750,29 @@ func TestSetupVersionPreviewPresentationContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(script)
+	_, renderer, found := strings.Cut(source, "const channelLabel =")
+	channelMap, _, hasRenderer := strings.Cut(renderer, "const show =")
+	if !found || !hasRenderer {
+		t.Fatal("version preview channel labels missing")
+	}
+	for _, want := range []string{
+		`PRODUCTION: "Production"`, `TESTING: "Testing / early development"`, `UNSUPPORTED: "Unsupported"`,
+		`STABLE: "Stable"`, `BETA: "Beta"`, `ALPHA: "Alpha"`, `RELEASE: "Release"`,
+	} {
+		if !strings.Contains(channelMap, want) {
+			t.Fatalf("version preview channel label missing %q", want)
+		}
+	}
 	for _, want := range []string{
 		`"setup-version-candidate"`, `policy === "recommended" ? "Recommended"`,
-		`{ STABLE: "Stable", BETA: "Beta", ALPHA: "Alpha", RELEASE: "Release" }`,
 		`channelLabel(status.candidate_channel)`, `Minecraft build classification:`,
 		`"setup-version-explanation"`, `const summary = make("div", "notice " + (status.selected_candidate ? "success" : "warning") + " setup-version-panel", "");`,
 		`status.crossplay_compatible ? "success" : "warning"`,
 		`preview.replaceChildren(summary);`,
-		`Bedrock cross-play is supported for Minecraft`, `Selected Minecraft ${selected} is available as Java-only.`,
-		`Managed cross-play currently supports Minecraft ${supported}`,
+		`Bedrock cross-play is supported for Minecraft`, `Verified Cross-play version: Minecraft ${supported}`,
+		`Managed cross-play compatibility could not be confirmed.`,
 		`next.disabled = !status.selected_candidate || (crossplayEnabled && !status.crossplay_compatible);`,
-		`if (policy === "pinned" && !version)`,
+		`if (policy === "pinned" && !version && form.dataset.serverType !== "leaf")`,
 	} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("version preview contract missing %q", want)

@@ -6,6 +6,18 @@ import (
 )
 
 func TestMinecraftResetRecoveryBrowserFlow(t *testing.T) {
+	style, err := assets.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{
+		".system-reset-actions.minecraft-reset-recovery-actions{flex-wrap:wrap;justify-content:flex-start}",
+		".minecraft-reset-recovery-actions>.danger{margin-left:auto}",
+	} {
+		if !strings.Contains(string(style), rule) {
+			t.Fatalf("missing responsive Minecraft reset recovery alignment %q", rule)
+		}
+	}
 	script, err := englishPresentationAsset("static/app.js")
 	if err != nil {
 		t.Fatal(err)
@@ -19,7 +31,7 @@ func TestMinecraftResetRecoveryBrowserFlow(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 class Element {
- constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.dataset = {}; this.style = {setProperty(){}}; this.classList = {add(){},toggle(){}}; }
+ constructor(tag) { this.tagName = tag; this.className = ""; this.children = []; this.events = {}; this.dataset = {}; this.style = {setProperty(){}}; this.classList = {add: name => { this.className = (this.className + " " + name).trim(); },toggle(){}}; }
  append(...nodes) { this.children.push(...nodes); }
  appendChild(node) { this.append(node); return node; }
  replaceChildren(...nodes) { this.children = nodes; }
@@ -65,6 +77,15 @@ const button = label => content.all().find(node => node.tagName === "button" && 
  assert.deepEqual(calls,["/api/system/workspace/reset/minecraft/current"]);
  assert.ok(button("Continue removal"));
  assert.ok(button("Live Console"));
+ const panel = content.children[0].children[0];
+ const warning = panel.children.find(node => node.className === "notice warning");
+ const actions = panel.children[panel.children.indexOf(warning) + 1];
+ assert.equal(actions.className, "system-reset-actions minecraft-reset-recovery-actions");
+ assert.deepEqual(actions.children, [button("Live Console"), button("Continue removal")]);
+ assert.equal(actions.children[0].className, "secondary");
+ assert.equal(actions.children[1].className, "danger");
+ assert.equal(content.all().filter(node => node.textContent === "Live Console").length, 1);
+ assert.equal(state.dataset.notification, "error");
  assert.ok(content.all().some(node => node.textContent === "Removal interrupted"));
  assert.equal(button("Reset Minecraft"),undefined);
  button("Live Console").events.click();
@@ -93,6 +114,23 @@ const button = label => content.all().find(node => node.tagName === "button" && 
  await button("Reset Minecraft").events.click();
  assert.ok(button("Reset Minecraft"));
  assert.ok(calls.at(-1).endsWith("/minecraft/plan"));
+
+ renderResetOperation({operation_type:"minecraft_reset",operation_id:originalID,state:"needs_attention",stage:"interrupted",status:"An appliance operation is active."});
+ assert.equal(state.textContent, "Minecraft removal was interrupted.");
+ assert.equal(state.dataset.notification, "error");
+
+ renderResetOperation({operation_type:"factory_reset",operation_id:originalID,state:"needs_attention",stage:"interrupted",status:"Factory Reset interrupted"});
+ const factoryPanel = content.children[0].children[0];
+ const factoryConsole = factoryPanel.children.find(node => node.className === "action-row");
+ const factoryRecovery = factoryPanel.children.find(node => node.className === "system-reset-actions");
+ assert.deepEqual(factoryConsole.children, [button("Live Console")]);
+ assert.equal(factoryPanel.children[factoryPanel.children.indexOf(factoryConsole) + 1].className, "notice warning");
+ assert.deepEqual(factoryRecovery.children.map(node => node.textContent),
+  [jvT("ui.bf52e7deba92"), jvT("ui.adc684dd72fc")]);
+ assert.equal(factoryRecovery.children.includes(button("Live Console")), false);
+ assert.equal(button("Continue removal"), undefined);
+ button("Live Console").events.click();
+ assert.equal(consoleCalls.at(-1).kind, "factory_reset");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	cmd := nodeTestCommand()

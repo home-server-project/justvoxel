@@ -533,7 +533,7 @@ func TestMinecraftWorkspacePlayersClientUsesBoundedWhitelistActions(t *testing.T
 		`payload.whitelist_enabled`, `payload.can_toggle`, `toggle.setAttribute("role", "switch")`,
 		`toggle.setAttribute("aria-checked", String(enabled))`, `toggle.type = "button"`,
 		`enabled === true ? "Enabled" : enabled === false ? "Disabled"`,
-		`if (enabled && !window.confirm(`, `Players not on the whitelist will be allowed to join.`,
+		`if (enabled && !(await jvConfirmPopup(`, `Players not on the whitelist will be allowed to join.`,
 		`enabled: String(!enabled)`, `await loadCurrentTab();`,
 		`payload.entries.forEach`, `row.dataset.playerIdentity = entry.identity`,
 		`remove.textContent = "Remove"`, `remove.addEventListener("click"`,
@@ -668,8 +668,8 @@ func (f *fakeMinecraftWorkspaceAPI) SetMinecraftInstanceConfiguration(_ context.
 func (f *fakeMinecraftWorkspaceAPI) RenameMinecraftInstance(context.Context, string, string, string) error {
 	return nil
 }
-func (f *fakeMinecraftWorkspaceAPI) DeleteMinecraftInstance(context.Context, string, string, string) error {
-	return nil
+func (f *fakeMinecraftWorkspaceAPI) DeleteMinecraftInstance(_ context.Context, _, id, _ string, _ bool) (api.MinecraftInstanceDeleteResponse, error) {
+	return api.MinecraftInstanceDeleteResponse{ID: id, MinecraftActionResponse: api.MinecraftActionResponse{OK: true}}, nil
 }
 func (f *fakeMinecraftWorkspaceAPI) MinecraftInstanceWhitelist(ctx context.Context, session, id string, request any) (api.TextOutputResponse, error) {
 	f.instanceReads = append(f.instanceReads, id)
@@ -703,5 +703,15 @@ func TestMinecraftRecentLogsKeepsOperatorPlusAuthorization(t *testing.T) {
 				t.Fatalf("%s log access status=%d body=%s", role, rr.Code, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestDeleteServerFooterButtonGeometry(t *testing.T) {
+	css, err := englishPresentationAsset("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "min-width: 0;\n  min-height: 34px;\n  margin: 0;\n  padding: .38rem .7rem;\n  font-size: .84rem;") {
+		t.Fatal("Delete Server footer buttons lost their compact geometry")
 	}
 }

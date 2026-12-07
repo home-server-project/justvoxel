@@ -23,6 +23,17 @@ exact game/loader pair using the existing upstream artifact verifier. The draft
 carries these pins through Review/Create. No manual loader control is needed.
 New server types use a pinned runtime; this does not enable ongoing game updates.
 
+Initial Setup and Add Server resolve the selected container channel for the
+appliance's platform. Setup reuses the exact image when it is already cached
+and downloads it by digest when needed. The new server keeps the verified digest
+and the selected channel so Container Update can check that channel later.
+
+Leaf Setup and Version use verified JARs from the official Winds-Studio/Leaf
+GitHub releases. Recommended selects the newest production Minecraft version.
+Latest selects the numerically newest verified version, including early
+development builds. Specific lists verified versions with their Leaf status.
+Bedrock compatibility is checked against the selected Minecraft version.
+
 Simple Setup enables managed cross-play only when compatibility is proven for its
 exact runtime. Missing cross-play evidence leaves Java setup available with
 cross-play disabled. Advanced Setup validates an enabled cross-play choice
@@ -30,15 +41,29 @@ separately; disabling it permits a valid Java server to continue. Fabric and
 NeoForge require exact platform compatibility; Forge, Quilt and Vanilla are Java
 only. Existing storage, backup and port safety remain authoritative.
 
-Advanced Setup shows the current managed cross-play Minecraft version even with
-cross-play off. Other valid Minecraft selections remain available as Java-only;
-Latest and Specific are never silently downgraded. Existing Recommended automatic
-cross-play fallback remains unchanged. If current Geyser metadata cannot be
-verified, Java-only setup remains available. Fabric and NeoForge previews resolve
-the exact Java runtime without downloading cross-play artifacts. Enabling their
-cross-play toggle verifies the exact runtime and managed artifacts; failed proof
-keeps the toggle enabled and checked and blocks Continue until compatibility is
-proven or the user disables cross-play.
+Advanced Setup makes Cross-play available for a valid Java selection on software
+with a managed Cross-play path. Enabling it checks the selected release against
+the current published Geyser Java target. Paper, Purpur, Pufferfish, Leaf, and
+Spigot can use the current target directly. Older releases can use managed
+ViaVersion when Modrinth lists a usable Paper-compatible ViaVersion release
+covering both the selected Minecraft version and the current Geyser target.
+
+Minecraft Update → Version and Server Migration → Switch use the same
+compatibility check. Recommended follows the server software's release
+recommendation. Version checks an imported server's configured Specific
+version, and Switch checks the target software at the exact installed version.
+Version uses Setup's verified release for both Recommended and Latest on
+Fabric, Forge, NeoForge, and Quilt. For Spigot, Version saves the release
+preference separately and maintains components for the exact installed game
+version. It does not apply Spigot game-version changes. The individual status
+fields can still show verified game or component information when the overall
+update cannot be verified.
+
+Fabric and NeoForge are verified independently for the exact Minecraft and
+loader versions against the managed mod artifacts. If verification fails, Setup
+shows a verified compatible release for the chosen software when one is
+available. Users can choose that release or turn Cross-play off to continue
+with their original Java selection.
 
 | Software | Plugins & Mods workspace | Managed Bedrock cross-play |
 | --- | --- | --- |
@@ -112,6 +137,26 @@ Setup verifies the official Minecraft Services `serverBedrockLinux` release URL
 and pins its exact numeric version. Preview releases and moving `LATEST` versions
 are refused. An unavailable or changed release requires reviewing setup again.
 Restarting a Bedrock container keeps the selected game version.
+In Minecraft Update → Version, native Bedrock shows the installed version when
+startup evidence is available and compares it with the official release. Geyser,
+Floodgate, and ViaVersion are marked Not applicable. Recommended and Latest select
+the official stable Bedrock release. Specific version checks for that exact
+artifact at the official Linux release URL. Preview releases, unavailable artifacts,
+and downgrades are refused. The selected preference is stored separately from the
+exact game pin, and applying it leaves the stable container channel and committed
+image selection in place.
+
+Before activation, JustVoxel completes a cold backup and stages a copy using
+the independent restore transaction. The new runtime opens the staged data while
+the original directory is held for recovery. A failed activation restores the
+original data and runtime together. An update succeeds only after Bedrock is
+ready and its startup banner confirms the selected release.
+
+An administrator can use the existing Management API configuration Apply
+(`POST /v1/minecraft/instances/{id}/activate`) to correct the two legacy
+settings for LAN discovery and the allow list on a stopped Bedrock server.
+The WebUI settings review offers Apply only when displayed settings change.
+Container image updates preserve the committed settings.
 
 NetherNet uses one unique TCP signaling port (first candidate 19132) and a unique
 contiguous UDP gameplay range (first candidate 19140), with at least one UDP port
@@ -181,25 +226,60 @@ Reopening or refreshing Switch re-evaluates current inventory. An experimental
 clone may remain available when Convert is blocked, while preserving the original.
 A target is Available whenever Convert or protected Clone is available.
 
-Fabric/Quilt, Forge/NeoForge and other Java loader transitions require verified
-installed bytes, exact game/target-loader metadata and verified required
-dependencies for Convert. Unknown or incompatible content blocks Convert but
-leaves a protected experimental clone available when its exact runtime exists.
-Plugins never become mods, and mods never become plugins. Blockers must be handled
-manually in Plugins & Mods. Leaving a mod loader for Vanilla or Paper offers only
-a clone: historic mod-added blocks/items/entities may not survive, even if the
-current mods folder is empty. Meaningful target runtime verification is required.
+Leaving any mod loader for another runtime offers protected experimental Clone
+when the target is safe to attempt. Historic mod-added blocks, items, dimensions
+and entities can be lost even when the mods directory is empty. RCON and world
+startup evidence verify runtime readiness only. [Fabric mod compatibility](https://docs.fabricmc.net/players/installing-mods),
+[Quilt loader compatibility](https://quiltmc.org/en/about/faq/),
+[Forge registry handling](https://docs.minecraftforge.net/en/1.21.x/concepts/registries/),
+[NeoForge server guidance](https://docs.neoforged.net/user/docs/server/).
 
-Spigot remains unsupported in this scope: Paper-to-Spigot is unsafe, and direct
-Spigot-to-Paper from 26.1 has a different world layout. No intermediary conversion
-is attempted. Java and native Bedrock remain unsupported in both directions.
+For Vanilla to Paper, Paper documents automatic migration during startup.
+The runtime image selects the server type and exact game release. For the
+reverse direction, JustVoxel uses the configured level name, moves the separate
+Nether and End directories for the supported pre-26.1 layout, and moves Paper's
+five Overworld metadata files into the shared level data path for 26.1 and later.
+Missing or ambiguous transformation paths block review. The moves preserve
+neighboring data, including custom dimensions, but do not establish that the
+target can interpret custom content. [Paper migration guidance](https://docs.papermc.io/paper/migration/),
+[itzg Paper-family runtime options](https://docker-minecraft-server.readthedocs.io/en/latest/types-and-platforms/server-types/paper/).
 
-The new conversion directions retain the startup content guard to avoid
-unrequested downloads. Supported target cross-play settings are preserved; review warns when the
-target requires Java connections. Existing same-Paper-family cross-play behavior is
-preserved. Failed in-place conversions restore their cold archive through the
-existing restore transaction before restarting the original. Interrupted recovery
-retains the same archive authority and never retries conversion.
+Leaf supports optional Linear region formats. Switch checks the configured world
+tree, including custom dimensions, for region file formats before leaving Leaf.
+Linear or ambiguous region files block review until a compatible transformation
+is available. Release metadata establishes what Leaf publishes for an exact
+game version. It provides no portability guarantee for those worlds.
+[Leaf region format guidance](https://www.leafmc.one/en/docs/how-to/optimize-leaf-server),
+[Leaf releases](https://github.com/Winds-Studio/Leaf/releases).
 
-Upstream world-layout reference:
-[Paper migration guidance](https://docs.papermc.io/paper/migration/).
+Spigot stays outside the verified world transformations. Paper documents a
+layout divergence with Spigot from Minecraft 26.1. Java and native Bedrock
+conversion is unsupported. [Paper migration guidance](https://docs.papermc.io/paper/migration/).
+
+Managed cross-play availability and installed artifact compatibility are
+separate checks. Geyser publishes distinct Paper/Spigot, Fabric and NeoForge
+artifacts. Paper-family Switch checks installed Geyser and Floodgate bytes
+against the reviewed artifact hashes and verifies the active target stack.
+Fabric and NeoForge also have private per-instance ownership evidence. The
+inventory binds that evidence to installed bytes. An archive alone does not
+carry that evidence. No current Switch direction between distinct runtimes has
+a supported shared Fabric or NeoForge ownership platform. Review blocks a move
+that would require managed replacements or execute unverified source-loader
+mods on a Java-only target. Geyser verification does not exercise a real
+Bedrock client. [Geyser platform downloads](https://geysermc.org/download),
+[Geyser release support](https://geysermc.org/wiki/geyser/supported-versions/).
+
+Switch keeps the content-preservation setting on the verified target to suppress
+automatic executable downloads. Verification uses logs bounded to the active
+container session, alongside exact version and image checks and successful RCON.
+For enabled cross-play, verification also checks the managed runtime components
+and UDP listener. Failed in-place conversions restore the cold archive through
+the existing restore transaction. Interrupted operations keep the same recovery
+authority and never retry conversion automatically.
+
+The source configuration matrix uses fixture publisher responses, the production
+planner and renderer, and real local port reservation checks. The root restore
+fixtures use real temporary archives and production extraction and rollback.
+These checks need to pass before real appliance acceptance. The previously
+observed VM evidence covers historical failed-clone recovery and a Java-only
+Vanilla-to-Purpur clone at Minecraft 26.3.

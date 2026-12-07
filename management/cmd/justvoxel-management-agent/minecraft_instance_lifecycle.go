@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,13 +19,28 @@ var instanceFirewallZonePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var instancePlayerListPattern = regexp.MustCompile(`^There are ([0-9]+) of a max of ([0-9]+) players online:?[ \t]*([^\r\n]*)$`)
 
 type instanceRuntimeStatus struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	StartOnBoot bool   `json:"start_on_boot"`
-	Message     string `json:"message,omitempty"`
+	ID                 string `json:"id"`
+	State              string `json:"state"`
+	StartOnBoot        bool   `json:"start_on_boot"`
+	Message            string `json:"message,omitempty"`
+	ConsoleUnavailable bool   `json:"console_unavailable,omitempty"`
 
-	// State can also be "failed" for a service that systemd still considers active.
+	// Only a failed unit with a quiescent container and no job is resettable.
 	resettableFailure bool
+	inactiveFailure   bool
+	containerRunning  bool
+	startPreQuiescent bool
+	// Separate systemd, podman ps and inspect calls can straddle container exit.
+	shutdownObservationTransient bool
+}
+
+func instanceRestartPending(substate string) bool {
+	switch substate {
+	case "dead-before-auto-restart", "failed-before-auto-restart", "auto-restart", "auto-restart-queued":
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (instanceRuntimeStatus, error) {
@@ -32,7 +48,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 	if !instanceIDPattern.MatchString(id) {
 		return result, errInstanceID
 	}
-	output, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState", "--", "minecraft-"+id+".service")
+	output, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-"+id+".service")
 	if err != nil {
 		return result, instanceRuntimeFailure("Systemd instance state is unavailable.")
 	}
@@ -52,15 +68,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 		return result, instanceRuntimeFailure("Generated instance unit is unavailable or invalid.")
 	}
 	switch props["ActiveState"] {
-	case "activating":
-		result.State = "starting"
-		return result, nil
-	case "deactivating":
-		result.State = "stopping"
-		return result, nil
-	case "failed":
-		// Confirm the container is not still running before permitting recovery.
-	case "active", "inactive":
+	case "activating", "deactivating", "failed", "active", "inactive":
 	default:
 		return result, instanceRuntimeFailure("Instance service state is unavailable.")
 	}
@@ -83,6 +91,7 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 		}
 		stateOutput, err := b.command(ctx, "podman", "inspect", "--type", "container", "--format", "{{.State.Status}} {{.State.ExitCode}}", "minecraft-"+id)
 		if err != nil {
+			result.shutdownObservationTransient = true
 			return result, instanceRuntimeFailure("Instance container inspection is unavailable.")
 		}
 		stateFields := strings.Fields(string(stateOutput))
@@ -98,39 +107,54 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 			return result, instanceRuntimeFailure("Instance container inspection is invalid.")
 		}
 	}
+	idle := systemdJobIdle([]byte(props["Job"]), nil)
 	if props["LoadState"] == "not-found" {
-		if containerState != "absent" {
-			return result, instanceRuntimeFailure("Container exists without its configured service.")
+		if containerState != "absent" || !idle {
+			return result, instanceRuntimeFailure("Container or queued job exists without its configured service.")
 		}
 		result.State = "configured"
 		return result, nil
 	}
-	if props["ActiveState"] == "failed" {
-		if containerState == "running" || containerState == "paused" || containerState == "stopping" {
-			return result, instanceRuntimeFailure("Failed service still has a live container.")
+	result.shutdownObservationTransient = containerState == "stopping" || containerState == "removing"
+	result.containerRunning = containerState == "running"
+	quiescent := containerState == "absent" || containerState == "exited" || containerState == "stopped" || containerState == "created"
+	if !quiescent && containerState != "running" && containerState != "paused" && containerState != "starting" && containerState != "stopping" && containerState != "removing" && containerState != "restarting" {
+		return result, instanceRuntimeFailure("Instance container state is invalid.")
+	}
+	switch {
+	case props["ActiveState"] == "deactivating":
+		result.State = "stopping"
+	case instanceRestartPending(props["SubState"]):
+		result.State = "restart_pending"
+	case props["ActiveState"] == "activating":
+		result.State = "starting"
+		result.startPreQuiescent = props["SubState"] == "start-pre" && !idle && quiescent
+	case !idle:
+		result.State = "transitioning"
+	case props["ActiveState"] == "failed":
+		if !quiescent {
+			return result, instanceRuntimeFailure("Failed service still has a live or transitioning container.")
 		}
 		result.State = "failed"
-		switch containerState {
-		case "absent", "exited", "stopped", "created":
-			result.resettableFailure = true
-		}
-		return result, nil
-	}
-	if props["ActiveState"] == "active" {
-		if containerState != "running" {
-			result.State = "failed"
-		} else {
+		result.resettableFailure = true
+	case props["ActiveState"] == "active" && !quiescent && containerState != "running":
+		result.State = "transitioning"
+	case props["ActiveState"] == "active":
+		if containerState == "running" {
 			result.State = "running"
+		} else {
+			result.State = "failed"
+			result.shutdownObservationTransient = result.shutdownObservationTransient ||
+				containerState == "absent" || containerState == "exited" || containerState == "stopped"
 		}
-	} else {
-		switch containerState {
-		case "absent", "exited", "stopped", "created":
-			result.State = "stopped"
-			if containerState == "exited" && containerExit != 0 {
-				result.State = "failed"
-			}
-		default:
-			return result, instanceRuntimeFailure("Container state disagrees with the stopped service.")
+	case !quiescent:
+		return result, instanceRuntimeFailure("Container state disagrees with the stopped service.")
+	default:
+		result.State = "stopped"
+		if containerState == "exited" && containerExit != 0 {
+			result.State = "failed"
+			result.inactiveFailure = true
+			result.shutdownObservationTransient = true
 		}
 	}
 	return result, nil
@@ -289,8 +313,8 @@ func (b *instanceRuntimeBackend) actionWithWarnings(ctx context.Context, id, act
 	return b.actionWithVerifiedRecordWarnings(ctx, record, action, warnings)
 }
 
-// Retirement callers must prove their exact durable intent before sharing the
-// normal player checks and graceful shutdown path.
+// Callers must verify committed runtime evidence before sharing the normal
+// player checks and graceful shutdown path.
 func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Context, record instanceRuntimeRecord, action string, warnings bool) error {
 	id := record.Runtime.ID
 	var err error
@@ -301,28 +325,42 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 	if err != nil {
 		return err
 	}
+	return b.actionWithObservedRecordWarnings(ctx, record, state, action, warnings, nil)
+}
+
+// Delete supplies a final pre-stop check. Requery a previously empty server
+// after that check, and require a clean shutdown before retiring world data.
+func (b *instanceRuntimeBackend) actionWithObservedRecordWarnings(ctx context.Context, record instanceRuntimeRecord, state instanceRuntimeStatus, action string, warnings bool, beforeStop func() error) error {
+	return b.actionWithObservedRecordShutdown(ctx, record, state, action, warnings, beforeStop, false)
+}
+
+func (b *instanceRuntimeBackend) actionWithObservedRecordShutdown(ctx context.Context, record instanceRuntimeRecord, state instanceRuntimeStatus, action string, warnings bool, beforeStop func() error, reset bool) error {
+	id := record.Runtime.ID
+	var err error
 	var players instancePlayers
 	if (action == "stop" || action == "restart") && state.State == "running" {
-		if record.Runtime.Software == "bedrock" {
-			players, err = b.players(ctx, id)
-			if err != nil {
+		players, err = b.interruptionPlayers(ctx, record, warnings, true)
+		if err != nil {
+			if reset {
+				var confirmation *instancePlayersConfirmation
+				if errors.As(err, &confirmation) {
+					return resetVerification(resetPlayersConfirmation, id)
+				}
+				return resetVerification(resetPlayers, id)
+			}
+			return err
+		}
+		if beforeStop != nil {
+			if err = beforeStop(); err != nil {
 				return err
 			}
-			if players.Online > 0 && !warnings {
-				return &instancePlayersConfirmation{Players: players}
-			}
-		} else {
-			var rawPlayers []byte
-			players, rawPlayers, err = b.waitForJavaPlayersForInterruption(ctx, id)
-			if err != nil {
-				return err
-			}
-			if players.Online > 0 && !warnings {
-				names := instancePlayerListPattern.FindStringSubmatch(normalizeInstanceJavaPlayerList(rawPlayers))[3]
-				return &instancePlayersConfirmation{Players: players, Names: strings.Split(names, ", ")}
+			if players.Online == 0 {
+				players, err = b.interruptionPlayers(ctx, record, warnings, false)
+				if err != nil {
+					return err
+				}
 			}
 		}
-
 	}
 	// Reservation validation is needed before startup, not to refuse a safe
 	// graceful stop that can reduce an existing resource overcommit.
@@ -353,21 +391,28 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 		switch state.State {
 		case "running":
 			if players.Online > 0 {
-				if err = b.stopWithWarnings(ctx, id); err != nil {
+				if err = b.announceShutdown(ctx, id); err != nil {
 					return err
 				}
-			} else {
-				if err = b.stopGracefully(ctx, id); err != nil {
-					return err
+				if beforeStop != nil {
+					if err = beforeStop(); err != nil {
+						return err
+					}
 				}
 			}
-			stopped, err := b.observeRaw(ctx, id)
+			if err = b.stopGracefullyWithRecovery(ctx, id, beforeStop == nil); err != nil {
+				return err
+			}
+			stopped, err := b.observeShutdown(ctx, id)
 			if err != nil || stopped.State != "stopped" {
 				return instanceRuntimeFailure("Instance graceful shutdown could not be confirmed.")
 			}
 		case "failed":
-			if err = b.normalizeStoppedFailure(ctx, state); err != nil {
-				return err
+			nativeBedrock := record.Runtime.Software == "bedrock"
+			if !(nativeBedrock && state.inactiveFailure) {
+				if err = b.normalizeStoppedFailureWithExit(ctx, state, nativeBedrock); err != nil {
+					return err
+				}
 			}
 		case "stopped":
 		default:
@@ -378,10 +423,15 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 		}
 	} else if state.State == "running" {
 		return nil
-	} else if state.State != "stopped" && state.State != "failed" {
+	} else if state.State != "stopped" && !state.resettableFailure && !state.inactiveFailure {
 		return instanceRuntimeFailure("Instance cannot be started in its current state.")
 	}
 	if record.Runtime.Software == "bedrock" {
+		// The lifecycle request owns maintenance. Restart reaches here only
+		// after player checks and confirmed graceful shutdown.
+		if err := b.repairCommittedBedrockBooleans(ctx, record); err != nil {
+			return err
+		}
 		ports, e := holdNativeBedrock(record.Runtime)
 		if e != nil {
 			return e
@@ -412,6 +462,38 @@ func (b *instanceRuntimeBackend) actionWithVerifiedRecordWarnings(ctx context.Co
 	}
 	return nil
 }
+
+func (b *instanceRuntimeBackend) interruptionPlayers(ctx context.Context, record instanceRuntimeRecord, warnings, waitForJava bool) (instancePlayers, error) {
+	id := record.Runtime.ID
+	var players instancePlayers
+	var raw []byte
+	var err error
+	if record.Runtime.Software == "bedrock" {
+		players, err = b.players(ctx, id)
+	} else if waitForJava {
+		players, raw, err = b.waitForJavaPlayersForInterruption(ctx, id)
+	} else {
+		raw, err = b.rcon(ctx, id, "list")
+		if err == nil {
+			players, err = parseInstancePlayers(id, raw)
+		}
+	}
+	if err != nil {
+		return players, err
+	}
+	if players.State != "online" {
+		return players, instanceRuntimeFailure("Player presence cannot be verified; the instance was not interrupted.")
+	}
+	if players.Online > 0 && !warnings {
+		confirmation := &instancePlayersConfirmation{Players: players}
+		if record.Runtime.Software != "bedrock" {
+			names := instancePlayerListPattern.FindStringSubmatch(normalizeInstanceJavaPlayerList(raw))[3]
+			confirmation.Names = strings.Split(names, ", ")
+		}
+		return players, confirmation
+	}
+	return players, nil
+}
 func instanceExitOne(err error) bool {
 	var exit interface{ ExitCode() int }
 	return errors.As(err, &exit) && exit.ExitCode() == 1
@@ -435,6 +517,12 @@ func (b *instanceRuntimeBackend) queryFirewall(ctx context.Context, r instanceFi
 func (b *instanceRuntimeBackend) planFirewall(ctx context.Context, old, next instanceRuntimeRecord) ([]instanceFirewallChange, []instanceFirewallRule, error) {
 	changes := []instanceFirewallChange{}
 	owned := []instanceFirewallRule{}
+	if next.Runtime.MatrixFixture {
+		if len(old.Firewall) != 0 || len(next.Firewall) != 0 {
+			return nil, nil, errInstanceRecovery
+		}
+		return changes, slices.Clone(old.Firewall), nil
+	}
 	output, err := b.command(ctx, "firewall-cmd", "--get-default-zone")
 	zone := strings.TrimSpace(string(output))
 	if err != nil || !instanceFirewallZonePattern.MatchString(zone) {
@@ -478,6 +566,10 @@ func (b *instanceRuntimeBackend) planFirewall(ctx context.Context, old, next ins
 				owned = append(owned, rule)
 			}
 		}
+	}
+	// Keep the exact committed encoding when ownership was and remains empty.
+	if len(old.Firewall) == 0 && len(owned) == 0 {
+		owned = slices.Clone(old.Firewall)
 	}
 	return changes, owned, nil
 }
@@ -525,6 +617,15 @@ func (b *instanceRuntimeBackend) create(ctx context.Context, c minecraftInstance
 // Setup records the generated identity before registration. Both entry points
 // use exactly the same validation, publication and activation transaction.
 func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftInstanceRuntimeConfig, name string, snapshot minecraftInstanceRuntimeContext, track func(instanceRuntimeRecord) error) (string, error) {
+	c.ID = ""
+	return b.createTrackedCandidate(ctx, c, name, snapshot, track)
+}
+
+func (b *instanceRuntimeBackend) createTrackedCandidate(ctx context.Context, c minecraftInstanceRuntimeConfig, name string, snapshot minecraftInstanceRuntimeContext, track func(instanceRuntimeRecord) error) (_ string, result error) {
+	stage := matrixFixtureOwnership
+	if c.MatrixFixture {
+		defer func() { result = wrapSwitchMatrixFixtureError(stage, result) }()
+	}
 	if err := b.requireNoStartOver(); err != nil {
 		return "", err
 	}
@@ -546,16 +647,21 @@ func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftI
 			return "", errInstanceRecovery
 		}
 	}
+	stage = matrixFixtureConfiguration
 	if len(records) > 0 {
 		if _, err = b.render(snapshot, records); err != nil {
 			return "", err
 		}
 	}
-	var entropy [6]byte
-	if _, err = io.ReadFull(rand.Reader, entropy[:]); err != nil {
-		return "", err
+	if c.ID == "" {
+		var entropy [6]byte
+		if _, err = io.ReadFull(rand.Reader, entropy[:]); err != nil {
+			return "", err
+		}
+		c.ID = "jv-" + hex.EncodeToString(entropy[:])
+	} else if track == nil || !instanceIDPattern.MatchString(c.ID) {
+		return "", errInstanceID
 	}
-	c.ID = "jv-" + hex.EncodeToString(entropy[:])
 	if c.Software == "bedrock" {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -577,9 +683,11 @@ func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftI
 	if _, err = b.renderCandidate(snapshot, candidates, c.ID); err != nil {
 		return "", err
 	}
+	stage = matrixFixtureStorage
 	if err = b.storage(ctx, "preflight-new", next); err != nil {
 		return "", err
 	}
+	stage = matrixFixtureSoftware
 	if c.Software == "bedrock" {
 		if err = b.validateNewNativeBedrock(ctx, c); err != nil {
 			return "", err
@@ -591,6 +699,7 @@ func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftI
 	if err = b.validateSoftware(ctx, c); err != nil {
 		return "", err
 	}
+	stage = matrixFixturePorts
 	if c.Software == "bedrock" {
 		ports, e := holdNativeBedrock(c)
 		if e != nil {
@@ -605,6 +714,7 @@ func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftI
 	for _, l := range held {
 		l.Close()
 	}
+	stage = matrixFixtureOwnership
 	if track != nil {
 		if err = track(next); err != nil {
 			return "", err
@@ -615,6 +725,7 @@ func (b *instanceRuntimeBackend) createTracked(ctx context.Context, c minecraftI
 		return "", err
 	}
 	id := registered.ID
+	stage = matrixFixturePublication
 	root, err := b.privateDirectory(b.root, true)
 	if err != nil {
 		return id, instanceRuntimeFailure("Instance was registered but runtime configuration could not be persisted.")

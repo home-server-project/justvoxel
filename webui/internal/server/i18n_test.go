@@ -88,16 +88,21 @@ func TestWebUILanguageSelection(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct{ accept, want string }{
-		{"en-GB", "en"}, {"fr-CA", "fr-CA"}, {"fr", "fr-CA"}, {"fr-FR", "fr-CA"},
+		{"en-GB", "en"},
+		{"fr", "fr-CA"}, {"fr-CA", "fr-CA"}, {"fr-CA-x-example", "fr-CA"},
+		{"fr-FR", "fr-FR"}, {"fr-FR-x-example", "fr-FR"}, {"fr-BE", "fr-CA"},
 		{"de", "de"}, {"de-DE", "de"}, {"pl-PL", "pl"}, {"uk-UA", "uk"}, {"ru-RU", "ru"},
 		{"pt-BR", "pt-BR"}, {"pt", "pt-BR"}, {"pt-PT", "pt-BR"},
-		{"es-419", "es-419"}, {"es-MX", "es-419"}, {"es-AR", "es-419"},
+		{"es", "es-419"}, {"es-419", "es-419"}, {"es-MX", "es-419"}, {"es-AR", "es-419"},
+		{"es-CO", "es-419"}, {"es-CL", "es-419"}, {"es-ES", "es-ES"}, {"es-ES-x-example", "es-ES"},
 		{"zh", "zh-Hans"}, {"zh-Hans", "zh-Hans"}, {"zh-Hans-CN", "zh-Hans"},
 		{"zh-CN", "zh-Hans"}, {"zh-SG", "zh-Hans"},
-		{"zh-Hant", "en"}, {"zh-Hant-CN", "en"}, {"zh-TW", "en"}, {"zh-HK", "en"}, {"zh-MO", "en"},
-		{"ja", "en"}, {"ko", "en"},
-		{"zh-TW,en;q=0.8", "en"}, {"zh-Hant,de;q=0.8", "de"},
-		{"ja,de;q=0.8", "de"}, {"ko,fr-CA;q=0.8", "fr-CA"},
+		{"zh-Hant", "zh-Hant"}, {"zh-Hant-CN", "zh-Hant"}, {"zh-TW", "zh-Hant"},
+		{"zh-HK", "zh-Hant"}, {"zh-MO", "zh-Hant"}, {"zh-MY", "en"},
+		{"it-IT", "it"}, {"nl-NL", "nl"}, {"sv-SE", "sv"}, {"nb-NO", "nb"}, {"no-NO", "nb"},
+		{"da-DK", "da"}, {"tr-TR", "tr"}, {"id-ID", "id"}, {"ja-JP", "ja"}, {"ko-KR", "ko"},
+		{"nn-NO", "en"}, {"nn-NO,da-DK;q=0.7,nb-NO;q=0.5", "da"},
+		{"es-MX;q=0.4,nn-NO;q=0.9,zh-TW;q=0.7,fr-FR;q=0.6", "zh-Hant"},
 		{"de;q=0.4,pl;q=0.7,zh-Hans;q=0.9", "zh-Hans"}, {"uk;q=0.8,ru;q=0.8", "uk"},
 		{"en;q=0.4,fr-CA;q=0.9", "fr-CA"}, {"fr;q=0,en;q=1", "en"},
 		{"fr;q=bogus", "en"}, {"fr;q=NaN", "en"}, {"de,pt;q=1.01", "en"},
@@ -111,13 +116,16 @@ func TestWebUILanguageSelection(t *testing.T) {
 			}
 		})
 	}
-	for _, alias := range []string{"invalid", "fr-ca", "fr", "de-DE", "pl-PL", "pt", "es-MX", "uk-UA", "ru-RU", "zh", "zh-CN", "zh-hans", "zh-Hant", "ja", "ko"} {
+	for _, alias := range []string{
+		"invalid", "fr-ca", "fr-fr", "fr", "de-DE", "pl-PL", "pt", "es", "es-MX", "es-es",
+		"uk-UA", "ru-RU", "zh", "zh-CN", "zh-hans", "zh-hant", "zh-TW", "no", "no-NO", "nn-NO", "ja-JP", "ko-KR",
+	} {
 		t.Run("invalid cookie/"+alias, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "/login", nil)
-			r.Header.Set("Accept-Language", "fr-CA")
+			r.Header.Set("Accept-Language", "de")
 			r.AddCookie(&http.Cookie{Name: languageCookie, Value: alias})
-			if got := requestLocale(r); got != "en" || supportedLocale(alias) {
-				t.Fatalf("invalid cookie %q: got %s", alias, got)
+			if got := requestLocale(r); got != "de" || supportedLocale(alias) {
+				t.Fatalf("invalid cookie %q: got %s, want browser locale de", alias, got)
 			}
 		})
 	}
@@ -173,11 +181,11 @@ func assertLanguageDialog(t *testing.T, body, locale, returnPath string) {
 	t.Helper()
 	dialog := regexp.MustCompile(`(?s)<dialog[^>]*id="language-picker"[^>]*>.*?</dialog>`).FindString(body)
 	for _, want := range []string{
-		`class="system-action-dialog language-dialog"`,
+		`class="jv-popup language-dialog"`,
 		`aria-labelledby="language-heading"`,
-		`<div class="system-action-dialog-content">`,
-		`<h2 id="language-heading" class="language-dialog-title system-action-dialog-title"><span class="eyebrow">JUSTVOXEL</span><span aria-hidden="true">·</span><span>` + html.EscapeString(catalogs[locale]["language.choose"]) + `</span></h2>`,
-		`<form method="post" action="/language">`,
+		`<div class="jv-popup-body">`,
+		`<div class="jv-popup-heading"><p class="eyebrow">JustVoxel</p><h2 id="language-heading">` + html.EscapeString(catalogs[locale]["language.choose"]) + `</h2></div>`,
+		`<form class="jv-popup-card" method="post" action="/language">`,
 		`<input type="hidden" name="return" value="` + html.EscapeString(returnPath) + `">`,
 		`<select name="language" aria-label="` + html.EscapeString(catalogs[locale]["language.choose"]) + `">`,
 	} {
@@ -185,27 +193,40 @@ func assertLanguageDialog(t *testing.T, body, locale, returnPath string) {
 			t.Fatalf("language dialog missing %q", want)
 		}
 	}
-	if strings.Count(dialog, "<select ") != 1 || strings.Count(dialog, "<option ") != 9 || strings.Count(dialog, " selected") != 1 {
-		t.Fatal("language picker must have one select, nine options and one selected locale")
+	if strings.Count(dialog, "<select") != 1 || strings.Count(dialog, "<option") != 21 || strings.Count(dialog, " selected") != 1 {
+		t.Fatal("language picker must have one select, 21 options and one selected locale")
 	}
-	groups := regexp.MustCompile(`(?s)<optgroup label="([^"]*)">(.*?)</optgroup>`).FindAllStringSubmatch(dialog, -1)
+	selector := regexp.MustCompile(`(?s)<select [^>]*>.*?</select>`).FindString(dialog)
+	if strings.Contains(selector, "<hr") {
+		t.Fatal("language picker contains an unexpected horizontal separator")
+	}
+	groups := regexp.MustCompile(`(?s)<optgroup label="──── ([^"]*) ────">(.*?)</optgroup>`).FindAllStringSubmatch(selector, -1)
 	wantGroups := []struct {
 		key, english string
 		options      []languageOption
 	}{
 		{"language.latin", "Latin", []languageOption{
-			{"en", "English"}, {"fr-CA", "Français (Canada)"}, {"de", "Deutsch"},
-			{"pl", "Polski"}, {"pt-BR", "Português (Brasil)"}, {"es-419", "Español (Latinoamérica)"},
+			{"en", "English"}, {"fr-CA", "Français (Canada)"}, {"fr-FR", "Français (France)"},
+			{"de", "Deutsch"}, {"pl", "Polski"}, {"pt-BR", "Português (Brasil)"},
+			{"es-419", "Español (Latinoamérica)"}, {"es-ES", "Español (España)"},
+			{"it", "Italiano"}, {"nl", "Nederlands"}, {"sv", "Svenska"}, {"nb", "Norsk Bokmål"},
+			{"da", "Dansk"}, {"tr", "Türkçe"}, {"id", "Bahasa Indonesia"},
 		}},
 		{"language.cyrillic", "Cyrillic", []languageOption{{"uk", "Українська"}, {"ru", "Русский"}}},
-		{"language.eastasian", "East Asian", []languageOption{{"zh-Hans", "简体中文"}}},
+		{"language.eastasian", "East Asian", []languageOption{
+			{"zh-Hans", "简体中文"}, {"zh-Hant", "繁體中文"}, {"ja", "日本語"}, {"ko", "한국어"},
+		}},
 	}
 	if len(groups) != len(wantGroups) || strings.Count(dialog, "<optgroup") != len(wantGroups) {
 		t.Fatal("language picker must have exactly three optgroups")
 	}
 	optionPattern := regexp.MustCompile(`<option [^>]*>[^<]*</option>`)
 	for i, group := range wantGroups {
-		if catalogs["en"][group.key] != group.english || groups[i][1] != html.EscapeString(catalogs[locale][group.key]) {
+		name := catalogs[locale][group.key]
+		if name == "" || strings.Contains(name, "─") || strings.TrimSpace(name) != name {
+			t.Fatalf("%s: expected a clean catalog name for %s, got %q", locale, group.key, name)
+		}
+		if catalogs["en"][group.key] != group.english || groups[i][1] != html.EscapeString(name) {
 			t.Fatalf("%s: wrong label for %s: %q", locale, group.key, groups[i][1])
 		}
 		options := optionPattern.FindAllString(groups[i][2], -1)
@@ -223,13 +244,8 @@ func assertLanguageDialog(t *testing.T, body, locale, returnPath string) {
 			}
 		}
 	}
-	for _, excluded := range []string{`value="ja"`, `value="ko"`, `value="zh-Hant"`, "日本語", "한국어", "Japanese", "Korean", "繁體中文"} {
-		if strings.Contains(dialog, excluded) {
-			t.Fatalf("unsupported language in dialog: %q", excluded)
-		}
-	}
-	actions := regexp.MustCompile(`(?s)<div class="action-row">(.*?)</div>`).FindString(dialog)
-	cancel := `<button class="secondary" type="button" data-language-close>` + html.EscapeString(catalogs[locale]["ui.19766ed6ccb2"]) + `</button>`
+	actions := regexp.MustCompile(`(?s)<div class="action-row jv-popup-actions">(.*?)</div>`).FindString(dialog)
+	cancel := `<button class="secondary" type="button" data-popup-dismiss data-language-close>` + html.EscapeString(catalogs[locale]["ui.19766ed6ccb2"]) + `</button>`
 	apply := `<button type="submit">` + html.EscapeString(catalogs[locale]["ui.31e392d1c037"]) + `</button>`
 	if !strings.Contains(actions, cancel) || !strings.Contains(actions, apply) || strings.Index(actions, cancel) > strings.Index(actions, apply) {
 		t.Fatal("language actions must be secondary Cancel followed by primary Apply")
@@ -252,13 +268,9 @@ func TestLanguageDialogUsesCompactSharedStyles(t *testing.T) {
 	}
 	css := string(data)
 	for _, want := range []string{
-		`.language-dialog{width:max-content;max-width:calc(100% - 2rem)}`,
-		`.system-action-dialog{width:min(470px,calc(100% - 2rem));padding:0;`,
-		`.system-action-dialog-content{padding:1.4rem}`,
-		`.system-action-dialog .action-row{justify-content:flex-end}`,
-		`.system-action-dialog .system-action-dialog-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:.32rem;margin:0;font-size:.98rem;line-height:normal}`,
-		`.system-action-dialog-title .eyebrow{margin:0;font-size:.68rem;font-weight:400;white-space:nowrap}`,
-		`.language-dialog-field{margin-top:1rem}`,
+		`.jv-popup[data-language-dialog], .jv-popup.plugins-curseforge-panel { --jv-popup-width: 470px; }`,
+		`.jv-popup .jv-popup-heading {`,
+		`.jv-popup .jv-popup-actions {`,
 		`.language-dialog select{width:100%;max-width:100%;margin-top:0}`,
 	} {
 		if !strings.Contains(css, want) {
@@ -297,7 +309,10 @@ const dialog = {
     if (selector === 'form') return form;
     throw new Error("unexpected selector: " + selector);
   },
-  showModal() { opens++; }, close() { closes++; }
+  isConnected: true,
+  addEventListener() {},
+  matches(selector) { return selector === ":modal" && this.open; },
+  showModal() { opens++; this.open = true; }, close() { closes++; this.open = false; }
 };
 const context = {
   justVoxelLanguage: {messages: {}, source: {}},
@@ -416,7 +431,7 @@ func TestLanguagePreferenceBeforeLoginAndSafeReturn(t *testing.T) {
 				t.Fatalf("valid manual locale %q rejected", locale)
 			}
 		}
-		for _, alias := range []string{"fr", "de-DE", "pt", "es-MX", "zh-CN", "zh-hans", "zh-Hant", "ja", "ko"} {
+		for _, alias := range []string{"fr", "fr-fr", "de-DE", "pt", "es", "es-MX", "zh-CN", "zh-hans", "zh-hant", "zh-TW", "no", "ja-JP", "ko-KR"} {
 			form := url.Values{"language": {alias}}
 			request := httptest.NewRequest("POST", "/language", strings.NewReader(form.Encode()))
 			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -686,13 +701,13 @@ func TestLocalizedServerPresentationKeepsOpaqueValuesAndCanonicalState(t *testin
 	response := httptest.NewRecorder()
 	writer := &localeWriter{ResponseWriter: response, locale: "fr-CA"}
 	data := minecraftServersPageData{Configured: true, Servers: []minecraftServerSummary{{
-		Name: "Plugins", ContextID: "jv-example1", Software: "Close", Version: "Delete", State: "Stopped", StateClass: "danger",
+		Name: "Plugins", ContextID: "jv-example1", Software: "Close", Version: "Delete", State: "Stopped", RuntimeState: "stopped", StateClass: "danger",
 	}}}
 	if err := app.executeTemplate(writer, "minecraft_servers.html", data); err != nil {
 		t.Fatal(err)
 	}
 	body := response.Body.String()
-	for _, want := range []string{`data-server-name="Plugins"`, `<h2>Plugins</h2>`, `<span>Close · Delete</span>`, `data-server-id="jv-example1"`, `data-server-state="Stopped"`, `>` + translate("fr-CA", sourceKeys["Stopped"]) + `</strong>`} {
+	for _, want := range []string{`data-server-name="Plugins"`, `<h2>Plugins</h2>`, `<span>Close · Delete</span>`, `data-server-id="jv-example1"`, `data-server-state="stopped"`, `>` + translate("fr-CA", sourceKeys["Stopped"]) + `</strong>`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("lost external value or canonical state: %s", want)
 		}

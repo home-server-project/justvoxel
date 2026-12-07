@@ -191,8 +191,27 @@ func TestMigrationWorkspaceApplyRedirectRendersCanonicalProgress(t *testing.T) {
 	submission := js[submit : submit+click]
 	responseText := strings.Index(submission, `const responseMarkup = await response.text();`)
 	renderResponse := strings.Index(submission, `renderMigrationMarkup(responseMarkup, response.url || action.pathname);`)
-	if responseText < 0 || renderResponse <= responseText || !strings.Contains(submission[responseText:renderResponse], `if (selection !== globalThis.justVoxelSelectionGeneration.migration) return;`) {
+	if responseText < 0 || renderResponse <= responseText || !strings.Contains(submission[responseText:renderResponse], `if (!isCurrentSubmit()) return;`) {
 		t.Fatal("Migration submission must reject old-server responses before rendering canonical progress")
+	}
+	if !strings.Contains(submission[:responseText], `const isCurrentSubmit = () => migrationSubmitController === submitController && isCurrentRoot();`) {
+		t.Fatal("Migration submission guard must require the active submit controller and current root")
+	}
+	rootGuard := regexp.MustCompile(`content\.replaceChildren\(root\);\s+migrationRootSelection = selection;\s+` +
+		`const isCurrentRoot = \(\) => migrationDialog\.open && root\.parentElement === content &&\s+` +
+		`migrationRootSelection === selection && selection\.generation === globalThis\.justVoxelSelectionGeneration\.migration;`)
+	if !strings.Contains(js[render:submit], `const selection = { root, generation: globalThis.justVoxelSelectionGeneration.migration };`) || !rootGuard.MatchString(js[render:submit]) {
+		t.Fatal("Migration root guard must require ownership of the active root and selection generation")
+	}
+	selectionListener := regexp.MustCompile(`window\.addEventListener\("justvoxel:server-selection-changed", \(event\) => \{\s+` +
+		`if \(event\.detail\?\.workspace !== "migration"\) return;\s+` +
+		`const serverId = event\.detail\.serverId;\s+const selection = migrationRootSelection;\s+` +
+		`if \(selection && selection\.root\.parentElement === content &&\s+` +
+		`validServerID\(serverId\) && serverId === selection\.root\.dataset\.serverId\) \{\s+` +
+		`selection\.generation = globalThis\.justVoxelSelectionGeneration\.migration;\s+return;\s+\}\s+` +
+		`migrationRootSelection = null;`)
+	if !selectionListener.MatchString(js[submit:]) {
+		t.Fatal("Only a valid same-server Migration event may rebase the rendered root. Other Migration selections must detach it.")
 	}
 	locationStart := strings.Index(js, "const updateMigrationLocation =")
 	locationEnd := strings.Index(js, "const setMigrationBusy =")
@@ -260,7 +279,7 @@ func TestMigrationWorkspaceExplicitURLStateContract(t *testing.T) {
 		`const destination = new URLSearchParams(window.location.search);`,
 		`const requestedMigrationOperation = migrationRequested ? destination.get("operation") : "";`,
 		`const requestedMigrationTab = migrationRequested ? destination.get("tab") : "";`,
-		`loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation))`,
+		`loadMigration("/workspace/migration/progress/" + encodeURIComponent(requestedMigrationOperation), false, isCurrent)`,
 		`currentTab = requestedMigrationTab;`,
 		`if (!migrationRequested && !readWorkspaceWindowState("migration").open) return;`,
 		`"X-JustVoxel-Migration-Fragment": "1"`,
@@ -281,6 +300,13 @@ func TestMigrationWorkspaceExplicitURLStateContract(t *testing.T) {
 }
 
 func TestMigrationWorkspaceImportAttentionActionsAndResolvedNavigation(t *testing.T) {
+	markup, err := assets.ReadFile("templates/migration_workspace_progress.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(markup), `{{if eq .Operation.OperationType "migration_export" "migration_import"}}{{t "ui.11a6767d5674"}}`) {
+		t.Fatal("Import and Export must share the existing localized Done label")
+	}
 	backAnchor := regexp.MustCompile(`<a\b[^>]*\bid="server-migration-back-link"[^>]*>Back</a>`)
 	hiddenAttribute := regexp.MustCompile(`\shidden(?:\s|>)`)
 	for _, surface := range []string{"workspace"} {
@@ -311,9 +337,9 @@ func TestMigrationWorkspaceImportAttentionActionsAndResolvedNavigation(t *testin
 						t.Fatalf("progress navigation still labelled Server Migration: %s", body)
 					}
 					if state == "succeeded" {
-						dashboardLink := regexp.MustCompile(`<a\b[^>]*\bid="server-migration-dashboard-link"[^>]*>Open dashboard</a>`).FindString(body)
-						if !migrationMarkupHasURL(dashboardLink, "/", "", "", "") || hiddenAttribute.MatchString(dashboardLink) {
-							t.Fatalf("succeeded progress missing visible dashboard action: %s", body)
+						dashboardLink := regexp.MustCompile(`<a\b[^>]*\bid="server-migration-dashboard-link"[^>]*>Done</a>`).FindString(body)
+						if !strings.Contains(dashboardLink, "data-migration-open-dashboard") || !migrationMarkupHasURL(dashboardLink, "/", "", "", "") || hiddenAttribute.MatchString(dashboardLink) {
+							t.Fatalf("succeeded progress missing visible Done action to the selected server dashboard: %s", body)
 						}
 					}
 					if state == "needs_attention" {
@@ -325,6 +351,26 @@ func TestMigrationWorkspaceImportAttentionActionsAndResolvedNavigation(t *testin
 				})
 			}
 		})
+	}
+}
+
+func TestMigrationSMBPasswordDialogUsesCompactActionButtons(t *testing.T) {
+	script, err := assets.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptClass := regexp.MustCompile(`const requestMigrationSMBPassword = [^\n]+\n\s+const dialog = document\.createElement\("dialog"\);\s+dialog\.className = "jv-popup migration-smb-password-dialog";`)
+	if !promptClass.Match(script) {
+		t.Fatal("transient SMB password prompt is missing its dedicated dialog class")
+	}
+
+	styles, err := assets.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "jvPopupFrame(shell,") ||
+		!regexp.MustCompile(`\.jv-popup :is\(button[^{}]+\{[^}]*min-height: 34px;`).Match(styles) {
+		t.Fatal("the transient SMB password dialog must use the shared compact popup actions")
 	}
 }
 
@@ -504,7 +550,7 @@ func TestMigrationWorkspaceExportTerminalDoneAndLogLinks(t *testing.T) {
 				t.Fatalf("progress = %d: %s", page.Code, body)
 			}
 			done := doneAnchor.FindString(body)
-			if done == "" || !migrationMarkupHasURL(done, "/", "migration", "export", "") || hiddenAttribute.MatchString(done) == (state == "succeeded") {
+			if strings.Contains(done, "data-migration-open-dashboard") || !migrationMarkupHasURL(done, "/", "migration", "export", "") || hiddenAttribute.MatchString(done) == (state == "succeeded") {
 				t.Fatalf("Export Done action incorrect for %s: %s", state, done)
 			}
 			if strings.Contains(body, ">Open dashboard</a>") {

@@ -195,7 +195,7 @@ test('closing an untouched Terminal workspace does not stop a service', async ()
 
 function workspaceBrowser({username='voxel',role='administrator',pending=false,savedOpen=false,stored=null,readFails=false,writeFails=false,ready=true}={}) {
   const elements = new Map();
-  for (const name of ['frame','state','retry','open','close','refresh','settings-toggle','font-size','background','settings-error','settings-reset','settings-apply']) elements.set(`[data-terminal-${name}]`, new Element());
+  for (const name of ['frame','state','retry','open','close','refresh','settings-toggle','font-size','background','settings-error','settings-dismiss','settings-reset','settings-apply']) elements.set(`[data-terminal-${name}]`, new Element());
   const dialog = {open:false,querySelector:selector=>elements.get(selector)};
   const settings = {open:false,querySelector:selector=>elements.get(selector),
     showModal(){this.open=true;},close(){this.open=false;},cancel(){this.open=false;}};
@@ -303,7 +303,7 @@ test('restore waits for identity and only the primary voxel administrator can re
 
 test('Terminal appearance uses a separate compact dialog with exactly the approved options and actions', () => {
   const markup=header.match(/<dialog[^>]*data-terminal-settings-dialog[\s\S]*?<\/dialog>/)[0];
-  assert.match(markup, /class="system-action-dialog"/);
+  assert.match(markup, /class="jv-popup"/);
   assert.match(markup, /<p class="eyebrow">Terminal<\/p>/);
   assert.match(markup, /<h2 id="terminal-settings-title">Terminal appearance<\/h2>/);
   const selects=[...markup.matchAll(/<label>([^<]+)\s*<select[^>]*>([\s\S]*?)<\/select>\s*<\/label>/g)];
@@ -313,10 +313,14 @@ test('Terminal appearance uses a separate compact dialog with exactly the approv
   assert.deepEqual(options(selects[1][2]), [['','Default'],['black','Black'],['dark-gray','Dark gray']]);
   assert.equal([...markup.matchAll(/<select\b/g)].length,2);
   assert.match(markup, /class="muted compact">Applying appearance settings reconnects the Terminal\.<\/p>/);
-  const buttons=[...markup.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map(match=>match[0]);
-  assert.equal(buttons.length,2);
+  assert.equal([...markup.matchAll(/<button\b/g)].length,3);
+  const footer=markup.match(/<div class="action-row jv-popup-actions">([\s\S]*?)<\/div>/);
+  assert.ok(footer);
+  const buttons=[...footer[1].matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map(match=>match[0]);
+  assert.equal(buttons.length,3);
   assert.match(buttons[0], /class="secondary"[^>]*data-terminal-settings-reset>Reset defaults<\/button>/);
-  assert.match(buttons[1], /data-terminal-settings-apply>Apply<\/button>/);
+  assert.match(buttons[1], /class="secondary"[^>]*data-popup-dismiss data-terminal-settings-dismiss>Cancel<\/button>/);
+  assert.match(buttons[2], /data-terminal-settings-apply>Apply<\/button>/);
 });
 
 test('validated browser appearance builds only the approved native ttyd query options', async () => {

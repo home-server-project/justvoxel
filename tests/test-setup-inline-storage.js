@@ -8,6 +8,29 @@ const selectionSource = fs.readFileSync(path.join(base, 'setup-storage.js'), 'ut
 const actionSource = fs.readFileSync(path.join(base, 'setup-storage-actions.js'), 'utf8');
 const browserSource = fs.readFileSync(path.join(base, 'storage-browser.js'), 'utf8');
 const storageMarkup = fs.readFileSync(path.join(base, '../templates/storage_browser.html'), 'utf8');
+const storageCSS = fs.readFileSync(path.join(base, 'storage-browser.css'), 'utf8');
+const component = name => storageMarkup.split('{{define "' + name + '"}}')[1].split('{{end}}')[0];
+
+for (const [name, menu, close] of [
+  ['storage_partition_operation', 'data-storage-action-menu', 'data-storage-detail-close'],
+  ['storage_free_operation', 'data-storage-free-action-menu', 'data-storage-free-detail-close'],
+]) {
+  const markup = component(name);
+  const footer = markup.split('<div class="action-row storage-detail-footer jv-popup-actions">')[1];
+  assert.ok(footer, name);
+  assert.match(footer, new RegExp('<details[^>]* ' + menu + '>'));
+  assert.match(footer, new RegExp('</details>\\s*</div>\\s*<button[^>]* data-popup-dismiss ' + close + '>[^<]*</button>\\s*</div>'));
+  for (const selector of ['jv-popup-actions', menu, close]) {
+    assert.equal(markup.match(new RegExp('\\b' + selector + '\\b', 'g')).length, 1, name + ' ' + selector);
+  }
+}
+assert.match(storageCSS, /\.jv-popup \.storage-detail-footer\{[^}]*flex-wrap:nowrap/);
+// Guard the sizing rules for expanded reviews and the fallback for short viewports.
+assert.match(storageCSS, /dialog\.jv-popup\.storage-action-dialog\{--jv-popup-width:760px\}/);
+assert.match(storageCSS, /dialog\.jv-popup:is\(\.storage-detail-dialog,\.storage-action-dialog\)\[open\]\{display:block;overflow:auto/);
+assert.match(storageCSS, /\.jv-popup:is\(\.storage-detail-dialog,\.storage-action-dialog\) \.jv-popup-body\{overflow:visible\}/);
+assert.match(storageCSS, /@media\(min-width:700px\)\{\s*\.storage-action-dialog :is\(dl\.storage-action-review,\.storage-action-review>dl\)\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+
 class Node {
   constructor(dataset = {}, value = '') {
     this.dataset = dataset; this.value = value; this.checked = false; this.hidden = false;
@@ -15,6 +38,7 @@ class Node {
     this.children = []; this.events = {}; this.one = {}; this.many = {}; this.attributes = {};
     this.classes = new Set();
     this.classList = {
+      add: (...names) => names.forEach(name => this.classes.add(name)),
       contains: name => this.classes.has(name),
       toggle: (name, force = !this.classes.has(name)) => {
         if (force) this.classes.add(name);
@@ -40,6 +64,11 @@ class Node {
   hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); }
   scrollIntoView() { throw new Error('Wizard must not scroll to reveal controls'); } focus() { this.focused = true; } remove() {}
   after(node) {this.following = node;}
+  before(node) {
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 0, node);
+    node.parentElement = this.parentElement;
+  }
   closest(s) {
     if (s === '[data-storage-partitions]') return this.diskGroup;
     if (s === '[data-storage-workspace-dialog]') return this.workspace || null;
@@ -132,7 +161,7 @@ function wizardFixture(basePath, kind, controlCenter = false, largeInventory = f
       ['storage_partition_action_review', 'data-storage-action-dialog'],
     ];
     for (const [name, attr] of components) {
-      const block = storageMarkup.split('{{define "' + name + '"}}')[1].split('{{end}}')[0];
+      const block = component(name);
       const container = new Node();
       container.tag = 'dialog';
       f.one['[' + attr + ']'] = container;
@@ -146,6 +175,18 @@ function wizardFixture(basePath, kind, controlCenter = false, largeInventory = f
           (f.many[selector] ||= []).push(node);
         }
       }
+    }
+    const detailFooter = new Node(), freeFooter = new Node();
+    const detailBody = new Node();
+    f.one['[data-storage-detail-dialog]'].one['.jv-popup-body'] = detailBody;
+    const detailActions = f.one['[data-storage-detail-actions]'];
+    detailActions.append(f.one['[data-storage-action-menu]']);
+    detailFooter.append(detailActions, f.one['[data-storage-detail-close]']);
+    freeFooter.append(f.one['[data-storage-free-action-menu]'], f.one['[data-storage-free-detail-close]']);
+    for (const footer of [detailFooter, freeFooter]) {
+      const close = footer.children.at(-1);
+      close.parentElement = footer;
+      close.hidden = false;
     }
     f.one['[data-storage-action-menu]'].one['.storage-action-menu-popover'] = new Node();
     f.one['[data-setup-inventory-error]'] = new Node();
@@ -195,7 +236,8 @@ function wizardFixture(basePath, kind, controlCenter = false, largeInventory = f
     vm.runInContext(selectionSource, context);
   }
   const get = key => current.one['[data-storage-' + key + ']'];
-  return {context, get, requests, workspaceRefreshes: () => workspaceRefreshes, statusFailure(value, device = '') {statusError = value; statusErrorDevice = device;}, applyFailure(value) {applyError = value;}, refreshFailure(value) {refreshFails = value;}, form: () => current, deny(value) {deny = value;}, status(value) {status = {device: "/dev/vdb1", uuid: "uuid-/dev/vdb1", mount_point: "/srv/vdb1", ...value};}, changedUUID() {current.many['[data-setup-existing-partition], [data-setup-backup-existing]'][0].dataset.uuid = 'old-uuid';}, diskChanged() {current.many['[data-storage-disk]'][0].dataset.diskIdentity = 'old-disk';}};
+  const choice = () => get('detail-close').parentElement.children.find(node => Object.hasOwn(node.dataset, 'setupPartitionSelect'));
+  return {context, get, choice, requests, workspaceRefreshes: () => workspaceRefreshes, statusFailure(value, device = '') {statusError = value; statusErrorDevice = device;}, applyFailure(value) {applyError = value;}, refreshFailure(value) {refreshFails = value;}, form: () => current, deny(value) {deny = value;}, status(value) {status = {device: "/dev/vdb1", uuid: "uuid-/dev/vdb1", mount_point: "/srv/vdb1", ...value};}, changedUUID() {current.many['[data-setup-existing-partition], [data-setup-backup-existing]'][0].dataset.uuid = 'old-uuid';}, diskChanged() {current.many['[data-storage-disk]'][0].dataset.diskIdentity = 'old-disk';}};
 }
 const settle = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
 function assertPartitionSelection(card, selected) {
@@ -215,9 +257,12 @@ async function verifyWizard(basePath) {
       const card = cards[index];
       f.status({device: card.dataset.device, uuid: card.dataset.uuid, persistence: 'none', mounted: false, mount_point: card.dataset.mountpoint});
       card.click(); await settle();
-      const button = f.get('detail-actions').children[0];
+      const button = f.choice();
       assert.equal(button.textContent, 'Use this partition');
       assert.equal(button.hidden, false);
+      const close = f.get('detail-close');
+      assert.deepEqual(close.parentElement.children, [f.get('detail-actions'), button, close]);
+      assert.deepEqual(f.get('detail-actions').children, [f.get('action-menu')]);
       button.click();
       cards.forEach((candidate, i) => assertPartitionSelection(candidate, i === index));
       assert.equal(f.form().one[`[data-setup-${kind}-device]`].value, card.dataset.device);
@@ -250,8 +295,7 @@ async function verifyWizard(basePath) {
     }
   }
   // Selected colors apply only to selectable Setup cards in both color schemes.
-  const css = fs.readFileSync(path.join(base, 'storage-browser.css'), 'utf8');
-  const selectedRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(match => match[1].includes('.storage-partition-card') && match[1].includes('.is-selected'));
+  const selectedRules = [...storageCSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(match => match[1].includes('.storage-partition-card') && match[1].includes('.is-selected'));
   assert.equal(selectedRules.length, 2);
   for (const [, selectors] of selectedRules) {
     assert.deepEqual(selectors.trim().split(/,\s*/), [
@@ -266,7 +310,7 @@ async function verifyWizard(basePath) {
     for (const protection of ['system', 'readonly']) {
       const f = fixture(kind);
       const card = f.form().many['[data-storage-partition]'][0];
-      const choice = f.get('detail-actions').children[0];
+      const choice = f.choice();
       const device = f.form().one[`[data-setup-${kind}-device]`];
       let selections = 0;
       f.form().addEventListener('setup-destination-select', () => { selections++; });
@@ -296,9 +340,9 @@ async function verifyWizard(basePath) {
     if (kind === 'backup') { f.form().dataset.dataDevice = '/dev/vdb1'; f.form().dataset.dataMount = '/srv/stale'; }
     f.status({persistence: 'justvoxel', mounted: true, current_mount_point: '/var/mnt/vdb1', mount_point: '/var/mnt/vdb1'});
     card.click();
-    assert.equal(f.get('detail-actions').children[0].hidden, true);
+    assert.equal(f.choice().hidden, true);
     await settle();
-    const choose = f.get('detail-actions').children[0];
+    const choose = f.choice();
     assert.equal(choose.hidden, false);
     assert.equal(choose.textContent, 'Use this partition');
     assert(!f.get('action-menu').one['.storage-action-menu-popover'].children.includes(choose));
@@ -317,7 +361,7 @@ async function verifyWizard(basePath) {
     assert.equal(f.form().one[`[data-setup-${prefix}-device]`].value, '/dev/vdb1');
     assert.equal(f.form().one[`[data-setup-${prefix}-mount]`].value, '/var/mnt/vdb1');
     const refreshedCard = f.form().many['[data-storage-partition]'][0];
-    const refreshedChoose = f.get('detail-actions').children[0];
+    const refreshedChoose = f.choice();
     for (const status of [
       {persistence: 'conflict', mounted: true},
       {persistence: 'conflict', mounted: false},
@@ -347,7 +391,7 @@ async function verifyWizard(basePath) {
       assert.equal(card.open, false);
       f.form().many['[data-storage-partition]'][0].click(); await settle();
       assert.equal(card.open, true);
-      f.get('detail-actions').children[0].click();
+      f.choice().click();
       assert.equal(card.open, false);
     };
     await choose();
@@ -362,6 +406,11 @@ async function verifyWizard(basePath) {
     f.form().many['[data-storage-free-space]'][0].click();
     assert.equal(f.get('free-detail-dialog').open, true);
     assert.equal(f.get('detail-dialog').open, false);
+    const freeClose = f.get('free-detail-close');
+    assert.deepEqual(freeClose.parentElement.children, [f.get('free-action-menu'), freeClose]);
+    freeClose.click();
+    assert.equal(f.get('free-detail-dialog').open, false);
+    f.form().many['[data-storage-free-space]'][0].click();
     f.get('create-partition').click();
     assert.equal(f.get('free-detail-dialog').open, false);
     assert.equal(f.get('create-dialog').open, true);
@@ -372,10 +421,15 @@ async function verifyWizard(basePath) {
     assert.equal(sent.url, '/api/new-storage/actions/plan');
     assert.equal(sent.body.get('size_gib'), '20'); assert.equal(sent.body.get('free_start'), '1MiB');
     assert.equal(f.get('create-apply').disabled, true);
+    assert.equal(f.get('create-review-panel').hidden, false);
+    assert.equal(f.get('create-confirmation-field').hidden, false);
+    assert.equal(f.get('create-warnings').children.length, 1);
     const count = f.requests.length;
     await f.get('create-apply').emit('click'); assert.equal(f.requests.length, count);
     f.get('create-confirm-slider').value = '100';
     await f.get('create-confirm-slider').emit('input');
+    assert.equal(f.get('create-confirm-toggle-row').hidden, false);
+    assert.equal(f.get('create-apply').disabled, true);
     f.get('create-confirm-toggle').checked = true;
     await f.get('create-confirm-toggle').emit('change');
     const oldForm = f.form();
@@ -416,7 +470,12 @@ async function verifyWizard(basePath) {
       assert.equal(f.get('action-dialog').open, true);
       await f.get('action-review-button').emit('click');
       assert.equal(f.get('action-apply-button').disabled, true);
+      assert.equal(f.get('action-review').hidden, false);
+      assert.equal(f.get('confirmation-field').hidden, false);
+      assert.equal(f.get('action-warnings').children.length, 1);
       f.get('confirm-slider').value = '100'; await f.get('confirm-slider').emit('input');
+      assert.equal(f.get('confirm-toggle-row').hidden, false);
+      assert.equal(f.get('action-apply-button').disabled, true);
       f.get('confirm-toggle').checked = true; await f.get('confirm-toggle').emit('change');
       const beforeAction = inventoryRefreshes();
       await f.get('action-apply-button').emit('click'); await settle();
@@ -443,13 +502,17 @@ async function verifyWizard(basePath) {
     assert.equal(field('path').value, '');
     assert(f.form().one['[data-setup-inventory-error]'].textContent.startsWith('Drive mounted successfully.'));
     f.form().many['[data-storage-partition]'][0].click(); await settle();
-    f.get('detail-actions').children[0].click();
+    f.choice().click();
     assert.equal(field('mount').value, '/srv/custom');
     f.status({persistence: 'none', mounted: false});
     // Protected cards use the same safeguards as Control Center.
     f.form().many['[data-storage-partition]'].at(-1).click();
     assert.equal(f.get('detail-actions').hidden, true);
     assert(f.form().many['[data-storage-action]'].every(n => n.hidden));
+    const close = f.get('detail-close');
+    assert.deepEqual(close.parentElement.children.filter(node => !node.hidden), [close]);
+    close.click();
+    assert.equal(f.get('detail-dialog').open, false);
     for (const change of [f.changedUUID, f.diskChanged]) {
       await choose(); change();
       f.form().many['[data-storage-free-space]'][0].click(); f.get('create-partition').click();
@@ -512,7 +575,7 @@ async function verifyWizard(basePath) {
   for (const kind of ['storage', 'backup']) {
     const f = fixture(kind), field = name => f.form().one[`[data-setup-${kind}-${name}]`];
     f.form().many['[data-storage-partition]'][0].click(); await settle();
-    f.get('detail-actions').children[0].click();
+    f.choice().click();
     assert.equal(field('device').value, '/dev/vdb1');
     f.statusFailure('Could not verify the host mount state for this partition.', '/dev/vdb1');
     f.form().many['[data-storage-free-space]'][0].click(); f.get('create-partition').click();
@@ -533,7 +596,7 @@ async function verifyWizard(basePath) {
     const applied = f.requests.filter(r => r.url.endsWith('/actions/apply')).length;
     for (let attempt = 0; attempt < 2; attempt++) {
       f.form().many['[data-storage-partition]'][0].click(); await settle();
-      const choice = f.get('detail-actions').children[0];
+      const choice = f.choice();
       assert.equal(choice.hidden, true);
       choice.click(); assert.equal(field('device').value, '');
       f.get('detail-close').click();
@@ -547,8 +610,8 @@ async function verifyWizard(basePath) {
     // The original device still fails; a different verified destination is usable.
     f.status({device: '/dev/vdc1', uuid: 'uuid-/dev/vdc1', persistence: 'none', mounted: false, mount_point: '/srv/vdc1'});
     f.form().many['[data-storage-partition]'][1].click(); await settle();
-    assert.equal(f.get('detail-actions').children[0].hidden, false);
-    f.get('detail-actions').children[0].click();
+    assert.equal(f.choice().hidden, false);
+    f.choice().click();
     assert.equal(field('device').value, '/dev/vdc1');
     assert.equal(field('mount').value, '/srv/vdc1');
     const system = kind === 'storage' ? f.form().one['[data-setup-storage-system]'] : f.form().many['[data-setup-backup-choice]'][0];
@@ -565,12 +628,12 @@ async function verifyWizard(basePath) {
       card.dataset.mountpoints = '/srv/vdb1';
       f.status({persistence, mounted: true, current_mount_point: '/srv/vdb1', mount_point: '/srv/vdb1'});
       card.click(); await settle();
-      assert.equal(f.get('detail-actions').children[0].hidden, false);
-      f.get('detail-actions').children[0].click();
+      assert.equal(f.choice().hidden, false);
+      f.choice().click();
       assert.equal(f.form().one[`[data-setup-${kind}-mount]`].value, '/srv/vdb1');
       f.status({persistence, mounted: true, current_mount_point: '/srv/changed', mount_point: '/srv/changed'});
       card.click(); await settle();
-      assert.equal(f.get('detail-actions').children[0].hidden, true, 'Changed inventory mount locations must remain blocked');
+      assert.equal(f.choice().hidden, true, 'Changed inventory mount locations must remain blocked');
     }
   }
   for (const kind of ['storage', 'backup']) {
@@ -578,15 +641,15 @@ async function verifyWizard(basePath) {
     const card = f.form().many['[data-storage-partition]'][0];
     f.statusFailure('Could not verify the host mount state for this partition.');
     card.click(); await settle();
-    assert.equal(f.get('detail-actions').children[0].hidden, true);
-    const feedback = f.get('detail-dialog').children[0];
+    assert.equal(f.choice().hidden, true);
+    const feedback = f.get('detail-dialog').querySelector('.jv-popup-body').children[0];
     assert.equal(feedback.getAttribute('role'), 'alert');
     assert(feedback.textContent.includes('Partition cannot be selected safely.'));
     f.statusFailure(null);
     f.status({persistence: 'conflict', mounted: false});
     card.click(); await settle();
     assert(feedback.textContent.includes('Saved mount location conflicts with another filesystem.'));
-    assert.equal(f.get('detail-actions').children[0].hidden, true);
+    assert.equal(f.choice().hidden, true);
     f.status({persistence: 'none', mounted: false});
     card.click(); await settle();
     f.form().many['[data-storage-action]'].find(n => n.dataset.storageAction === 'mount-permanently').click();
@@ -625,6 +688,8 @@ async function verifyWizard(basePath) {
   assert.equal(control.form().one['[data-detail-path]'].textContent, '/dev/vdb1');
   assert.equal(control.form().one['[data-detail-filesystem]'].textContent, 'XFS');
   assert.equal(control.get('action-menu').one['.storage-action-menu-popover'].children.length, 0);
+  const close = control.get('detail-close');
+  assert.deepEqual(close.parentElement.children, [control.get('detail-actions'), close]);
   control.get('action-menu').open = true;
   control.get('detail-close').click();
   assert.equal(control.get('detail-dialog').open, false);
@@ -632,6 +697,9 @@ async function verifyWizard(basePath) {
   control.form().many['[data-storage-partition]'].at(-1).click();
   assert.equal(control.get('detail-actions').hidden, true);
   assert(control.form().many['[data-storage-action]'].every(node => node.hidden));
+  assert.deepEqual(close.parentElement.children.filter(node => !node.hidden), [close]);
+  close.click();
+  assert.equal(control.get('detail-dialog').open, false);
   for (const operation of ['create_partition', 'format', 'mount-permanently']) {
     const f = fixture('storage', true);
     if (operation === 'create_partition') {
