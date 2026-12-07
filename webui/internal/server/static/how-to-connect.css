@@ -19,11 +19,11 @@
 .connect-method{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;min-width:0;border:1px solid var(--jv-border);background:var(--jv-surface-sunken);border-radius:var(--jv-radius)}
 .connect-method-label{display:flex;align-items:center;gap:8px;margin:0;font-weight:700}
 .connect-method-icon{width:22px;height:22px;object-fit:contain;flex:none}
-.connect-actions{display:grid;width:100%;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:4px 16px;margin-top:20px}
+.connect-method-icon[src="/static/provider-icons/tailscale.svg"]{background:#fff;border-radius:4px}
+.connect-actions{display:grid;width:100%;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 16px;margin-top:20px}
 .connect-domain label{margin:0;font-weight:700}.connect-domain input[type=text]{width:100%;max-width:none;margin:0;min-width:0}
 .connect-domain small{grid-column:2;grid-row:2;line-height:1.5;font-size:.75rem}
 .connect-domain input[aria-invalid="true"]{border-color:var(--jv-error)}
-.connect-actions button{grid-column:4;grid-row:1;white-space:nowrap}
 .connect-guide{background:var(--jv-surface);color:var(--jv-text);border:1px solid var(--jv-border);border-radius:14px;padding:36px}
 .connect-guide-heading{display:block;position:static;z-index:auto;padding:0 0 24px;background:transparent;text-align:center;border-bottom:2px solid var(--jv-border);margin-bottom:28px}
 .connect-guide-top-row{display:flex;align-items:center;justify-content:space-between;gap:20px}.connect-guide-top-row p{margin-left:auto}
@@ -40,9 +40,10 @@
  .connect-shell{padding:20px 14px 40px}.connect-controls,.connect-empty,.connect-guide{padding:20px}
  .connect-title-row{flex-wrap:wrap;gap:.75rem}
  .connect-method-row-primary,.connect-method-row-private,.connect-cards{grid-template-columns:1fr}.connect-method{padding:14px}
- .connect-actions{grid-template-columns:minmax(0,1fr) auto;gap:8px 16px}.connect-domain label{grid-column:1/-1}.connect-domain small{grid-column:1;grid-row:3}.connect-actions button{grid-column:1/-1;grid-row:4}
+ .connect-actions{grid-template-columns:minmax(0,1fr) auto;gap:8px 16px}.connect-domain label{grid-column:1/-1}.connect-domain small{grid-column:1;grid-row:3}
 }
-.connect-invite-controls{margin-top:16px}
+.connect-invite-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px}
+.connect-invite-controls button{min-width:0;overflow-wrap:anywhere}
 .connect-invitation textarea{display:block;box-sizing:border-box;width:100%;padding:12px;background:var(--jv-surface-sunken);color:var(--jv-text);border:1px solid var(--jv-border);border-radius:var(--jv-radius);font:inherit;line-height:1.5;resize:vertical}
 @media print{
  .connect-invitation,.connect-invite-controls{display:none!important}

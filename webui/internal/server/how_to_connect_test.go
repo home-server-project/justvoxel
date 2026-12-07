@@ -443,11 +443,11 @@ func TestConnectionGuideApprovedVisualContract(t *testing.T) {
 	if controlsStart < 0 {
 		t.Fatal("method grid missing")
 	}
-	actionsStart := strings.Index(body, `<div class="connect-actions connect-domain">`)
-	if actionsStart <= controlsStart || actionsStart >= guideStart {
-		t.Fatal("bottom action lane must follow the method grid")
+	domainStart := strings.Index(body, `<div class="connect-actions connect-domain">`)
+	if domainStart <= controlsStart || domainStart >= guideStart {
+		t.Fatal("Custom domain lane must follow the method grid")
 	}
-	controls := body[controlsStart:actionsStart]
+	controls := body[controlsStart:domainStart]
 	for id, name := range map[string]string{"local": "Local connection IPv4", "playit": "Playit.gg", "tailscale": "Tailscale", "netbird": "NetBird", "nordvpn": "NordVPN Meshnet"} {
 		asset := id
 		if id == "local" {
@@ -458,7 +458,7 @@ func TestConnectionGuideApprovedVisualContract(t *testing.T) {
 			t.Fatalf("missing decorative icon and text label for %s", id)
 		}
 	}
-	if strings.Contains(body[actionsStart:guideStart], "<img") {
+	if strings.Contains(body[domainStart:guideStart], "<img") {
 		t.Fatal("Custom domain must remain without a provider icon")
 	}
 	previous := -1
@@ -481,24 +481,34 @@ func TestConnectionGuideApprovedVisualContract(t *testing.T) {
 		t.Fatal("private networks must share one three-cell row")
 	}
 
-	label := strings.Index(body, `<label for="connect-domain">Custom domain</label>`)
-	input := strings.Index(body, `id="connect-domain" type="text"`)
-	switchInput := strings.Index(body, `id="connect-custom" type="checkbox" role="switch"`)
-	if label < 0 || input <= label || switchInput <= input || label <= actionsStart || switchInput >= guideStart {
-		t.Fatal("bottom action lane must contain label, input, switch in that order")
+	domain, afterDomain, found := strings.Cut(body[domainStart:guideStart], "</div>")
+	if !found {
+		t.Fatal("Custom domain lane is not closed")
 	}
-	actionsEnd := strings.Index(body[actionsStart:guideStart], "</div>")
-	if actionsEnd < 0 {
-		t.Fatal("bottom action lane is not closed")
+	label := strings.Index(domain, `<label for="connect-domain">Custom domain</label>`)
+	input := strings.Index(domain, `id="connect-domain" type="text"`)
+	switchInput := strings.Index(domain, `id="connect-custom" type="checkbox" role="switch"`)
+	if label < 0 || input <= label || switchInput <= input {
+		t.Fatal("Custom domain lane must contain label, input, switch in that order")
 	}
-	actionsEnd += actionsStart
-	button := strings.Index(body, `<button type="button" data-connect-print disabled>Save to PDF</button>`)
-	if button <= switchInput || button >= actionsEnd || strings.Contains(body[actionsStart:actionsEnd], "<p") {
-		t.Fatal("Save to PDF must follow the custom switch in the same lane without a status sentence")
+	if strings.Contains(domain, "<p") || strings.Contains(domain, "data-connect-print") || strings.Contains(domain, "Save to PDF") {
+		t.Fatal("Custom domain lane must omit status text and Save to PDF")
 	}
-	buttonEnd := button + len(`<button type="button" data-connect-print disabled>Save to PDF</button>`)
-	if strings.TrimSpace(body[buttonEnd:actionsEnd]) != `<small class="muted" id="connect-domain-help">Hostname only — no https:// or port.</small>` {
-		t.Fatal("Save to PDF must end the primary row, followed only by the hostname helper on its own row")
+	_, afterSwitch, found := strings.Cut(domain[switchInput:], ">")
+	if !found || strings.TrimSpace(afterSwitch) != `<small class="muted" id="connect-domain-help">Hostname only — no https:// or port.</small>` {
+		t.Fatal("hostname helper must follow the custom switch on its own row")
+	}
+	content, found := strings.CutPrefix(strings.TrimSpace(afterDomain), `<div class="connect-invite-controls">`)
+	if !found {
+		t.Fatal("bottom action container must follow the Custom domain lane")
+	}
+	actions, _, found := strings.Cut(content, "</div>")
+	if !found {
+		t.Fatal("bottom action container is not closed")
+	}
+	afterInvite, found := strings.CutPrefix(strings.TrimSpace(actions), `<button type="button" data-connect-invite disabled>Invite friends</button>`)
+	if !found || strings.TrimSpace(afterInvite) != `<button type="button" data-connect-print disabled>Save to PDF</button>` {
+		t.Fatal("bottom action container must contain disabled Invite friends and Save to PDF buttons in that order")
 	}
 	login, err := englishPresentationAsset("templates/login.html")
 	if err != nil || !strings.Contains(string(login), `src="/static/justvoxel-login-logo.png"`) {
