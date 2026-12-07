@@ -1,0 +1,97 @@
+name: SourceForge code sync
+
+on:
+  push:
+    branches: [main, testing]
+  workflow_dispatch:
+  # The promotion workflow pushes to testing with GITHUB_TOKEN.
+  workflow_run:
+    workflows: [Sync testing after main promotion]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sourceforge-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Sync main and testing to SourceForge
+        shell: bash
+        env:
+          SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+          SOURCEFORGE_GIT_URL: ${{ vars.SOURCEFORGE_GIT_URL }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+
+          if [[ "$SOURCEFORGE_GIT_URL" != 'ssh://iegorch86@git.code.sf.net/p/justvoxel/code' ]]; then
+            echo 'ERROR: SOURCEFORGE_GIT_URL does not match the expected destination.' >&2
+            exit 1
+          fi
+          if [[ -z "$SOURCEFORGE_SSH_KEY" ]]; then
+            echo 'ERROR: SOURCEFORGE_SSH_KEY is empty.' >&2
+            exit 1
+          fi
+
+          umask 077
+          sync_dir=$(mktemp -d "$RUNNER_TEMP/sourceforge-sync.XXXXXXXX")
+          trap 'rm -rf -- "$sync_dir"' EXIT
+          trap 'exit 1' INT TERM
+          printf '%s\n' "$SOURCEFORGE_SSH_KEY" > "$sync_dir/ssh_key"
+          unset SOURCEFORGE_SSH_KEY
+
+          # https://sourceforge.net/p/forge/documentation/SSH%20Key%20Fingerprints/
+          ssh-keyscan -T 10 -t ed25519 git.code.sf.net | sort -u > "$sync_dir/known_hosts"
+          fingerprint=$(ssh-keygen -l -E sha256 -f "$sync_dir/known_hosts" | awk '{print $2}')
+          if [[ "$fingerprint" != 'SHA256:vDwNztsrZFViJXWpUTSKGo8cF6n79iKAURNiK68n/yE' ]]; then
+            echo 'ERROR: SourceForge ED25519 host key fingerprint does not match.' >&2
+            exit 1
+          fi
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$sync_dir/ssh_key\" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 -o GlobalKnownHostsFile=/dev/null \
+            -o UserKnownHostsFile=\"$sync_dir/known_hosts\""
+
+          git init --bare --template= "$sync_dir/repo.git"
+          cd "$sync_dir/repo.git"
+          git fetch --no-tags https://github.com/home-server-project/justvoxel.git \
+            refs/heads/main:refs/heads/main \
+            refs/heads/testing:refs/heads/testing
+
+          refs=(refs/heads/main refs/heads/testing)
+          destination_refs=$(git ls-remote --refs "$SOURCEFORGE_GIT_URL" "${refs[@]}")
+          for ref in "${refs[@]}"; do
+            destination=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$destination_refs")
+            # An ancestor must already be present in the complete GitHub history.
+            if [[ -n "$destination" ]] && ! git merge-base --is-ancestor "$destination" "$ref"; then
+              echo "ERROR: SourceForge $ref at $destination cannot fast-forward to GitHub $ref." >&2
+              exit 1
+            fi
+          done
+
+          git push --no-follow-tags "$SOURCEFORGE_GIT_URL" \
+            refs/heads/main:refs/heads/main \
+            refs/heads/testing:refs/heads/testing
+
+          destination_refs=$(git ls-remote --refs "$SOURCEFORGE_GIT_URL" "${refs[@]}")
+          verification_failed=0
+          for ref in "${refs[@]}"; do
+            expected=$(git rev-parse --verify "$ref")
+            actual=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$destination_refs")
+            printf '%s expected=%s actual=%s\n' "$ref" "$expected" "${actual:-missing}"
+            if [[ "$actual" != "$expected" ]]; then
+              verification_failed=1
+            fi
+          done
+          if (( verification_failed )); then
+            echo 'ERROR: SourceForge branch verification failed.' >&2
+            exit 1
+          fi
