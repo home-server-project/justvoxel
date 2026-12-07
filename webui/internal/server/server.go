@@ -276,14 +276,14 @@ func (a *App) finishLogin(w http.ResponseWriter, r *http.Request, result api.Log
 		http.Error(w, ui(w, "ui.955ec9c5d5c3"), http.StatusInternalServerError)
 		return
 	}
-	a.setCookie(w, sessionCookie, result.Session, true)
-	a.setCookie(w, csrfCookie, csrf, false)
+	a.setCookie(w, sessionCookie, result.Session)
+	a.setCookie(w, csrfCookie, csrf)
 	if result.MustChange {
-		a.setCookie(w, mustChangeCookie, "1", true)
+		a.setCookie(w, mustChangeCookie, "1")
 		http.Redirect(w, r, oauthContinuePath("/password", oauthContinuation(r)), http.StatusSeeOther)
 		return
 	}
-	a.clearCookie(w, mustChangeCookie, true)
+	a.clearCookie(w, mustChangeCookie)
 	http.Redirect(w, r, oauthResumePath(oauthContinuation(r)), http.StatusSeeOther)
 }
 
@@ -823,18 +823,25 @@ func randomToken(bytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-func (a *App) setCookie(w http.ResponseWriter, name, value string, httpOnly bool) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: a.config.SecureCookies, HttpOnly: httpOnly, SameSite: http.SameSiteStrictMode, MaxAge: 43200})
+func (a *App) setCookie(w http.ResponseWriter, name, value string) {
+	a.writeAuthCookie(w, name, value, 43200)
 }
 
-func (a *App) clearCookie(w http.ResponseWriter, name string, httpOnly bool) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", Secure: a.config.SecureCookies, HttpOnly: httpOnly, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+func (a *App) clearCookie(w http.ResponseWriter, name string) {
+	a.writeAuthCookie(w, name, "", -1)
+}
+
+func (a *App) writeAuthCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", Secure: a.config.SecureCookies,
+		HttpOnly: name != csrfCookie, SameSite: http.SameSiteStrictMode, MaxAge: maxAge,
+	})
 }
 
 func (a *App) clearSessionCookies(w http.ResponseWriter) {
-	a.clearCookie(w, sessionCookie, true)
-	a.clearCookie(w, csrfCookie, false)
-	a.clearCookie(w, mustChangeCookie, true)
+	a.clearCookie(w, sessionCookie)
+	a.clearCookie(w, csrfCookie)
+	a.clearCookie(w, mustChangeCookie)
 }
 
 func (a *App) validCSRF(r *http.Request) bool {

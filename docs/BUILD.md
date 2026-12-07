@@ -12,6 +12,23 @@ The repository also provides GitHub Actions workflows that can serve as a refere
 
 Refer to the following sections for the build toolchain, image composition, validation, and official upstream build process.
 
+## Browser validation
+
+Official build validation requires Chromium or Google Chrome. Fedora developers
+can install Chromium with `sudo dnf install chromium`. GitHub CI explicitly uses
+the Ubuntu runner's preinstalled Google Chrome.
+
+Set `JUSTVOXEL_TEST_BROWSER` to an executable path or command name to select a
+browser for local validation and standalone Go tests. An explicitly selected
+browser must be usable. Set `JUSTVOXEL_REQUIRE_BROWSER=1` to make browser testing
+mandatory. The local build script and GitHub CI enable this setting and check
+sandboxed headless startup before running the source regression suite. Ordinary
+standalone Go tests may skip browser testing if no browser is available and
+mandatory testing is disabled.
+
+Install browser dependencies in the development environment. The JustVoxel
+appliance images do not require them.
+
 ## Go build toolchain
 
 Each local build or GitHub Actions run resolves the latest stable Go release

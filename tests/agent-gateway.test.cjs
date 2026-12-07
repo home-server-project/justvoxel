@@ -737,7 +737,7 @@ test('provider preview changes immediately and only Apply persists the selected 
     assert.equal(h.requests.length, 0);
     assert.equal(existing.purpose, 'OpenAI');
     assert.equal(existing.id, 'jvc_current');
-    assert.ok(guideText(guide).includes('https://voxel.example/mcp/jvc_current'));
+    assert.ok(descendants(guide).some(node => node.tagName === 'input' && node.value === 'https://voxel.example/mcp/jvc_current'));
   }
   h.preview('Grok'); h.submit();
   assert.equal(h.requests[0].action, 'apply');
@@ -1605,8 +1605,8 @@ test('ChatGPT Help documents both connection architectures for private and publi
       'JustVoxel OAuth remains the authentication flow',
     ]) assert.ok(content.includes(phrase), phrase);
     const urls = descendants(h.host).filter(node => node.tagName === 'a').map(node => node.href);
-    assert.ok(urls.includes('https://developers.openai.com/api/docs/guides/secure-mcp-tunnels'));
-    assert.ok(urls.includes('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'));
+    assert.ok(urls.some(href => href === 'https://developers.openai.com/api/docs/guides/secure-mcp-tunnels'));
+    assert.ok(urls.some(href => href === 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'));
     const codex = h.render('OpenAI', {help: true, mode: 'Codex'});
     assert.ok(codex.includes('codex mcp add justvoxel --url <MCP_URL>'));
     assert.ok(codex.includes('codex mcp list'));

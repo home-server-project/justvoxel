@@ -37,6 +37,46 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ripgrep podman
 
+      - name: Check sandboxed Google Chrome startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser="$(command -v google-chrome)" || {
+            echo 'ERROR: Preinstalled Google Chrome executable (google-chrome) was not found on the runner.' >&2
+            exit 1
+          }
+          browser_check_dir="$(mktemp -d)"
+          trap 'rm -rf -- "${browser_check_dir}"' EXIT
+          printf 'Browser executable: %s\n' "${browser}"
+          version="$(timeout --kill-after=5s 30s "${browser}" --version 2>"${browser_check_dir}/stderr")" || {
+            status=$?
+            printf 'ERROR: Could not read browser version (exit %s).\n' "${status}" >&2
+            cat "${browser_check_dir}/stderr" >&2
+            exit "${status}"
+          }
+          [[ -n "${version}" ]] || {
+            echo 'ERROR: Browser returned an empty version.' >&2
+            cat "${browser_check_dir}/stderr" >&2
+            exit 1
+          }
+          printf 'Browser version: %s\n' "${version}"
+          timeout --kill-after=5s 30s "${browser}" --headless --dump-dom \
+              --user-data-dir="${browser_check_dir}/profile" \
+              'data:text/html,%3Cp%20id%3D%22justvoxel-browser-smoke%22%3EJustVoxel%20browser%20ready%3C%2Fp%3E' \
+              >"${browser_check_dir}/dom" 2>"${browser_check_dir}/stderr" || {
+            status=$?
+            printf 'ERROR: Sandboxed headless browser startup failed (exit %s, timeout limit 30s).\n' "${status}" >&2
+            cat "${browser_check_dir}/stderr" >&2
+            exit "${status}"
+          }
+          [[ $(<"${browser_check_dir}/dom") == *'<p id="justvoxel-browser-smoke">JustVoxel browser ready</p>'* ]] || {
+            echo 'ERROR: Browser startup check did not return the expected DOM marker.' >&2
+            cat "${browser_check_dir}/stderr" >&2
+            exit 1
+          }
+          echo 'Headless browser startup check passed.'
+          printf 'JUSTVOXEL_TEST_BROWSER=%s\nJUSTVOXEL_REQUIRE_BROWSER=1\n' "${browser}" >> "${GITHUB_ENV}"
+
       - name: Run shell and mjust regression tests
         shell: bash
         run: |

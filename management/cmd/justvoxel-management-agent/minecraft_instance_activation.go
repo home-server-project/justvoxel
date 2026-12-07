@@ -328,6 +328,9 @@ func (b *instanceRuntimeBackend) readRecord(id string) (instanceRuntimeRecord, e
 // Internal configuration reader. Public lifecycle callers must use readRecord.
 func (b *instanceRuntimeBackend) readRuntimeConfig(id string) (instanceRuntimeRecord, error) {
 	var record instanceRuntimeRecord
+	if !instanceIDPattern.MatchString(id) {
+		return record, errInstanceID
+	}
 	dir, _, _ := b.paths(id)
 	f, err := b.privateDirectory(b.root, false)
 	if err != nil {

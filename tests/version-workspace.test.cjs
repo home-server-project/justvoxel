@@ -354,6 +354,37 @@ test('Version status warnings take precedence over component summaries', () => {
   }
 });
 
+test('Verified container-only updates direct users to the Container tab with a green notice and no Apply action', () => {
+  const reason = 'Container image update available. Use the Container tab.';
+  for (const server_type of ['fabric', 'quilt', 'forge', 'neoforge', 'paper', 'purpur', 'pufferfish', 'leaf']) {
+    const network = ['paper', 'purpur', 'pufferfish', 'leaf'].includes(server_type);
+    const status = {server_type, stack_state: 'container_update_available', image_state: 'updates_available',
+      minecraft_state: 'up_to_date', update_available: false, reason,
+      ...(network && {geyser_state: 'managed_by_network', floodgate_state: 'managed_by_network', network_floodgate_state: 'up_to_date'})};
+    const notice = renderVersionNotice(status);
+    assert.equal(notice.className, 'notice success');
+    assert.equal(notice.textContent, reason);
+    const result = review(statusFor('26.2', status));
+    assert.equal(result.apply, undefined);
+    assert.ok(result.root.all().some(node => node.textContent === reason));
+  }
+});
+
+test('Unsupported Minecraft changes and Network Floodgate updates remain visible and cannot apply', () => {
+  for (const [stack_state, minecraft_state, reason, className] of [
+    ['update_unsupported', 'updates_available', 'These updates cannot be applied from the Version workspace.', 'notice warning'],
+    ['network_update_available', 'up_to_date', 'A Floodgate update is available for this Network backend.', 'notice success'],
+  ]) {
+    const status = {stack_state, minecraft_state, update_available: false, reason};
+    const notice = renderVersionNotice(status);
+    assert.equal(notice.className, className);
+    assert.equal(notice.textContent, reason);
+    assert.equal(review(statusFor(minecraft_state === 'up_to_date' ? '26.2' : '26.3', status)).apply, undefined);
+  }
+  const enrolled = {stack_state: 'up_to_date', geyser_state: 'managed_by_network', floodgate_state: 'managed_by_network'};
+  assert.equal(renderVersionNotice(enrolled).textContent, 'Minecraft 26.3 is up to date.');
+});
+
 test('Version summaries localize their component list and keep placeholders consistent across locales', () => {
   const expectedPlaceholders = {
     'version.update.available_one': ['components'],

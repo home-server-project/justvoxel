@@ -5,11 +5,34 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/home-server-project/justvoxel/management/internal/systemauth"
 )
+
+func TestSecurityBootstrapCommandHasNoPasswordOutput(t *testing.T) {
+	// Bootstrap has no credential result for any caller, including serve.
+	var _ func() error = bootstrap
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Guard the command without running bootstrap against live appliance state.
+	_, command, found := strings.Cut(string(source), "\tcase \"bootstrap\":\n")
+	if !found {
+		t.Fatal("bootstrap command is missing")
+	}
+	command, _, found = strings.Cut(command, "\n\tcase ")
+	want := `if err := bootstrap(); err != nil {
+			fatal("bootstrap: %v", err)
+		}`
+	if !found || strings.TrimSpace(command) != want {
+		t.Fatal("bootstrap must only initialize state and report errors")
+	}
+}
 
 func withAuthTestDependencies(t *testing.T) {
 	t.Helper()

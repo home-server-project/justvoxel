@@ -53,9 +53,9 @@ func (a *App) startTwoFactorChallenge(w http.ResponseWriter, r *http.Request, ch
 		http.Error(w, ui(w, "ui.955ec9c5d5c3"), http.StatusInternalServerError)
 		return
 	}
-	a.clearCookie(w, sessionCookie, true)
-	a.clearCookie(w, mustChangeCookie, true)
-	a.setCookie(w, csrfCookie, csrf, false)
+	a.clearCookie(w, sessionCookie)
+	a.clearCookie(w, mustChangeCookie)
+	a.setCookie(w, csrfCookie, csrf)
 	a.setTwoFactorCookie(w, challenge, 300)
 	http.Redirect(w, r, oauthContinuePath(twoFactorLoginPath, oauthContinuation(r)), http.StatusSeeOther)
 }

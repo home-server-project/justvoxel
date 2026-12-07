@@ -23,6 +23,15 @@ type instanceTestExit struct{}
 func (instanceTestExit) Error() string { return "mock exit 1" }
 func (instanceTestExit) ExitCode() int { return 1 }
 
+func TestSecurityRuntimeConfigRejectsIDsBeforePathResolution(t *testing.T) {
+	b := &instanceRuntimeBackend{root: filepath.Join(t.TempDir(), "runtime")}
+	for _, id := range []string{"../outside", "jv-abcdef/../../outside", "jv-abcdef/../jv-123456", ""} {
+		if _, err := b.readRuntimeConfig(id); !errors.Is(err, errInstanceID) {
+			t.Errorf("readRuntimeConfig(%q) did not reject the ID before opening runtime paths: %v", id, err)
+		}
+	}
+}
+
 func TestActivationPreservesUnchangedEmptyFirewallEncoding(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -122,6 +122,52 @@ func TestLoginSetsLocalHTTPSession(t *testing.T) {
 	}
 }
 
+func TestSecurityLoginAndLogoutCookieAttributes(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			secure := scheme == "https"
+			app, err := New(&fakeAPI{mustChange: true}, Config{ManagementAPI: "v1", ExternalScheme: scheme, SecureCookies: secure})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCookies := func(response *httptest.ResponseRecorder, maxAge int) map[string]*http.Cookie {
+				t.Helper()
+				cookies := make(map[string]*http.Cookie)
+				for _, cookie := range response.Result().Cookies() {
+					cookies[cookie.Name] = cookie
+				}
+				for _, name := range []string{sessionCookie, mustChangeCookie, csrfCookie} {
+					c := cookies[name]
+					if c == nil || c.HttpOnly != (name != csrfCookie) || c.Secure != secure || c.Path != "/" || c.SameSite != http.SameSiteStrictMode || c.MaxAge != maxAge || (c.Value == "") != (maxAge < 0) {
+						t.Errorf("unexpected attributes for %s at MaxAge %d", name, maxAge)
+					}
+				}
+				return cookies
+			}
+			login := httptest.NewRequest(http.MethodPost, scheme+"://example/login", strings.NewReader("username=admin&password=secret"))
+			login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			issued := httptestResponse(app, login)
+			if issued.Code != http.StatusSeeOther {
+				t.Fatalf("login returned %d", issued.Code)
+			}
+			cookies := checkCookies(issued, 43200)
+			if cookies[sessionCookie] == nil || cookies[csrfCookie] == nil {
+				t.Fatal("logout requires a session and CSRF token")
+			}
+			logout := httptest.NewRequest(http.MethodPost, scheme+"://example/logout", strings.NewReader("csrf="+cookies[csrfCookie].Value))
+			logout.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			logout.Header.Set("Origin", scheme+"://example")
+			logout.AddCookie(cookies[sessionCookie])
+			logout.AddCookie(cookies[csrfCookie])
+			removed := httptestResponse(app, logout)
+			if removed.Code != http.StatusSeeOther {
+				t.Fatalf("logout returned %d", removed.Code)
+			}
+			checkCookies(removed, -1)
+		})
+	}
+}
+
 func TestCSRFAcceptsSameHTTPOrigin(t *testing.T) {
 	app, err := New(&fakeAPI{}, Config{ExternalScheme: "http"})
 	if err != nil {

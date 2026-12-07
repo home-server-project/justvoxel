@@ -45,6 +45,9 @@
   <a href="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml">
     <img src="https://github.com/home-server-project/justvoxel/actions/workflows/product-testing.yml/badge.svg?branch=testing" alt="Testing">
   </a>
+  <a href="https://github.com/home-server-project/justvoxel/actions/workflows/github-code-scanning/codeql">
+    <img src="https://github.com/home-server-project/justvoxel/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main" alt="CodeQL">
+  </a>
   <a href="https://github.com/home-server-project/justvoxel/blob/main/LICENSE">
     <img src="https://img.shields.io/github/license/home-server-project/justvoxel" alt="Apache 2.0">
   </a>
