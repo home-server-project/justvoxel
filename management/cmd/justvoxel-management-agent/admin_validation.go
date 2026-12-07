@@ -232,12 +232,23 @@ func (b *instanceRuntimeBackend) validateApplianceInstance(ctx context.Context, 
 	check(stateErr == nil && (state.State == "running" || state.State == "stopped"), "Instance service and container state")
 	runningVerified := false
 	if stateErr == nil && state.State == "running" {
-		_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", "--instance", id, record.Runtime.Version)
-		if err != nil && !instanceExitOne(err) {
-			return err
+		if record.Runtime.Software == "bedrock" {
+			players, err := b.bedrockPlayers(ctx, record.Runtime)
+			if err == nil && players.State == "online" {
+				version, err := b.runningBedrockVersion(ctx, id)
+				runningVerified = err == nil && compareBedrockVersions(version, record.Runtime.Version) == 0
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		} else {
+			_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", "--instance", id, record.Runtime.Version)
+			if err != nil && !instanceExitOne(err) {
+				return err
+			}
+			runningVerified = err == nil
 		}
-		check(err == nil, "Running instance Minecraft stack")
-		runningVerified = err == nil
+		check(runningVerified, "Running instance Minecraft stack")
 	} else if stateErr == nil && state.State == "stopped" {
 		check(true, "Stopped intentionally; live stack verification skipped")
 	}

@@ -157,6 +157,11 @@ func TestValidationUnexpectedHelperFailureIsSanitized(t *testing.T) {
 // The validator is exercised through its Administrator HTTP entrypoint.
 func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 	t.Helper()
+	return validationFixtureFor(t, count, false)
+}
+
+func validationFixtureFor(t *testing.T, count int, nativeBedrock bool) *instanceActivationFixture {
+	t.Helper()
 	f := newInstanceActivationFixture(t)
 	f.backend.networkRoot = filepath.Join(filepath.Dir(f.backend.root), "network")
 	old, oldHost, oldBackup := instanceRuntimes, runAdminValidationHelper, instanceBackupStorageCommand
@@ -183,6 +188,20 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 				t.Fatal(err)
 			}
 		}
+	}
+	if nativeBedrock {
+		c := nativeBedrockFixture(f.configs[0])
+		c.UID, c.GID = 1234, 2345
+		record, err := f.backend.readRecord(c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Runtime = c
+		dir, _, _ := f.backend.paths(c.ID)
+		if err := f.backend.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+			t.Fatal(err)
+		}
+		f.configs[0] = c
 	}
 	records, err := f.backend.records()
 	if err != nil {
@@ -211,7 +230,8 @@ func validationFixture(t *testing.T, count int) *instanceActivationFixture {
 		}
 		record.EnvironmentSHA256 = instanceHash(file.Environment)
 		record.QuadletSHA256 = instanceHash(file.Quadlet)
-		record.Firewall = []instanceFirewallRule{{Zone: "public", Port: record.Runtime.JavaPort}, {Zone: "public", Port: record.Runtime.JavaPort, Permanent: true}}
+		port := instanceSignalingPort(record.Runtime)
+		record.Firewall = []instanceFirewallRule{{Zone: "public", Port: port}, {Zone: "public", Port: port, Permanent: true}}
 		for _, rule := range record.Firewall {
 			f.firewall[rule] = true
 		}
@@ -366,6 +386,105 @@ func TestApplianceValidationZeroOneManyAndStoppedSibling(t *testing.T) {
 				if strings.Contains(call, "minecraft.service") || strings.Contains(call, "exec minecraft ") || strings.Contains(call, "minecraft-backup.timer") || strings.Contains(call, "--first-run") {
 					t.Fatalf("legacy target: %s", call)
 				}
+			}
+		})
+	}
+}
+
+func TestApplianceValidationNativeBedrock(t *testing.T) {
+	const playersOnline = "There are 0/20 players online"
+	const privateOutput = "private native probe diagnostic"
+	for _, tc := range []struct {
+		name, players, version          string
+		consoleFailed, stopped, healthy bool
+	}{
+		{name: "running and verified", players: playersOnline, version: "1.26.50.1", healthy: true},
+		{name: "equivalent running version", players: playersOnline, version: "1.26.050.1", healthy: true},
+		{name: "console command failed", consoleFailed: true},
+		{name: "no fresh player response"},
+		{name: "invalid player response", players: "There are 21/20 players online"},
+		{name: "missing running version", players: playersOnline},
+		{name: "invalid running version", players: playersOnline, version: privateOutput},
+		{name: "running version mismatch", players: playersOnline, version: "1.26.50.2"},
+		{name: "intentionally stopped", stopped: true, healthy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := validationFixtureFor(t, 1, true)
+			c := f.configs[0]
+			if tc.stopped {
+				f.states[c.ID], f.containers[c.ID] = "inactive", "exited"
+			} else {
+				status := instanceBackupStatus{State: "failed", OriginallyRunning: true, RestartRequired: true}
+				if err := f.backend.writeJSON(f.backend.backupPath(c.ID, "status"), status, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			original := f.backend.command
+			var started, consoleAt time.Time
+			consoleCalls, logCalls, versionCalls := 0, 0, 0
+			f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				switch {
+				case strings.HasSuffix(cmd, "/verify-minecraft-stack"):
+					t.Fatal("Java stack verifier called for native Bedrock")
+				case cmd == "podman" && len(args) > 0 && args[0] == "exec":
+					consoleCalls++
+					if tc.stopped || consoleCalls != 1 || !reflect.DeepEqual(args, append(bedrockConsoleFixturePrefix(c), "list")) {
+						t.Fatalf("unexpected native console command or identity: %v", args)
+					}
+					consoleAt = time.Now()
+					if tc.consoleFailed {
+						return []byte(privateOutput), errors.New(privateOutput)
+					}
+					return nil, nil
+				case cmd == "podman" && len(args) > 0 && args[0] == "logs":
+					logCalls++
+					if consoleCalls != 1 || tc.consoleFailed || len(args) != 6 || args[1] != "--since" ||
+						!reflect.DeepEqual(args[3:], []string{"--tail", "80", "minecraft-" + c.ID}) {
+						t.Fatalf("unexpected native player log query: %v", args)
+					}
+					since, err := time.Parse(time.RFC3339Nano, args[2])
+					if err != nil || since.Before(started) || since.After(consoleAt) {
+						t.Fatalf("player log query did not start from the current console probe: %q", args[2])
+					}
+					return []byte(privateOutput + "\n" + tc.players), nil
+				case cmd == bedrockVersionStatusHelper:
+					versionCalls++
+					if logCalls != 1 || tc.players != playersOnline ||
+						!reflect.DeepEqual(args, []string{"--instance", c.ID, "--bedrock-running-version"}) {
+						t.Fatalf("unexpected native running version probe: %v", args)
+					}
+					return []byte(tc.version + "\n"), nil
+				}
+				return original(ctx, cmd, args...)
+			}
+
+			started = time.Now()
+			result := validationRequest(t, tc.healthy)
+			wantStack := "FAIL: Running instance Minecraft stack"
+			wantConsole, wantLogs, wantVersion := 1, 0, 0
+			switch {
+			case tc.stopped:
+				wantStack = "PASS: Stopped intentionally; live stack verification skipped"
+				wantConsole = 0
+			case tc.healthy:
+				wantStack = "PASS: Running instance Minecraft stack"
+			}
+			switch {
+			case tc.players == playersOnline:
+				wantLogs, wantVersion = 1, 1
+			case !tc.stopped && !tc.consoleFailed:
+				wantLogs = 5
+			}
+			if consoleCalls != wantConsole || logCalls != wantLogs || versionCalls != wantVersion {
+				t.Fatalf("native probe calls (console, logs, version) = (%d, %d, %d), want (%d, %d, %d)",
+					consoleCalls, logCalls, versionCalls, wantConsole, wantLogs, wantVersion)
+			}
+			if !strings.Contains(result.Output, wantStack+"\n") ||
+				!strings.Contains(result.Output, "PASS: Instance backup destination inventory\n") ||
+				strings.Contains(result.Output, "FAIL: Instance backup status\n") != !tc.healthy ||
+				strings.Contains(result.Output, privateOutput) {
+				t.Fatalf("unexpected native validation report: %s", result.Output)
 			}
 		})
 	}

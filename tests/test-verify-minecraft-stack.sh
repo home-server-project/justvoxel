@@ -20,8 +20,18 @@ sleep() { printf '%s\n' "$1" >> "${DATA_PATH}/sleeps"; }
 session_id=06cfb682ddd8af5effcb62288b093e39d047cc8d10c885c66b2b261ca76453db
 session_start="${SESSION_START:-2026-11-26T21:26:24.041767168-05:00}"
 image_id=564597b966776244baa18d71a7bcc862663879eb93f24cc610b0bb6cb07702b0
+timeout() {
+    if [[ ${3:-} == podman && ${4:-} == logs ]]; then
+        [[ $1 == --kill-after=2s && $2 == 15s ]] || return 1
+        shift 2
+        "$@" || return "$?"
+        [[ ${SESSION_LOG_TIMEOUT:-no} != yes ]] || return 124
+    else
+        command timeout "$@"
+    fi
+}
 podman() {
-    if [[ $* == 'container inspect minecraft-jv-aaaaaa' ]]; then
+    if [[ $* == 'container inspect minecraft-jv-aaaaaa' || $* == 'container inspect minecraft' ]]; then
         [[ ${INSPECT_FAIL:-no} != yes ]] || return 125
         if [[ -v FINAL_INSPECT_JSON ]]; then
             if [[ -f ${DATA_PATH}/inspect-called ]]; then
@@ -47,8 +57,23 @@ podman() {
         return
     fi
     if [[ $1 == logs ]]; then
-        [[ $* == "logs --since ${session_start} --tail 4096 ${session_id}" ]] || return 1
+        case "$*" in
+            "logs --since ${session_start} --tail 4096 ${session_id}")
+                [[ ${NORMAL_LOADER_VERIFICATION:-no} != yes ]] || return 1
+                ;;
+            "logs --since ${session_start} ${session_id}")
+                [[ ${NORMAL_LOADER_VERIFICATION:-no} == yes ]] || return 1
+                ;;
+            "logs ${session_id}")
+                [[ -v PREVIOUS_SESSION_LOG ]] || return 1
+                printf '%s\n' "${PREVIOUS_SESSION_LOG}"
+                ;;
+            *) return 1 ;;
+        esac
         printf '%s\n' "${SESSION_LOG-Done (7.5s)! For help, type help}"
+        if [[ ${LONG_SESSION_LOG:-no} == yes ]]; then
+            awk 'BEGIN { for (i = 0; i < 5000; i++) print "[Server thread/INFO]: Later server activity" }'
+        fi
         return
     fi
     [[ $1 == exec ]] || return 1
@@ -346,6 +371,8 @@ if MINECRAFT_SERVER_TYPE=spigot BEDROCK_ENABLED=no \
     echo 'Spigot accepted another implementation' >&2; exit 1
 fi
 mkdir -p "${DATA_PATH}/logs"
+export NORMAL_LOADER_VERIFICATION=yes REQUIRE_SESSION_ID=yes
+: > "${DATA_PATH}/logs/latest.log"
 for software in forge neoforge fabric quilt; do
     loader=0.16.10
     case "${software}" in
@@ -354,9 +381,10 @@ for software in forge neoforge fabric quilt; do
         forge) marker="Forge mod loading, version ${loader}, for MC 1.21.1" ;;
         neoforge) marker="NeoForge mod loading, version ${loader}, for MC 1.21.1" ;;
     esac
-    printf '[main/INFO]: %s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
+    export SESSION_LOG="[main/INFO]: ${marker}"
+    printf '%s\n' "${SESSION_LOG}" > "${DATA_PATH}/logs/archived.log"
     MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
-        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1
+        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" --instance jv-aaaaaa 1.21.1
     # RCON is already ready, but status can lag behind mod-loader startup.
     rm -f "${DATA_PATH}/monitor-probes" "${DATA_PATH}/sleeps"
     READY=yes MONITOR_FAILURES=2 MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
@@ -391,12 +419,41 @@ for software in forge neoforge fabric quilt; do
         MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.10"}}}' bash "${fixture_dir}/verify" 1.21.1; then
         echo 'Wrong game version accepted' >&2; exit 1
     fi
-    printf 'Loading Minecraft 1.21.1 with Another Loader %s\n' "${loader}" > "${DATA_PATH}/logs/latest.log"
-    if MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
-        MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1; then
-        echo 'Wrong loader implementation accepted' >&2; exit 1
-    fi
+    for evidence in '' "${marker/1.21.1/1.21.10}" "Loading Minecraft 1.21.1 with Another Loader ${loader}"; do
+        if SESSION_LOG="${evidence}" MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION="${loader}" BEDROCK_ENABLED=no \
+            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' bash "${fixture_dir}/verify" 1.21.1; then
+            echo "Invalid ${software} startup evidence accepted: ${evidence}" >&2; exit 1
+        fi
+    done
 done
+(
+    export MINECRAFT_SERVER_TYPE=fabric MINECRAFT_VERSION=26.3 MINECRAFT_LOADER_VERSION=0.20.1 BEDROCK_ENABLED=no
+    export MONITOR_RESPONSE='{"server_info":{"version":{"name":"26.3"}}}'
+    export SESSION_LOG='[23:54:55] [main/INFO]: Loading Minecraft 26.3 with Fabric Loader 0.20.1'
+    export SESSION_START='2026-11-26T18:54:15.041767168-05:00'
+    verify_fabric() { bash "${fixture_dir}/verify" --instance jv-aaaaaa; }
+    LONG_SESSION_LOG=yes verify_fabric
+    # A matching line retained by Podman from a prior start cannot prove this session.
+    printf '%s\n' "${SESSION_LOG}" > "${DATA_PATH}/logs/latest.log"
+    if PREVIOUS_SESSION_LOG="${SESSION_LOG}" SESSION_LOG= verify_fabric; then
+        echo 'Previous-session Fabric startup evidence accepted' >&2; exit 1
+    fi
+    : > "${DATA_PATH}/logs/latest.log"
+    for failure in SESSION_LOG_TIMEOUT=yes LIST_FAIL=yes SESSION_START='invalid'; do
+        if env "${failure}" bash "${fixture_dir}/verify" --instance jv-aaaaaa; then
+            echo "Fabric verification accepted ${failure}" >&2; exit 1
+        fi
+    done
+    id=06cfb682ddd8af5effcb62288b093e39d047cc8d10c885c66b2b261ca76453db
+    replacement=af45ca8e00194d6e94b323c069a9f99c200ec93f8afd948c5b900dd88ce31dbe
+    for final in "${id}|2026-11-26T18:54:16.041767168-05:00" "${replacement}|${SESSION_START}"; do
+        IFS='|' read -r final_id final_start <<< "${final}"
+        rm -f "${DATA_PATH}/inspect-called"
+        if FINAL_INSPECT_JSON="[{\"Id\":\"${final_id}\",\"State\":{\"Running\":true,\"StartedAt\":\"${final_start}\"}}]" verify_fabric; then
+            echo 'Fabric verification accepted a container restart or replacement' >&2; exit 1
+        fi
+    done
+)
 # Geyser mod commands can succeed with empty or nonstandard RCON responses.
 for software in fabric neoforge; do
     platform=Geyser-Fabric
@@ -408,14 +465,13 @@ for software in fabric neoforge; do
     mkdir -p "${DATA_PATH}/config/${platform}"
     verify_crossplay_mod() {
         env JV_INSTANCE_ID=jv-aaaaaa MINECRAFT_SERVER_TYPE="${software}" MINECRAFT_LOADER_VERSION=0.16.10 BEDROCK_ENABLED=yes \
-            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' GEYSER_RESPONSE= \
+            MONITOR_RESPONSE='{"server_info":{"version":{"name":"1.21.1"}}}' GEYSER_RESPONSE= SESSION_LOG="${marker}" \
             "$@" bash "${fixture_dir}/verify" "${verify_args[@]}" 1.21.1
     }
     for mode in normal content-install; do
         verify_args=()
         if [[ ${mode} == content-install ]]; then verify_args=(--content-install); fi
         printf 'auth-type: floodgate\n' > "${DATA_PATH}/config/${platform}/config.yml"
-        printf '%s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
         for response in '' 'Información del puente: edición actual'; do
             rm -f "${DATA_PATH}/geyser-probes"
             verify_crossplay_mod "GEYSER_RESPONSE=${response}"
@@ -428,54 +484,85 @@ for software in fabric neoforge; do
         for failure in 'OWNERSHIP_FAIL=yes' 'ACTIVE=no' 'READY=no' 'LIST_FAIL=yes' 'MINECRAFT_LOADER_VERSION=wrong' 'MONITOR_RESPONSE={"server_info":{"version":{"name":"1.21.2"}}}'; do
             if verify_crossplay_mod "${failure}"; then echo "Invalid ${software} ${mode} runtime accepted: ${failure}" >&2; exit 1; fi
         done
-        printf 'Another Loader 0.16.10\n' > "${DATA_PATH}/logs/latest.log"
-        if verify_crossplay_mod; then echo "Wrong ${software} ${mode} loader marker accepted" >&2; exit 1; fi
-        printf '%s\n' "${marker}" > "${DATA_PATH}/logs/latest.log"
+        if verify_crossplay_mod 'SESSION_LOG=Another Loader 0.16.10'; then
+            echo "Wrong ${software} ${mode} loader marker accepted" >&2; exit 1
+        fi
         printf 'auth-type: online\n' > "${DATA_PATH}/config/${platform}/config.yml"
         if verify_crossplay_mod; then echo "Wrong ${software} ${mode} auth config accepted" >&2; exit 1; fi
     done
 done
-# Enrollment overrides saved standalone cross-play settings for Paper/Purpur.
-for software in paper purpur; do
+unset SESSION_LOG NORMAL_LOADER_VERIFICATION REQUIRE_SESSION_ID
+# Enrollment overrides saved standalone cross-play settings for Paper-family servers.
+for software in paper purpur pufferfish leaf; do
+    case "${software}" in
+        pufferfish)
+            game_version=1.21.10
+            version_response='This server is running Pufferfish version 1.21.10-39-HEAD@b98b265'
+            network_plugins=$'Server Plugins (4):\nChunky, floodgate, ViaBackwards, ViaVersion'
+            ;;
+        leaf)
+            game_version=1.21.11
+            version_response='This server is running Leaf version 1.21.11-185-ver/1.21.11@be0714f'
+            network_plugins=$'Server Plugins (3):\nfloodgate, ViaBackwards, ViaVersion'
+            ;;
+        *)
+            game_version=26.2
+            version_response="This server is running ${software^} version 26.2-19-main"
+            network_plugins='Plugins (3): floodgate, ViaBackwards, ViaVersion'
+            ;;
+    esac
     for bedrock in yes no; do
         rm -f "${DATA_PATH}/geyser-probes"
         # No standalone Geyser config exists, and a Geyser command would fail.
         rm -f "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
         JV_NETWORK_MEMBER=yes BEDROCK_ENABLED="${bedrock}" MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            PLUGIN_RESPONSE='Plugins (3): floodgate, ViaBackwards, ViaVersion' GEYSER_RESPONSE='Unknown command' bash "${fixture_dir}/verify" 26.2
-        [[ ! -e ${DATA_PATH}/geyser-probes ]]
-        for plugins in 'Plugins: Geyser-Spigot, floodgate, ViaVersion' 'Plugins: ViaVersion' 'Plugins: §cfloodgate, ViaVersion' 'Plugins: floodgate'; do
+            VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${network_plugins}" GEYSER_FAIL=yes \
+            bash "${fixture_dir}/verify" "${game_version}"
+        for invalid in \
+            'Plugins: Geyser-Spigot, floodgate, ViaVersion|Backend Geyser must be absent while enrolled in Minecraft Network.' \
+            'Plugins: ViaVersion|Network Floodgate could not be verified.' \
+            'Plugins: §cfloodgate, ViaVersion|Network Floodgate could not be verified.' \
+            'Plugins: floodgate|ViaVersion could not be verified.'; do
+            IFS='|' read -r plugins diagnostic <<< "${invalid}"
             if JV_NETWORK_MEMBER=yes BEDROCK_ENABLED="${bedrock}" MINECRAFT_SERVER_TYPE="${software}" \
-                VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-                PLUGIN_RESPONSE="${plugins}" bash "${fixture_dir}/verify" 26.2; then
-                echo "Invalid Network member accepted: ${plugins}" >&2; exit 1
+                VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${plugins}" GEYSER_FAIL=yes \
+                bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/network-error"; then
+                echo "${software} accepted invalid Network plugins: ${plugins}" >&2; exit 1
             fi
+            grep -Fxq "ERROR: ${diagnostic}" "${fixture_dir}/network-error"
         done
+        [[ ! -e ${DATA_PATH}/geyser-probes ]]
     done
-    # Standalone retains both plugin requirements and Geyser/config verification.
+    # Standalone retains the plugin requirements and Geyser/config verification.
     printf 'auth-type: floodgate\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
     JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-        VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" bash "${fixture_dir}/verify" 26.2
+        VERSION_RESPONSE="${version_response}" bash "${fixture_dir}/verify" "${game_version}"
+    grep -Fxq 'geyser' "${DATA_PATH}/geyser-probes"
     for response in '' 'Información del puente: edición actual' 'Geyser version: Unknown command'; do
         if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            GEYSER_RESPONSE="${response}" bash "${fixture_dir}/verify" 26.2 2>"${fixture_dir}/geyser-error"; then
+            VERSION_RESPONSE="${version_response}" GEYSER_RESPONSE="${response}" \
+            bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/geyser-error"; then
             echo "${software} accepted an invalid Geyser response" >&2; exit 1
         fi
         grep -Fxq 'ERROR: Geyser version response could not be verified.' "${fixture_dir}/geyser-error"
     done
-    for plugins in 'Plugins: floodgate, ViaVersion' 'Plugins: Geyser-Spigot, ViaVersion'; do
+    for plugins in 'Plugins: floodgate, ViaVersion' 'Plugins: Geyser-Spigot, ViaVersion' 'Plugins: Geyser-Spigot, floodgate'; do
         if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" \
-            VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-            PLUGIN_RESPONSE="${plugins}" bash "${fixture_dir}/verify" 26.2; then
+            VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE="${plugins}" \
+            bash "${fixture_dir}/verify" "${game_version}"; then
             echo 'Standalone cross-play requirements weakened' >&2; exit 1
         fi
     done
+    printf 'auth-type: online\n' > "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
+    if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE="${software}" VERSION_RESPONSE="${version_response}" \
+        bash "${fixture_dir}/verify" "${game_version}" 2>"${fixture_dir}/geyser-error"; then
+        echo "${software} accepted invalid standalone Geyser authentication" >&2; exit 1
+    fi
+    grep -Fxq 'ERROR: Geyser Floodgate authentication could not be verified.' "${fixture_dir}/geyser-error"
     rm -f "${DATA_PATH}/geyser-probes" "${DATA_PATH}/plugins/Geyser-Spigot/config.yml"
     JV_NETWORK_MEMBER=no BEDROCK_ENABLED=no MINECRAFT_SERVER_TYPE="${software}" \
-        VERSION_RESPONSE="This server is running ${software^} version 26.2-19-main" \
-        PLUGIN_RESPONSE='Plugins: ViaVersion' bash "${fixture_dir}/verify" 26.2
+        VERSION_RESPONSE="${version_response}" PLUGIN_RESPONSE='Plugins: ViaVersion' \
+        bash "${fixture_dir}/verify" "${game_version}"
     [[ ! -e ${DATA_PATH}/geyser-probes ]]
 done
 

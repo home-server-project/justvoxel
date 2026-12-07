@@ -39,8 +39,54 @@ if [[ ${JUSTVOXEL_MAINTENANCE_LOCK_HELD:-0} != 1 ]]; then
     exec 9>"${JV_MAINTENANCE_LOCK}"
     flock -n 9 || { echo 'ERROR: another Minecraft maintenance operation is running.' >&2; exit 1; }
 fi
+inspect_running_session() {
+    local fields running id started utc
+    # Slurp to reject extra JSON values as well as extra records. Validate
+    # the strings before passing any fields from JSON back to Bash.
+    fields="$(podman container inspect "${JV_INSTANCE_CONTAINER}" 2>/dev/null | jq -ers '
+        def matches($pattern): if type == "string" then test($pattern) else false end;
+        def timestamp:
+            "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]" +
+            "(\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z";
+        select(length == 1) | .[0]
+        | select(type == "array" and length == 1) | .[0]
+        | select(type == "object" and (.State | type == "object") and (.State.Running | type == "boolean"))
+        | if (.Id | matches("\\A[a-f0-9]{64}\\z")) and (.State.StartedAt | matches(timestamp))
+          then [.State.Running, .Id, .State.StartedAt] | @tsv
+          else "" end
+    ' 2>/dev/null)" || verification_failed 41
+    [[ -n ${fields} ]] || verification_failed 42
+    IFS=$'\t' read -r running id started <<< "${fields}"
+    utc="$(LC_ALL=C date -u --date="${started}" '+%Y-%m-%dT%H:%M:%S.%NZ' 2>/dev/null)" || verification_failed 42
+    [[ ${utc} != 0001-01-01T00:00:00.000000000Z ]] || verification_failed 42
+    [[ ${running} == true ]] || verification_failed "$1"
+    printf '%s\t%s\n' "${id}" "${started}"
+}
+
+capture_running_session() {
+    container_session="$(inspect_running_session 41)" || exit "$?"
+    IFS=$'\t' read -r container_id session_start <<< "${container_session}"
+    probe_container="${container_id}"
+}
+
+verify_session_unchanged() {
+    local current
+    [[ -n ${container_session} ]] || return 0
+    current="$(inspect_running_session 43)" || exit "$?"
+    [[ ${current} == "${container_session}" ]] || verification_failed 43
+}
+
+container_session=
+probe_container="${JV_INSTANCE_CONTAINER}"
 rcon_timeout=60
-case "${MINECRAFT_SERVER_TYPE-paper}" in spigot|forge|neoforge|fabric|quilt) rcon_timeout=900 ;; esac
+case "${MINECRAFT_SERVER_TYPE-paper}" in
+    spigot) rcon_timeout=900 ;;
+    forge|neoforge|fabric|quilt)
+        rcon_timeout=900
+        # Track the same session through readiness, log verification and final RCON.
+        if [[ ${switch_verification} == no ]]; then capture_running_session; fi
+        ;;
+esac
 if [[ ${switch_verification} == yes ]]; then rcon_timeout=900; fi
 wait_for_rcon "${rcon_timeout}" || {
     if [[ $? == 2 ]]; then
@@ -58,40 +104,13 @@ wait_for_rcon "${rcon_timeout}" || {
     verification_failed 49 'ERROR: Minecraft RCON is not ready.'
 }
 expected_version="${1:-${MINECRAFT_VERSION}}"
-probe_container="${JV_INSTANCE_CONTAINER}"
 if [[ ${switch_verification} == yes ]]; then
-    inspect_running_session() {
-        local fields running id started utc
-        # Slurp to reject extra JSON values as well as extra records. Validate
-        # the strings before passing any fields from JSON back to Bash.
-        fields="$(podman container inspect "${JV_INSTANCE_CONTAINER}" 2>/dev/null | jq -ers '
-            def matches($pattern): if type == "string" then test($pattern) else false end;
-            def timestamp:
-                "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]" +
-                "(\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z";
-            select(length == 1) | .[0]
-            | select(type == "array" and length == 1) | .[0]
-            | select(type == "object" and (.State | type == "object") and (.State.Running | type == "boolean"))
-            | if (.Id | matches("\\A[a-f0-9]{64}\\z")) and (.State.StartedAt | matches(timestamp))
-              then [.State.Running, .Id, .State.StartedAt] | @tsv
-              else "" end
-        ' 2>/dev/null)" || verification_failed 41
-        [[ -n ${fields} ]] || verification_failed 42
-        IFS=$'\t' read -r running id started <<< "${fields}"
-        utc="$(LC_ALL=C date -u --date="${started}" '+%Y-%m-%dT%H:%M:%S.%NZ' 2>/dev/null)" || verification_failed 42
-        [[ ${utc} != 0001-01-01T00:00:00.000000000Z ]] || verification_failed 42
-        [[ ${running} == true ]] || verification_failed "$1"
-        printf '%s\t%s\n' "${id}" "${started}"
-    }
-
     # A moving source policy can require session discovery. An exact committed
     # definition still takes precedence when the caller passes LATEST.
     if [[ ${expected_version} == LATEST && ${MINECRAFT_VERSION} != LATEST ]]; then
         expected_version="${MINECRAFT_VERSION}"
     fi
-    container_session="$(inspect_running_session 41)" || exit "$?"
-    IFS=$'\t' read -r container_id session_start <<< "${container_session}"
-    probe_container="${container_id}"
+    capture_running_session
     # Container logs are tied to this start, unlike latest.log inside a copied world.
     session_log="$(podman logs --since "${session_start}" --tail 4096 "${container_id}" 2>&1 | tail -c 1048576)" || verification_failed 44
     if [[ ${expected_version} == LATEST ]]; then
@@ -119,13 +138,6 @@ if [[ ${switch_verification} == yes ]]; then
             verification_failed 50 'ERROR: The managed cross-play listener is not active.'
         }
     fi
-    verify_session_unchanged() {
-        local current
-        current="$(inspect_running_session 43)" || exit "$?"
-        [[ ${current} == "${container_session}" ]] || verification_failed 43
-    }
-else
-    verify_session_unchanged() { :; }
 fi
 
 if [[ ${MINECRAFT_SERVER_TYPE-paper} == vanilla ]]; then
@@ -186,7 +198,10 @@ case "${MINECRAFT_SERVER_TYPE-paper}" in
         if [[ ${switch_verification} == yes ]]; then
             loader_log() { printf '%s\n' "${session_log}"; }
         else
-            loader_log() { cat -- "${DATA_PATH}/logs/latest.log"; }
+            loader_log() {
+                # Startup can be far back in the retained log for a long-running server.
+                timeout --kill-after=2s 15s podman logs --since "${session_start}" "${container_id}" 2>&1
+            }
         fi
         loader_log | awk -v marker="${marker}" '
             index($0, marker) {
@@ -325,7 +340,7 @@ fi
 plugins="$(podman exec "${probe_container}" rcon-cli plugins)" || verification_failed 49
 printf 'Plugins: %s\n' "${plugins}"
 [[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
-if [[ ${JV_NETWORK_MEMBER:-no} == yes && ( ${MINECRAFT_SERVER_TYPE-paper} == paper || ${MINECRAFT_SERVER_TYPE-paper} == purpur ) ]]; then
+if [[ ${JV_NETWORK_MEMBER:-no} == yes && ${MINECRAFT_SERVER_TYPE-paper} =~ ^(paper|purpur|pufferfish|leaf)$ ]]; then
     [[ ${plugins,,} == *floodgate* && ${plugins,,} != *§cfloodgate* ]] || { echo 'ERROR: Network Floodgate could not be verified.' >&2; exit 1; }
     [[ ${plugins,,} != *geyser* ]] || { echo 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.' >&2; exit 1; }
 elif [[ ${BEDROCK_ENABLED} == yes ]]; then

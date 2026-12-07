@@ -677,7 +677,9 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 		}
 	}
 	preserved := map[string][]byte{}
+	usedPorts := map[int]bool{}
 	for _, c := range f.configs {
+		usedPorts[c.JavaPort] = true
 		dir, env, q := b.paths(c.ID)
 		world := filepath.Join(instanceStorageFor(f.snapshot, c.ID).DataPath, "world")
 		if err := os.WriteFile(world, []byte("sibling world"), 0600); err != nil {
@@ -691,9 +693,16 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 			preserved[path] = raw
 		}
 	}
+	javaPort := instanceTestPort(t)
+	for attempt := 1; attempt < 10 && usedPorts[javaPort]; attempt++ {
+		javaPort = instanceTestPort(t)
+	}
+	if usedPorts[javaPort] {
+		t.Fatal("could not allocate a Java port distinct from sibling ports after 10 attempts")
+	}
 	r := setupRuntimeTransactionRequest{InstanceOnly: true, AddServer: true, StartOnBoot: false, SchemaVersion: "v1", OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint,
 		Server:    setupRuntimeServer{DisplayName: "New storage server", MOTD: "New server", MaxPlayers: 20, Timezone: "UTC"},
-		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
+		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: javaPort, BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
 		Storage:   setupRuntimeStorage{Type: "partition", Path: filepath.Join(dataRoot, "minecraft"), MountPoint: dataRoot, ExpectedUUID: "selected-data-uuid", ExpectedSource: "/dev/selected-data"},
 		Backups:   setupRuntimeBackups{Type: "nfs", Path: backupRoot, MountPoint: backupRoot, ExpectedSource: "nas:/selected", Keep: 7, Schedule: "*-*-* 06:00:00"}}
 	f.calls = nil
