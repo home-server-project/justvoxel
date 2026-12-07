@@ -133,6 +133,16 @@ Pilih edisi sesuai dengan tempat Anda menginstalnya.
 
 Lihat [panduan instalasi](../docs/INSTALLER.md) untuk langkah instalasi, persiapan disk, dan login pertama.
 
+## 🔒 Penerapan yang aman
+
+**Administrasi privat.** JustVoxel dirancang untuk dikelola melalui jaringan lokal atau privat tepercaya. Lalu lintas HTTP lokal tidak dienkripsi. **Jangan pernah membuka port HTTP bawaan antarmuka web (TCP 8099) langsung ke internet publik.** Untuk administrasi jarak jauh, gunakan jaringan privat terenkripsi seperti Tailscale atau NetBird dan batasi akses hanya untuk pengguna yang berwenang dan perangkat tepercaya.
+
+**Akses publik ke Minecraft.** Buka hanya port permainan Minecraft yang diperlukan pemain Anda, atau gunakan terowongan khusus permainan seperti Playit.gg. Jaga agar administrasi sistem tetap privat.
+
+Biarkan integrasi opsional tetap nonaktif kecuali diperlukan, dan berikan kepada setiap pengguna atau integrasi hanya izin yang dibutuhkan. Selalu perbarui JustVoxel dan komponen Minecraft Anda. Simpan cadangan independen di penyimpanan terpisah dan periksa secara berkala apakah cadangan tersebut dapat dipulihkan.
+
+Lihat [kebijakan keamanan](../SECURITY.md), [panduan antarmuka web](../docs/WEBUI.md), dan [panduan jaringan](../docs/NETWORKING.md).
+
 ## 🏠 Mengutamakan Minecraft, tetap bisa menjalankan layanan lain
 
 JustVoxel dibuat dan didukung terutama sebagai sistem siap pakai untuk server Minecraft. Sistem dasarnya tetap berupa **server AlmaLinux 10 bootc standar dengan Podman, Quadlet, systemd, SSH, NetworkManager, dan alat administrasi Linux standar**.

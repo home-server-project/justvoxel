@@ -133,6 +133,16 @@ Wybierz edycję odpowiednią dla swojego środowiska:
 
 [Instrukcja instalacji](../docs/INSTALLER.md) opisuje instalację, przygotowanie dysku i pierwsze logowanie.
 
+## 🔒 Bezpieczne wdrożenie
+
+**Prywatny dostęp administracyjny.** JustVoxel zaprojektowano do administrowania przez zaufane sieci lokalne lub prywatne. Lokalny ruch HTTP nie jest szyfrowany. **Nigdy nie udostępniaj domyślnego portu HTTP interfejsu WWW (TCP 8099) bezpośrednio w publicznym Internecie.** Do zdalnego administrowania używaj szyfrowanej sieci prywatnej, takiej jak Tailscale lub NetBird, i ogranicz dostęp do uprawnionych użytkowników i zaufanych urządzeń.
+
+**Publiczny dostęp do Minecrafta.** Udostępniaj tylko porty gry Minecraft potrzebne graczom lub użyj tunelu przeznaczonego do ruchu gry, takiego jak Playit.gg. Dostęp administracyjny do systemu powinien pozostać prywatny.
+
+Włączaj opcjonalne integracje tylko wtedy, gdy ich potrzebujesz, i przyznawaj każdemu użytkownikowi lub integracji wyłącznie niezbędne uprawnienia. Aktualizuj JustVoxel i komponenty Minecrafta. Przechowuj niezależne kopie zapasowe w oddzielnej przestrzeni dyskowej i regularnie sprawdzaj, czy można je przywrócić.
+
+Zobacz [politykę bezpieczeństwa](../SECURITY.md), [przewodnik po interfejsie WWW](../docs/WEBUI.md) i [przewodnik po sieci](../docs/NETWORKING.md).
+
 ## 🏠 Przede wszystkim Minecraft, ale nie tylko
 
 JustVoxel powstał i jest wspierany przede wszystkim jako system do prowadzenia serwerów Minecraft. U jego podstaw nadal działa standardowy **serwer AlmaLinux 10 bootc z narzędziami Podman, Quadlet, systemd, SSH, NetworkManager i typowymi narzędziami administracyjnymi Linuksa**.

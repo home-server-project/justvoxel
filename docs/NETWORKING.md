@@ -7,6 +7,12 @@ JustVoxel provides network management through two independent user interfaces:
 
 These interfaces may provide similar user-facing capabilities, but they are deliberately not dependencies of one another.
 
+## Public gameplay and private administration
+
+For public Minecraft gameplay, forward only the Minecraft game ports your players need or use a dedicated game tunnel such as Playit.gg. Use public game tunnels only for Minecraft traffic. Keep the WebUI, SSH, and router management interfaces off those tunnels.
+
+Administer JustVoxel from trusted devices on a trusted local network or through an encrypted private network such as Tailscale or NetBird. Restrict private-network access to authorized users and devices. Never expose the default HTTP WebUI port (TCP 8099) directly to the public Internet. See the [WebUI transport guidance](WEBUI.md).
+
 ## Independence rule
 
 The WebUI networking implementation must not:
@@ -44,6 +50,8 @@ The draggable, resizable Network window provides Refresh and these administrator
 Operators and Viewers receive Overview only. Management Agent authorization remains authoritative for all mutations; WebUI POST requests retain CSRF protection.
 
 ### Router workspace
+
+MikroTik RouterOS integration is optional. It lets JustVoxel manage Minecraft port forwarding on a compatible router. Keep router management interfaces, including WebFig and RouterOS REST, on a private network and restrict access to authorized administrators and devices. When using the connector, allow the appliance to reach the router's HTTPS REST endpoint privately.
 
 The Router tab has a setup guide and a live connection for MikroTik RouterOS. TP-Link Omada, UniFi, OpenWrt, OPNsense and Cisco are marked **Not supported yet**. Select the Router tab again to return from the guide or connection details to the provider cards.
 

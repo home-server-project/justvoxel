@@ -133,6 +133,16 @@ Choisissez l’édition qui correspond à votre environnement :
 
 Le [guide d’installation](../docs/INSTALLER.md) explique comment préparer le disque, installer JustVoxel et ouvrir une première session.
 
+## 🔒 Déploiement sécurisé
+
+**Administration privée.** JustVoxel est conçu pour être administré sur un réseau local ou privé de confiance. Le trafic HTTP local n’est pas chiffré. **N’exposez jamais directement à l’Internet public le port HTTP par défaut de l’interface Web (TCP 8099).** Pour l’administration à distance, utilisez un réseau privé chiffré comme Tailscale ou NetBird et limitez l’accès aux utilisateurs autorisés et aux appareils de confiance.
+
+**Accès public à Minecraft.** Exposez seulement les ports de jeu Minecraft dont vos joueurs ont besoin, ou utilisez un tunnel réservé au jeu comme Playit.gg. Gardez l’administration du système privée.
+
+Laissez les intégrations facultatives désactivées si vous n’en avez pas besoin et accordez à chaque utilisateur ou intégration seulement les autorisations nécessaires. Tenez JustVoxel et vos composants Minecraft à jour. Conservez des sauvegardes indépendantes sur un espace de stockage distinct et vérifiez périodiquement que vous pouvez les restaurer.
+
+Consultez la [politique de sécurité](../SECURITY.md), le [guide de l’interface Web](../docs/WEBUI.md) et le [guide réseau](../docs/NETWORKING.md).
+
 ## 🏠 Minecraft d’abord, avec de la place pour d’autres services
 
 JustVoxel est conçu et pris en charge avant tout comme système dédié aux serveurs Minecraft. Il repose sur un **serveur AlmaLinux 10 bootc standard avec Podman, Quadlet, systemd, SSH, NetworkManager et les outils d’administration Linux habituels**.

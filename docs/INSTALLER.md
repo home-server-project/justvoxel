@@ -39,4 +39,6 @@ Plan for about four CPU threads or vCPUs and at least 8 GiB RAM. For normal Mine
 
 Log in at the console as `voxel` with the initial password `voxel`. Change it at the first login prompt. Use the appliance WebUI or run `mjust` to start setup. Minecraft server creation and EULA acceptance happen in the appliance after installation.
 
+Keep administration on a trusted local network or an encrypted private network with restricted access. Never expose the default HTTP WebUI port (TCP 8099) directly to the public Internet. For public play, expose only the required Minecraft game ports or use a dedicated game tunnel. See the [security policy](../SECURITY.md) and [networking guide](NETWORKING.md).
+
 Reconnect additional storage after verifying the system boots. JustVoxel supports separate local storage and NFS/SMB targets for supported data and backup workflows. See the [storage guide](STORAGE.md), [SSH access guide](SSH.md), and [installer design](INSTALLER-DESIGN.md).

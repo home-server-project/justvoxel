@@ -133,6 +133,16 @@ HWS는 UPS/NUT 연동, SMART 및 NVMe 도구, 센서, 펌웨어 및 UEFI 제어,
 
 설치, 디스크 준비, 첫 로그인에 관한 자세한 내용은 [설치 가이드](../docs/INSTALLER.md)를 참고하세요.
 
+## 🔒 안전한 배포
+
+**관리 접속은 비공개로 유지하세요.** JustVoxel은 신뢰할 수 있는 로컬 또는 사설 네트워크에서 관리하도록 설계되었습니다. 로컬 HTTP 트래픽은 암호화되지 않습니다. **웹 UI의 기본 HTTP 포트(TCP 8099)를 공용 인터넷에 직접 노출하지 마세요.** 원격 관리에는 Tailscale이나 NetBird 같은 암호화된 사설 네트워크를 사용하고, 허가된 사용자와 신뢰할 수 있는 기기만 접속하도록 제한하세요.
+
+**Minecraft 공개 플레이.** 플레이어에게 필요한 Minecraft 게임 포트만 공개하거나 Playit.gg 같은 게임 전용 터널을 사용하세요. 어플라이언스 관리 접속은 비공개로 유지하세요.
+
+선택 연동 기능은 필요할 때만 활성화하고, 각 사용자나 연동 기능에는 필요한 권한만 부여하세요. JustVoxel과 Minecraft 구성 요소를 최신 상태로 유지하세요. 독립적인 백업을 별도 저장소에 보관하고, 복원할 수 있는지 주기적으로 확인하세요.
+
+[보안 정책](../SECURITY.md), [웹 UI 가이드](../docs/WEBUI.md), [네트워크 가이드](../docs/NETWORKING.md)를 참고하세요.
+
 ## 🏠 Minecraft 중심의 어플라이언스를 홈 서버로도 활용
 
 JustVoxel은 Minecraft 서버 어플라이언스를 중심으로 개발 및 지원됩니다. 기반 시스템은 **Podman, Quadlet, systemd, SSH, NetworkManager 및 표준 Linux 관리 도구를 갖춘 일반 AlmaLinux 10 bootc 서버**입니다.

@@ -133,6 +133,16 @@ HWS 加入實體機器支援，包括 UPS/NUT 整合、SMART 和 NVMe 工具、�
 
 請參閱[安裝指南](../docs/INSTALLER.md)，瞭解安裝、磁碟準備和首次登入的步驟。
 
+## 🔒 安全部署
+
+**私有管理存取。** JustVoxel 的設計是透過受信任的區域網路或私人網路進行管理。本機 HTTP 流量未加密。**切勿將網頁介面的預設 HTTP 連接埠（TCP 8099）直接暴露在公共網際網路上。** 如需遠端管理，請使用 Tailscale 或 NetBird 等加密的私人網路，並僅允許獲授權的使用者與受信任的裝置存取。
+
+**開放玩家公開連線。** 僅開放玩家所需的 Minecraft 遊戲連接埠，或使用 Playit.gg 等遊戲專用通道。系統的管理介面應維持不公開。
+
+僅在需要時啟用選用整合，並僅授予個別使用者或整合所需的權限。讓 JustVoxel 和 Minecraft 元件保持最新。將獨立備份保存在分開的儲存空間，並定期確認能否還原備份。
+
+請參閱[安全政策](../SECURITY.md)、[網頁介面指南](../docs/WEBUI.md)和[網路指南](../docs/NETWORKING.md)。
+
 ## 🏠 以 Minecraft 為主，也能執行其他服務
 
 JustVoxel 的設計和支援以 Minecraft 伺服器為主，底層仍是一般的 **AlmaLinux 10 bootc 伺服器，搭配 Podman、Quadlet、systemd、SSH、NetworkManager 和標準 Linux 管理工具**。

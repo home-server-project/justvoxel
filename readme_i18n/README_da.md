@@ -133,6 +133,16 @@ Vælg den udgave, der passer til det miljø, du installerer i.
 
 Se [installationsvejledningen](../docs/INSTALLER.md) for at få hjælp til installation, klargøring af diske og første login.
 
+## 🔒 Sikker implementering
+
+**Privat administration.** JustVoxel er udviklet til administration via lokale eller private netværk, du har tillid til. Lokal HTTP-trafik er ukrypteret. **Gør aldrig webgrænsefladens standardport til HTTP (TCP 8099) direkte tilgængelig fra det offentlige internet.** Brug et krypteret privat netværk som Tailscale eller NetBird til fjernadministration, og begræns adgangen til autoriserede brugere og enheder, du har tillid til.
+
+**Offentlig adgang til Minecraft.** Åbn kun de Minecraft-spilporte, dine spillere har brug for, eller brug en dedikeret spiltunnel som Playit.gg. Hold administrationen af systemet privat.
+
+Lad valgfrie integrationer være deaktiverede, medmindre du har brug for dem, og giv kun hver bruger eller integration de nødvendige tilladelser. Hold JustVoxel og dine Minecraft-komponenter opdaterede. Opbevar uafhængige sikkerhedskopier på separat lagerplads, og kontroller jævnligt, at du kan gendanne dem.
+
+Se [sikkerhedspolitikken](../SECURITY.md), [vejledningen til webgrænsefladen](../docs/WEBUI.md) og [netværksvejledningen](../docs/NETWORKING.md).
+
 ## 🏠 Udviklet til Minecraft med plads til mere
 
 JustVoxel er først og fremmest udviklet og understøttet som et Minecraft-serversystem. Under overfladen kører en almindelig **AlmaLinux 10 bootc-server med Podman, Quadlet, systemd, SSH, NetworkManager og almindelige Linux-administrationsværktøjer**.

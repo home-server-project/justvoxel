@@ -133,6 +133,16 @@ HWS 增加了物理机支持，包括 UPS/NUT 集成、SMART 和 NVMe 工具、�
 
 有关安装、磁盘准备和首次登录的说明，请参阅[安装指南](../docs/INSTALLER.md)。
 
+## 🔒 安全部署
+
+**私有管理访问。** JustVoxel 设计用于通过可信的本地网络或私有网络进行管理。本地 HTTP 流量未经加密。**切勿将 Web 界面的默认 HTTP 端口（TCP 8099）直接暴露在公共互联网上。** 如需远程管理，请使用 Tailscale 或 NetBird 等加密的私有网络，并仅允许获授权的用户和可信设备访问。
+
+**公开 Minecraft 游玩。** 仅开放玩家所需的 Minecraft 游戏端口，或使用 Playit.gg 等专用游戏隧道。仅通过私有方式访问设备的管理功能。
+
+仅在需要时启用可选集成，并仅向每个用户或集成授予所需的权限。及时更新 JustVoxel 和 Minecraft 组件。将独立备份保存在单独的存储空间，并定期验证备份是否可以恢复。
+
+请参阅[安全政策](../SECURITY.md)、[Web 界面指南](../docs/WEBUI.md)和[网络指南](../docs/NETWORKING.md)。
+
 ## 🏠 以 Minecraft 为主，也能运行其他服务
 
 JustVoxel 的设计和支持重点是 Minecraft 专用服务器。底层仍是标准的 **AlmaLinux 10 bootc 服务器，配有 Podman、Quadlet、systemd、SSH、NetworkManager 和标准 Linux 管理工具**。

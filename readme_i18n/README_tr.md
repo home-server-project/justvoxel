@@ -133,6 +133,16 @@ Kurulum yapacağınız ortama uygun sürümü seçin:
 
 Kurulum, disk hazırlığı ve ilk oturum açma için [kurulum kılavuzuna](../docs/INSTALLER.md) bakın.
 
+## 🔒 Güvenli dağıtım
+
+**Özel yönetim erişimi.** JustVoxel, güvenilir yerel veya özel ağlar üzerinden yönetilmek üzere tasarlanmıştır. Yerel HTTP trafiği şifrelenmez. **Web arayüzünün varsayılan HTTP bağlantı noktasını (TCP 8099) hiçbir zaman doğrudan internete açmayın.** Uzaktan yönetim için Tailscale veya NetBird gibi şifreli bir özel ağ kullanın ve erişimi yetkili kullanıcılar ve güvenilir cihazlarla sınırlayın.
+
+**Minecraft'a herkese açık erişim.** Yalnızca oyuncularınızın ihtiyaç duyduğu Minecraft oyun bağlantı noktalarını açın veya Playit.gg gibi oyuna özel bir tünel kullanın. Sistem yönetimine erişimi özel ağla sınırlı tutun.
+
+İsteğe bağlı entegrasyonları ihtiyaç duyana kadar devre dışı bırakın ve her kullanıcıya veya entegrasyona yalnızca gerekli izinleri verin. JustVoxel'u ve Minecraft bileşenlerini güncel tutun. Bağımsız yedekleri ayrı bir depolama alanında saklayın ve bunları geri yükleyebildiğinizi düzenli olarak doğrulayın.
+
+[Güvenlik politikasına](../SECURITY.md), [web arayüzü kılavuzuna](../docs/WEBUI.md) ve [ağ kılavuzuna](../docs/NETWORKING.md) bakın.
+
 ## 🏠 Öncelik Minecraft, kullanım alanı daha geniş
 
 JustVoxel öncelikle bir Minecraft sunucu sistemi olarak geliştirilir ve desteklenir. Temelinde ise **Podman, Quadlet, systemd, SSH, NetworkManager ve standart Linux yönetim araçlarını içeren bir AlmaLinux 10 bootc sunucusu** bulunur.

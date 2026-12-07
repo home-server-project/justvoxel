@@ -8,11 +8,13 @@ JustVoxel WebUI is designed for simple administration from a trusted local home 
 
 By default, Web management uses plain HTTP on TCP port `8099`. This is intentional: the appliance can show both a friendly local address such as `http://justvoxel.local:8099` and a direct address such as `http://192.168.1.50:8099` without requiring a private certificate or a self-signed certificate exception.
 
-Because default local WebUI traffic is not protected by TLS, administrator credentials and sessions should only be used on a network you trust. Do not forward TCP port `8099` directly to the public Internet.
+Use the WebUI from trusted devices on a trusted local network. Plain HTTP leaves credentials and session traffic unencrypted. Never expose TCP port `8099` directly to the public Internet.
 
 Direct HTTP sessions use cookies without the `Secure` attribute so browsers can send them over the local HTTP connection. Anyone able to observe that traffic can read the cookies. Requiring `Secure` for local sessions depends on a separate decision about how the appliance provides trusted HTTPS.
 
-If remote access is required, place JustVoxel behind a properly secured solution that provides trusted HTTPS or private-network access, such as an appropriately configured reverse proxy, VPN, Tailscale, or similar protected access. Those advanced access methods are separate from the default JustVoxel local WebUI.
+For remote administration, use an encrypted private network such as Tailscale or NetBird. Limit access to authorized users and trusted devices in the private network's access policy, and grant each WebUI user only the permissions they need. The private network encrypts traffic carried inside its tunnel. An `http://` WebUI address still uses HTTP and has no TLS protection of its own.
+
+Trusted HTTPS through a properly configured reverse proxy is also an option. See the [networking guide](NETWORKING.md) and the [AI and API connections guide](AI-API-CONNECTIONS.md) for deployment details.
 
 In the Minecraft Servers dashboard workspace, **Add Minecraft Server** opens the maintained first-run Setup flow (`/setup`) until appliance configuration is complete. After configuration it opens Add Server (`/minecraft/servers/add`). A bookmarked Add Server GET also redirects to Setup on an unconfigured appliance; stale Add Server POST requests are refused without starting first-run mutations.
 
@@ -512,12 +514,13 @@ presentation. Disabling the gateway preserves settings, while Full Factory Reset
 revokes/deletes every connection and returns the gateway to disabled before
 cleanup. The reset review includes this consequence even if cleanup later fails.
 
-The local HTTP default remains unencrypted. Keep port 8099 off the public Internet
-and arrange trusted HTTPS/VPN access for remote clients. Local OAuth uses OAuth
-2.1 authorization code with PKCE S256 and requires HTTPS presentation. Remote AI
-providers require a reachable HTTPS MCP address; a private LAN address is not
-reachable by cloud providers. No AI provider model API key is required. No tunnel
-or Internet exposure is configured automatically. Provider/application and
+For integrations that need remote access, use trusted HTTPS or an encrypted
+private network, as appropriate for the client. Local OAuth uses OAuth 2.1
+authorization code with PKCE S256 and requires HTTPS presentation. Remote AI
+providers using MCP require a reachable, trusted HTTPS MCP endpoint. Remote
+clients using REST can also use a deliberately configured trusted HTTPS
+endpoint. JustVoxel does not configure tunnels or Internet exposure
+automatically. Provider/application and
 package/subscription support determine actual connectivity; JustVoxel does not
 need a provider model API key to expose MCP/REST. See
 [AI-API-CONNECTIONS.md](AI-API-CONNECTIONS.md) for the full guide.
