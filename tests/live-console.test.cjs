@@ -8,7 +8,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const app = read('webui/internal/server/static/app.js');
 const setup = read('webui/internal/server/static/setup-operation.js');
 const template = read('webui/internal/server/templates/setup_progress.html');
-const consoleCode = app.slice(app.indexOf('window.JustVoxelLiveConsole = (() => {'), app.indexOf('\ndocument.addEventListener("keydown", (event) => {\n  if (event.key !== "Escape") return;'));
+const consoleCode = app.slice(app.indexOf('const liveConsoleRefreshDelay ='), app.indexOf('\ndocument.addEventListener("keydown", (event) => {\n  if (event.key !== "Escape") return;'));
 const A = '12345678-1234-4123-8123-123456789abc';
 const B = '12345678-1234-4123-8123-123456789abd';
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };

@@ -263,6 +263,8 @@ function cardHarness({member = false, responses = [], liveResponses = [], bootCh
   const status = card.appendChild(new Element('.minecraft-server-state'));
   status.textContent = runningChecked ? 'Running' : 'Stopped';
   status.className = 'minecraft-server-state ' + (runningChecked ? 'success' : 'error');
+  const runtimeLogs = card.appendChild(new Element('[data-server-runtime-logs]'));
+  runtimeLogs.hidden = true;
   const running = card.appendChild(new Element('[data-server-running]')); running.checked = runningChecked;
   const runningLabel = card.appendChild(new Element('[data-server-running-label]'));
   const boot = card.appendChild(new Element('[data-server-boot]')); boot.checked = bootChecked;
@@ -284,7 +286,7 @@ function cardHarness({member = false, responses = [], liveResponses = [], bootCh
   const guide = menu.appendChild(new Element('a'));
   guide.href = `/minecraft/how-to-connect?server=${ids[1]}`;
   const feedback = new Element('feedback');
-  const calls = [], deletes = [], dialogs = [], selections = [], launches = [], copied = [];
+  const calls = [], deletes = [], dialogs = [], selections = [], launches = [], copied = [], runtimeSelections = [];
   const dashboard = {dataset: {selectedMinecraftId: ids[0]}};
   const dropdowns = ['minecraft','version','plugins','backups','migration'].map(workspace => ({workspace,value:ids[0],syncServerSelection(id) { this.value = id; }}));
   const selectionEvents = [];
@@ -344,6 +346,7 @@ function cardHarness({member = false, responses = [], liveResponses = [], bootCh
       return {ok: !result.error, redirected: false, json: async () => result};
     },
   });
+  context.window.JustVoxelSystem = {openRuntimeLogs: id => runtimeSelections.push(id)};
   const app = readFileSync(`${root}static/app.js`, 'utf8');
   const sharedStart = app.indexOf('const workspaceUsername =');
   const sharedEnd = app.indexOf('globalThis.justVoxelServerSelection =', sharedStart);
@@ -368,6 +371,7 @@ function cardHarness({member = false, responses = [], liveResponses = [], bootCh
     return event;
   };
   return {card, status, running, runningLabel, boot, restart, remove, invite, feedback, calls, deletes, dialogs, menu, links, guide, selections, launches, copied, context, location, dashboard, dropdowns, selectionEvents,
+    runtimeLogs, runtimeSelections,
     startLive: () => context.initializeLive({isConnected: true}, () => [card]),
     poll: () => poll(),
     fire, arrange: () => { arranging = true; }, refreshes: () => refreshes,
@@ -613,7 +617,15 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   assert.match(template, />⋯<\/summary>/);
   assert.doesNotMatch(template, />\.\.\.<\/summary>|<span>Server<\/span>|Enabled ·/);
   assert.match(template, /<span data-server-running-label>{{if and \.RecoveryStop \.Running}}Stop{{else}}Server running{{end}}<\/span>/);
-  assert.match(template, /<span>{{if \.NetworkMember}}Bedrock via Network{{else}}Bedrock port{{end}}<\/span><strong>{{if \.ConnectionAvailable}}{{if \.ConnectionBedrockEnabled}}{{\.ConnectionBedrockPort}}{{else}}Disabled{{end}}{{else}}Unavailable{{end}}<\/strong>/);
+  const bedrockPort = [
+    '<span>{{if .NetworkMember}}Bedrock via Network{{else}}Bedrock port{{end}}</span><strong>',
+    '{{if and .NativeBedrock (not .NetworkMember)}}',
+    '{{if .NativeBedrockTCPPort}}{{.NativeBedrockTCPPort}}{{else}}Unavailable{{end}}',
+    '{{else if .ConnectionAvailable}}',
+    '{{if .ConnectionBedrockEnabled}}{{.ConnectionBedrockPort}}{{else}}Disabled{{end}}',
+    '{{else}}Unavailable{{end}}</strong>',
+  ].join('');
+  assert.ok(template.includes(bedrockPort));
   for (const page of [template, header]) assert.ok(page.includes('href="/static/storage-browser.css"'));
   assert.doesNotMatch(css, /minecraft-server-more>summary/);
   const menuSurface = css.match(/\.minecraft-server-more \.minecraft-server-more-items \{([^}]+)\}/)[1];
@@ -629,6 +641,20 @@ test('Inventory reuses the actual Storage menu and bounded responsive card grid'
   const typography = shared.match(/\.storage-action-menu-popover :is\(button,a\)\{([^}]+)\}/)[1];
   for (const declaration of ['font-family:inherit', 'font-size:.82rem', 'font-weight:650', 'line-height:normal', 'text-align:left', 'align-items:center', 'padding:.58rem .65rem']) assert.ok(typography.includes(declaration));
   assert.match(shared, /\.storage-action-menu-popover \.storage-action-danger\{color:#ffb29a\}/);
+});
+
+test('Runtime shortcut layout only affects the header when the shortcut is visible', () => {
+  const css = ['app.css', 'minecraft-servers.css']
+    .map(name => readFileSync(`${root}static/${name}`, 'utf8')).join('\n');
+  const neighborRules = Array.from(css.matchAll(/([^{}]+)\{([^{}]+)\}/g))
+    .filter(([, selector]) => selector.includes('.minecraft-server-heading')
+      && selector.includes('[data-server-runtime-logs]')
+      && /\bh2\b|\.minecraft-server-state/.test(selector));
+  assert.ok(neighborRules.length > 0);
+  for (const [, selector] of neighborRules) {
+    assert.match(selector, /:has\(\s*>\s*\[data-server-runtime-logs\]:not\(\[hidden\]\)\s*\)/);
+  }
+  assert.ok(neighborRules.some(([, , declarations]) => /text-overflow:\s*ellipsis/.test(declarations)));
 });
 
 test('Inventory action lane is between workspace header and body, without tab roles', () => {
@@ -1026,6 +1052,25 @@ const stateRow = (id, state, state_class, running, can_switch, card_health, fiel
   runtime_state: state.toLowerCase(), can_start: state === 'Stopped' || state === 'Failed',
   can_restart: state === 'Running', recovery_stop: ['Starting', 'Restart pending', 'Failed'].includes(state),
   ...fields,
+});
+
+test('a restart-loop warning toggles the header shortcut and opens the exact server journal', async () => {
+  const healthy = stateRow(ids[1], 'Running', 'success', true, true, 'success');
+  const loop = stateRow(ids[1], 'Restart loop', 'warning', true, true, 'warning',
+    {runtime_state: 'running', runtime_loop: true});
+  const f = cardHarness({runningChecked: true, liveResponses: [[healthy], [loop], [healthy]]});
+  f.startLive();
+  await f.settle();
+  assert.equal(f.runtimeLogs.hidden, true);
+  await f.poll();
+  assert.equal(f.status.textContent, 'Restart loop');
+  assert.equal(f.status.className, 'minecraft-server-state warning');
+  assert.equal(f.runtimeLogs.hidden, false);
+  assert.equal(f.fire(f.runtimeLogs, 'click').defaultPrevented, true);
+  assert.deepEqual(f.runtimeSelections, [ids[1]]);
+  await f.poll();
+  assert.equal(f.status.textContent, 'Running');
+  assert.equal(f.runtimeLogs.hidden, true);
 });
 
 for (const [display, runtimeState] of [['Starting', 'starting'], ['Restart pending', 'restart_pending']]) {

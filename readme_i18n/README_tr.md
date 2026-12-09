@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel, kendi ortamınızda barındırabileceğiniz, Minecraft'a özel hazır bir sunucu sistemidir. Uyumlu bir PC'ye, dizüstü bilgisayara, fiziksel sunucuya, sanal makineye veya kendi işletim sistemi imajınızı çalıştırmanıza izin veren bir barındırma hizmetine kurun. Ardından Minecraft'ı tarayıcıdan yönetin.
@@ -71,6 +71,16 @@ JustVoxel, kendi ortamınızda barındırabileceğiniz, Minecraft'a özel hazır
 Bakımını yapmanız gereken bir betik koleksiyonu veya ayrıca kurmanız gereken bir Minecraft yönetim paneli yok.
 
 Eski bir dizüstü bilgisayarınız veya PC'niz mi var? **JustVoxel HWS ile bu donanımı bir çekmecede bekletmek yerine Minecraft'a özel bir sunucuya dönüştürebilirsiniz.** Desteklenen dizüstü bilgisayarlarda, kapak kapatıldığında uykuya geçişi engelleyerek sunucunun çalışmaya devam etmesini sağlayabilirsiniz. Ayrıca yerel konsol ekranını hemen veya kısa bir gecikmenin ardından kapatabilirsiniz.
+
+## ❤️ Aile için geliştirildi. Herkesle paylaşıldı.
+
+**JustVoxel ücretsizdir, açık kaynaklıdır ve ücretsiz kalacaktır.** Abonelik, ücretli sürüm veya ödeme yapmadan kullanılamayan özellik yoktur.
+
+JustVoxel, kendi çocuğuma özel bir Minecraft sunucusu kurmak için başladığım bir hobi projesiydi. Zamanla eksiksiz bir Minecraft sunucu sistemine dönüştü ve onu herkesle paylaşmaya karar verdim.
+
+Geliştirme sürecinde otomatik testler, kapsamlı uygulamalı testler ve kendi donanımımda gerçek kullanım yer alıyor. Bu kişisel projeyi boş zamanlarımda sürdürüyorum.
+
+Amaç basit: ailelerin, arkadaşların ve toplulukların gereksiz karmaşa veya düzenli yazılım masrafı olmadan kendi Minecraft sunucularını çalıştırabilmesi.
 
 ## ✨ Minecraft sunucusu barındırmak artık daha kolay
 
@@ -118,6 +128,40 @@ Her iki sürüm de aynı JustVoxel Kontrol Merkezi'ni, Management API'yi, Minecr
 
 [VM ve HWS sürümlerinin desteklediği özellikleri inceleyin](../docs/VARIANTS.md)
 
+## ⚙️ Sistem gereksinimleri
+
+JustVoxel, yeniden değerlendirilen bilgisayarlar ve mini PC’lerden özel sunuculara ve sanal makinelere kadar çeşitli sistemlerde çalışacak şekilde tasarlanmıştır.
+
+Gerekli kaynaklar Minecraft sürümüne, dünyanın büyüklüğüne, etkin oyuncu sayısına, eklentilere, modlara, görüş mesafesine ve aynı anda çalışan Minecraft sunucularının sayısına bağlıdır.
+
+| Bileşen | Önerilen başlangıç yapılandırması |
+| --- | --- |
+| Mimari | x86-64 |
+| Önyükleme modu | UEFI |
+| İşlemci | 4 işlemci iş parçacığı veya vCPU |
+| RAM | Başlangıç için 8 GiB, daha fazla pay bırakmak için 12–16 GiB önerilir |
+| Sanal makine depolama alanı | 40 GiB veya üzeri |
+| Fiziksel sistem sürücüsü | 64 GB veya üzeri |
+| İşletim sistemi ve Minecraft için ortak depolama | 128 GB veya üzeri SSD/NVMe önerilir |
+| Ağ | Kurulum ve güncellemeler için internet erişimi |
+
+Bunlar kesin asgari gereksinimler değil, genel önerilerdir. Az sayıda oyuncunun bulunduğu küçük bir Minecraft dünyası 4 GiB RAM ile çalışabilir, ancak akıcı bir oyun deneyimi garanti edilemez. Daha büyük dünyalar, çok sayıda mod kullanılan sunucular, daha fazla oyuncu ve aynı anda çalışan birden çok Minecraft örneği çok daha fazla kaynak gerektirebilir.
+
+[Kurulum kılavuzuna](../docs/INSTALLER.md) bakın.
+
+### 🖥️ Kendi sunucumda kullanım
+
+JustVoxel’u kendi özel Minecraft sunucumda da kullanıyorum. Sunucu, yeniden değerlendirdiğim kompakt bir Dell Micro PC’de çalışıyor.
+
+Donanım:
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 çekirdek ve 12 iş parçacığı
+- 32 GiB RAM
+- 256 GB NVMe SSD
+
+Pahalı kurumsal donanım gerekmez. Yeniden değerlendirilen bir bilgisayar, planlanan kullanım için yeterli kaynağa sahipse mükemmel bir özel Minecraft sunucusu olabilir.
+
 ## 🚀 JustVoxel'u kurun
 
 Tek bir kurulum ISO'su iki JustVoxel sürümünü de destekler.
@@ -133,9 +177,21 @@ Kurulum yapacağınız ortama uygun sürümü seçin:
 
 Kurulum, disk hazırlığı ve ilk oturum açma için [kurulum kılavuzuna](../docs/INSTALLER.md) bakın.
 
+## 🔒 Güvenli dağıtım
+
+**Özel yönetim erişimi.** JustVoxel, güvenilir yerel veya özel ağlar üzerinden yönetilmek üzere tasarlanmıştır. Yerel HTTP trafiği şifrelenmez. **Web arayüzünün varsayılan HTTP bağlantı noktasını (TCP 8099) hiçbir zaman doğrudan internete açmayın.** Uzaktan yönetim için Tailscale veya NetBird gibi şifreli bir özel ağ kullanın ve erişimi yetkili kullanıcılar ve güvenilir cihazlarla sınırlayın.
+
+**Minecraft'a herkese açık erişim.** Yalnızca oyuncularınızın ihtiyaç duyduğu Minecraft oyun bağlantı noktalarını açın veya Playit.gg gibi oyuna özel bir tünel kullanın. Sistem yönetimine erişimi özel ağla sınırlı tutun.
+
+İsteğe bağlı entegrasyonları ihtiyaç duyana kadar devre dışı bırakın ve her kullanıcıya veya entegrasyona yalnızca gerekli izinleri verin. JustVoxel'u ve Minecraft bileşenlerini güncel tutun.
+
+Verilerinizi daha iyi korumak için JustVoxel’u yedekleri ek bir sürücü, USB depolama aygıtı veya SMB/NFS ağ paylaşımı gibi ayrı bir depolama alanında saklayacak şekilde yapılandırın. Yedeklerinizi geri yükleyebildiğinizi düzenli olarak doğrulayın.
+
+[Güvenlik politikasına](../SECURITY.md), [web arayüzü kılavuzuna](../docs/WEBUI.md) ve [ağ kılavuzuna](../docs/NETWORKING.md) bakın.
+
 ## 🏠 Öncelik Minecraft, kullanım alanı daha geniş
 
-JustVoxel öncelikle bir Minecraft sunucu sistemi olarak geliştirilir ve desteklenir. Temelinde ise **Podman, Quadlet, systemd, SSH, NetworkManager ve standart Linux yönetim araçlarını içeren bir AlmaLinux 10 bootc sunucusu** bulunur.
+JustVoxel öncelikle bir Minecraft sunucu sistemi olarak geliştirilir ve desteklenir. Temelinde ise **Podman, Quadlet, systemd, SSH, NetworkManager ve standart Linux yönetim araçlarını içeren bir AlmaLinux OS 10 bootc sunucusu** bulunur.
 
 İleri düzey kullanıcılar aynı makineyi daha kapsamlı bir ev sunucusu olarak kullanabilir ve Minecraft'ın yanında başka konteynerler de çalıştırabilir.
 
@@ -376,7 +432,7 @@ Tarayıcıdan erişilen WebUI ayrıcalıksız çalışır. Tarayıcıya bir root
 
 ## 🔄 Sistem ve Minecraft güncellemeleri ayrı yürütülür
 
-JustVoxel, Home Server Base 10 / AlmaLinux 10 üzerine kurulu, imajla yönetilen bir Minecraft sunucu sistemidir.
+JustVoxel, Home Server Base 10 / AlmaLinux OS 10 üzerine kurulu, imajla yönetilen bir Minecraft sunucu sistemidir.
 
 İşletim sistemi güncellemeleri Minecraft sürümlerinden, sunucu yazılımlarından, eklentilerden, modlardan ve konteyner güncellemelerinden ayrı yürütülür.
 

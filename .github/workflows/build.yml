@@ -5,9 +5,8 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+      - ".github/workflows/**"
   workflow_dispatch:
-  schedule:
-    - cron: '0 8 * * 6'
 
 concurrency:
   group: stable-products
@@ -140,6 +139,12 @@ jobs:
               ;;
             first)
               cat "${work}/notes.md" >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            skip)
+              printf '%s\n' \
+                'Stable appliance images published successfully.' \
+                'No release-eligible JustVoxel source changes since the previous published Stable GitHub release.' \
+                'GitHub release publication skipped.' >> "${GITHUB_STEP_SUMMARY}"
               ;;
             publish)
               {

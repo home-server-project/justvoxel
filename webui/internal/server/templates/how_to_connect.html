@@ -45,10 +45,12 @@
     <input id="connect-domain" type="text" autocomplete="off" spellcheck="false" maxlength="253" placeholder="{{t "ui.ee843216077b"}}" aria-describedby="connect-domain-help" disabled>
     <input id="connect-custom" type="checkbox" role="switch" aria-label="{{t "ui.2491ac59c4bb"}}" data-connect-method="custom"{{if not .Available}} disabled{{end}}>
     {{end}}{{end}}
-    <button type="button" data-connect-print disabled>{{t "ui.af168522d640"}}</button>
     <small class="muted" id="connect-domain-help">{{t "ui.ec2ae07ec7b8"}}</small>
   </div>
-  <div class="connect-invite-controls"><button type="button" data-connect-invite disabled>{{t "ui.2614b42d8452"}}</button></div>
+  <div class="connect-invite-controls">
+    <button type="button" data-connect-invite disabled>{{t "ui.2614b42d8452"}}</button>
+    <button type="button" data-connect-print disabled>{{t "ui.af168522d640"}}</button>
+  </div>
   <noscript><p>{{t "ui.37c0da68dbf6"}}</p></noscript>
 </section>
 <dialog class="jv-popup connect-invitation" data-connect-invitation aria-labelledby="connect-invitation-title">

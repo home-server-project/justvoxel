@@ -16,6 +16,7 @@ var minecraftContainerName = regexp.MustCompile(`^minecraft-(jv-[a-z0-9]{6,12})$
 type minecraftLiveMemory struct {
 	ID           string   `json:"id"`
 	State        string   `json:"state,omitempty"`
+	RuntimeLoop  bool     `json:"runtime_loop,omitempty"`
 	RuntimeState string   `json:"runtime_state,omitempty"`
 	CardHealth   string   `json:"card_health,omitempty"`
 	StateClass   string   `json:"state_class,omitempty"`
@@ -41,7 +42,7 @@ func glancesMemoryNumber(raw json.RawMessage) (float64, bool) {
 
 func (a *App) minecraftServersLiveMemory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	session, _, ok := a.systemMonitorIdentity(w, r)
+	session, identity, ok := a.systemMonitorIdentity(w, r)
 	if !ok {
 		return
 	}
@@ -49,6 +50,10 @@ func (a *App) minecraftServersLiveMemory(w http.ResponseWriter, r *http.Request)
 	byID := make(map[string]int)
 	instances, err := a.independentServerInventory(r.Context(), session)
 	if err == nil {
+		var loops map[string]bool
+		if isAdministratorLevel(identity.Role) {
+			loops = runtimeLoopInstances(a.runtimeHealthWarnings(r.Context(), session))
+		}
 		lifecycle, supported := a.api.(minecraftServerLifecycleAPI)
 		for _, instance := range instances {
 			row := minecraftLiveMemory{ID: instance.ID}
@@ -57,6 +62,10 @@ func (a *App) minecraftServersLiveMemory(w http.ResponseWriter, r *http.Request)
 				if err == nil && status.ID == instance.ID {
 					var summary minecraftServerSummary
 					summary.setState(minecraftControlState(status))
+					if loops[instance.ID] {
+						summary.showRuntimeLoop()
+						row.RuntimeLoop = true
+					}
 					row.State, row.StateClass, row.CardHealth = summary.State, summary.StateClass, summary.CardHealth
 					row.RuntimeState = summary.RuntimeState
 					row.Running, row.CanSwitch = &summary.Running, &summary.CanSwitch

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="Översikt över JustVoxels kontrollcenter"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Översikt över JustVoxels kontrollcenter"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel är ett dedikerat system för att driva egna Minecraft-servrar. Du kan installera det på en kompatibel PC, bärbar dator, fysisk server eller virtuell maskin, eller hos en värdtjänst där du får använda en egen operativsystemsavbildning. Sedan hanterar du Minecraft i webbläsaren.
@@ -71,6 +71,16 @@ JustVoxel är ett dedikerat system för att driva egna Minecraft-servrar. Du kan
 Du behöver varken underhålla egna skript eller installera en separat kontrollpanel för Minecraft.
 
 Har du en gammal bärbar dator eller PC liggande? **Med JustVoxel HWS kan den få nytt liv som dedikerad Minecraft-server.** På bärbara datorer som stöds kan du stänga av viloläget när locket stängs, så att servern fortsätter att köra med locket nere. Via den lokala konsolen kan du också stänga av skärmen direkt eller efter en kort stund.
+
+## ❤️ Byggt för familjen. Delat med alla.
+
+**JustVoxel är gratis, har öppen källkod och kommer att förbli gratis.** Det finns inga prenumerationer, betalversioner eller funktioner bakom en betalvägg.
+
+JustVoxel började som ett personligt hobbyprojekt när jag ville ge mitt eget barn en dedikerad Minecraft-server. Det växte till ett komplett system för Minecraft-servrar som jag bestämde mig för att dela med alla.
+
+I utvecklingen ingår automatiserade tester, omfattande praktiska tester och användning på min egen hårdvara. Jag underhåller projektet på min fritid.
+
+Målet är enkelt: familjer, vänner och gemenskaper ska kunna driva sin egen Minecraft-server utan onödigt krångel eller återkommande programvarukostnader.
 
 ## ✨ Enklare att drifta Minecraft-servrar
 
@@ -118,6 +128,40 @@ Båda utgåvorna har samma kontrollcenter, Management API, Minecraft-funktioner,
 
 [Läs om funktionsstödet i VM och HWS](../docs/VARIANTS.md)
 
+## ⚙️ Systemkrav
+
+JustVoxel är utformat för att köras på allt från återanvända datorer och mini-PC till dedikerade servrar och virtuella maskiner.
+
+Resursbehovet beror på Minecraft-utgåvan, världens storlek, antalet aktiva spelare, insticksprogram, moddar, siktavstånd och hur många Minecraft-servrar som körs samtidigt.
+
+| Komponent | Rekommenderad utgångspunkt |
+| --- | --- |
+| Arkitektur | x86-64 |
+| Startläge | UEFI |
+| CPU | 4 CPU-trådar eller vCPU:er |
+| RAM | 8 GiB till att börja med, 12–16 GiB rekommenderas för extra marginal |
+| Lagring för VM | Minst 40 GiB |
+| Fysisk systemenhet | Minst 64 GB |
+| Gemensam lagring för operativsystem och Minecraft | SSD/NVMe på minst 128 GB rekommenderas |
+| Nätverk | Internetanslutning för installation och uppdateringar |
+
+Det här är allmänna rekommendationer, inte strikta minimikrav. En liten Minecraft-värld med några få spelare kan fungera med 4 GiB RAM, men det är inte säkert att spelet flyter på. Större världar, servrar med många moddar, fler spelare och flera Minecraft-instanser som körs samtidigt kan kräva betydligt mer resurser.
+
+Se [installationsguiden](../docs/INSTALLER.md).
+
+### 🖥️ I drift på min egen server
+
+Jag använder även JustVoxel på min egen dedikerade Minecraft-server, som körs på en kompakt, återanvänd Dell Micro-PC.
+
+Hårdvara:
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 kärnor och 12 trådar
+- 32 GiB RAM
+- 256 GB NVMe-SSD
+
+Dyr företagshårdvara behövs inte. En återanvänd dator fungerar utmärkt som dedikerad Minecraft-server om den har tillräckliga resurser för den tänkta användningen.
+
 ## 🚀 Installera JustVoxel
 
 Samma ISO-avbildning används för att installera båda utgåvorna av JustVoxel.
@@ -133,9 +177,21 @@ Välj den utgåva som passar din installationsmiljö:
 
 I installationsguiden beskrivs hur du installerar JustVoxel, förbereder disken och loggar in första gången. [Installationsguide](../docs/INSTALLER.md)
 
+## 🔒 Säker driftsättning
+
+**Privat administration.** JustVoxel är utformat för administration via betrodda lokala eller privata nätverk. Lokal HTTP-trafik är okrypterad. **Exponera aldrig webbgränssnittets standardport för HTTP (TCP 8099) direkt mot internet.** Använd ett krypterat privat nätverk som Tailscale eller NetBird för fjärradministration och begränsa åtkomsten till behöriga användare och betrodda enheter.
+
+**Offentlig åtkomst till Minecraft.** Öppna bara de Minecraft-spelportar som spelarna behöver eller använd en särskild speltunnel som Playit.gg. Håll administrationen av systemet privat.
+
+Låt valfria integrationer vara inaktiverade tills du behöver dem och ge varje användare eller integration endast nödvändiga behörigheter. Håll JustVoxel och dina Minecraft-komponenter uppdaterade.
+
+Skydda dina data bättre genom att ställa in JustVoxel så att säkerhetskopior sparas på en separat lagringsenhet, till exempel en extra disk, ett USB-minne eller en SMB/NFS-nätverksresurs. Kontrollera regelbundet att säkerhetskopiorna går att återställa.
+
+Se [säkerhetspolicyn](../SECURITY.md), [webbgränssnittets guide](../docs/WEBUI.md) och [nätverksguiden](../docs/NETWORKING.md).
+
 ## 🏠 Minecraft i första hand, med plats för annat
 
-JustVoxel utvecklas och stöds i första hand som ett system för Minecraft-servrar. I grunden är det en vanlig **AlmaLinux 10-server med bootc, Podman, Quadlet, systemd, SSH, NetworkManager och vanliga administrationsverktyg för Linux**.
+JustVoxel utvecklas och stöds i första hand som ett system för Minecraft-servrar. I grunden är det en vanlig **AlmaLinux OS 10-server med bootc, Podman, Quadlet, systemd, SSH, NetworkManager och vanliga administrationsverktyg för Linux**.
 
 Avancerade användare kan använda samma maskin som hemmaserver för fler ändamål och köra andra containrar vid sidan av Minecraft.
 
@@ -376,7 +432,7 @@ Webbgränssnittet körs utan förhöjda behörigheter. Ändringar som kräver s�
 
 ## 🔄 Separata uppdateringar för systemet och Minecraft
 
-JustVoxel bygger på Home Server Base 10 / AlmaLinux 10 och hanteras via systemavbildningar.
+JustVoxel bygger på Home Server Base 10 / AlmaLinux OS 10 och hanteras via systemavbildningar.
 
 Operativsystemet uppdateras separat från Minecraft-versioner, serverprogramvara, insticksprogram, moddar och containeruppdateringar.
 

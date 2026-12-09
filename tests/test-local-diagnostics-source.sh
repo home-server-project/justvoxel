@@ -54,7 +54,7 @@ catalog_text_used "$app" 'Generate support report'
 grep -Fq 'generateSupport.hidden = selectedGroup !== "Support"' "$app"
 grep -Fq 'requestedEntry = result.log' "$app"
 grep -Fq 'logs.unshift(result.log)' "$app"
-grep -Fq '["Setup", "Migration", "Restore", "Plugins", "Reset", "Network", "Update", "Support", "Failed units"]' "$app"
+grep -Fq '["Setup", "Migration", "Restore", "Plugins", "Reset", "Network", "Update", "Support", "Runtime", "Failed units"]' "$app"
 grep -Fq 'validOperationID(id)' "$agent"
 grep -Fq 'O_NOFOLLOW' "$agent"
 grep -Fq 'operationDiagnosticLimit' "$agent"

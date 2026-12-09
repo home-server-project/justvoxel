@@ -8,11 +8,13 @@ JustVoxel WebUI is designed for simple administration from a trusted local home 
 
 By default, Web management uses plain HTTP on TCP port `8099`. This is intentional: the appliance can show both a friendly local address such as `http://justvoxel.local:8099` and a direct address such as `http://192.168.1.50:8099` without requiring a private certificate or a self-signed certificate exception.
 
-Because default local WebUI traffic is not protected by TLS, administrator credentials and sessions should only be used on a network you trust. Do not forward TCP port `8099` directly to the public Internet.
+Use the WebUI from trusted devices on a trusted local network. Plain HTTP leaves credentials and session traffic unencrypted. Never expose TCP port `8099` directly to the public Internet.
 
 Direct HTTP sessions use cookies without the `Secure` attribute so browsers can send them over the local HTTP connection. Anyone able to observe that traffic can read the cookies. Requiring `Secure` for local sessions depends on a separate decision about how the appliance provides trusted HTTPS.
 
-If remote access is required, place JustVoxel behind a properly secured solution that provides trusted HTTPS or private-network access, such as an appropriately configured reverse proxy, VPN, Tailscale, or similar protected access. Those advanced access methods are separate from the default JustVoxel local WebUI.
+For remote administration, use an encrypted private network such as Tailscale or NetBird. Limit access to authorized users and trusted devices in the private network's access policy, and grant each WebUI user only the permissions they need. The private network encrypts traffic carried inside its tunnel. An `http://` WebUI address still uses HTTP and has no TLS protection of its own.
+
+Trusted HTTPS through a properly configured reverse proxy is also an option. See the [networking guide](NETWORKING.md) and the [AI and API connections guide](AI-API-CONNECTIONS.md) for deployment details.
 
 In the Minecraft Servers dashboard workspace, **Add Minecraft Server** opens the maintained first-run Setup flow (`/setup`) until appliance configuration is complete. After configuration it opens Add Server (`/minecraft/servers/add`). A bookmarked Add Server GET also redirects to Setup on an unconfigured appliance; stale Add Server POST requests are refused without starting first-run mutations.
 
@@ -389,11 +391,37 @@ return to the same Plugins popup. Re-check recovery retains maintenance exclusio
 until an exact target or restored original state can be verified.
 
 System Logs categories appear exactly in this order: **Setup, Migration,
-Restore, Plugins, Reset, Network, Update, Support, Failed units**. Plugins supports the same
+Restore, Plugins, Reset, Network, Update, Support, Runtime, Failed units**. Plugins supports the same
 list/select/read/download flow as other operation groups. Deep links accept
 `workspace=system&tab=logs&log_group=plugins&log_id=<operation UUID>` with existing
 identifier validation. Plugin startup failure evidence is bounded and sanitized;
 it does not expose the full Minecraft server log.
+
+Administrators can open **System → Logs → Runtime** and select a service to see
+its current state, restart and exit details, and recent journal entries from this
+boot. The selector shows a service or Minecraft software icon next to each
+entry. **Minecraft Servers** includes registered servers and Minecraft Network
+(Velocity). **JustVoxel Services** includes the Management Agent, WebUI, and
+File Browser. **Networking & Remote Access** includes NetworkManager and
+supported Remote Access providers. **UPS** appears on JustVoxel HWS. Stopped
+services and servers whose containers have been recreated can still have journal
+entries.
+
+Runtime refreshes about every 2.5 seconds while open. **Pause** keeps the current
+view and **Resume** catches up with available entries. **Search** highlights
+matches while the complete retained journal stays visible. Use **Previous match**
+and **Next match**, or **Shift+Enter** and **Enter** in the search field, to move
+between matches. Scroll to the bottom to follow new entries again. The
+viewer flags limited history, lost journal continuity, and entries dropped from
+the browser view. **Copy** and **Download** use the same report, including the
+selected service, capture time in UTC, runtime metadata, and the complete
+retained transcript even when a search is active. Reports are sanitized and
+stay local.
+
+A Minecraft server may show **Restart loop** after three automatic restarts
+within five minutes without evidence of recovery. Use **View runtime logs**
+in that server's card header in **Minecraft Servers**, or in the warning in
+**System → Health**, to open its Runtime journal.
 
 In **System -> Logs -> Network**, **Generate network report** creates a private, bounded and sanitized local report of NetworkManager, interfaces, routes, DNS, failed units and the four Remote Access providers. Reports open in the same Viewer and download through **Download log**. There is no automatic upload, arbitrary command/unit selection or credential/configuration dump.
 
@@ -512,12 +540,13 @@ presentation. Disabling the gateway preserves settings, while Full Factory Reset
 revokes/deletes every connection and returns the gateway to disabled before
 cleanup. The reset review includes this consequence even if cleanup later fails.
 
-The local HTTP default remains unencrypted. Keep port 8099 off the public Internet
-and arrange trusted HTTPS/VPN access for remote clients. Local OAuth uses OAuth
-2.1 authorization code with PKCE S256 and requires HTTPS presentation. Remote AI
-providers require a reachable HTTPS MCP address; a private LAN address is not
-reachable by cloud providers. No AI provider model API key is required. No tunnel
-or Internet exposure is configured automatically. Provider/application and
+For integrations that need remote access, use trusted HTTPS or an encrypted
+private network, as appropriate for the client. Local OAuth uses OAuth 2.1
+authorization code with PKCE S256 and requires HTTPS presentation. Remote AI
+providers using MCP require a reachable, trusted HTTPS MCP endpoint. Remote
+clients using REST can also use a deliberately configured trusted HTTPS
+endpoint. JustVoxel does not configure tunnels or Internet exposure
+automatically. Provider/application and
 package/subscription support determine actual connectivity; JustVoxel does not
 need a provider model API key to expose MCP/REST. See
 [AI-API-CONNECTIONS.md](AI-API-CONNECTIONS.md) for the full guide.

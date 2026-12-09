@@ -131,6 +131,7 @@ func registerAdminDiscoveryRoutes(mux *http.ServeMux, s *server) {
 	registerAdminSetupDiagnosticRoutes(mux, s)
 	registerAdminDiagnosticLogRoutes(mux, s)
 	registerAdminFailedUnitRoutes(mux, s)
+	registerRuntimeDiagnosticsRoutes(mux, s)
 	registerAdminOperationRoutes(mux, s)
 }
 

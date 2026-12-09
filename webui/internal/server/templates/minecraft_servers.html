@@ -33,7 +33,11 @@
   <div class="minecraft-server-entries">
     {{range .Servers}}
     <article class="panel minecraft-server-card minecraft-server-health-{{.CardHealth}}" data-minecraft-server-card data-network-member="{{.NetworkMember}}" data-server-configured="{{.ConfigurationAvailable}}" data-server-id="{{.ContextID}}" data-server-name="{{.Name}}">
-      <div class="minecraft-server-heading"><h2>{{.Name}}</h2><strong class="minecraft-server-state {{.StateClass}}">{{ts .State}}</strong></div>
+      <div class="minecraft-server-heading">
+        <h2>{{.Name}}</h2>
+        <a class="button-link secondary" data-server-runtime-logs href="/?workspace=system&amp;tab=logs&amp;log_group=runtime&amp;log_id={{.ContextID}}"{{if not (or .RuntimeLoop (eq .RuntimeState "failed" "restart_pending"))}} hidden{{end}}>{{t "runtime.view_logs"}}</a>
+        <strong class="minecraft-server-state {{.StateClass}}">{{ts .State}}</strong>
+      </div>
       <div class="minecraft-server-software-row"><p class="muted">{{if .SoftwareIcon}}<img class="minecraft-server-software-icon" src="{{.SoftwareIcon}}" alt="">{{end}}<span>{{.Software}} · {{.Version}}</span></p>
         <details class="storage-action-menu minecraft-server-more" data-server-normal-actions>
           <summary aria-label="{{t "ui.3f6eca3bf7aa" "name" .Name}}">⋯</summary>

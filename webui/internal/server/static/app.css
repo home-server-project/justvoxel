@@ -2063,3 +2063,65 @@ dialog.jv-popup::backdrop {
   .minecraft-network .minecraft-network-welcome-lane input{flex-basis:10rem}
   .minecraft-network .minecraft-player-input{flex-basis:10rem}
 }
+/* End compact Minecraft Network presentation. */
+
+.system-health-view > .runtime-health-warning{max-height:35%;overflow:auto}
+.minecraft-server-heading:has(> [data-server-runtime-logs]:not([hidden])) > :where(h2,[data-server-runtime-logs],.minecraft-server-state) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.minecraft-server-heading:has(> [data-server-runtime-logs]:not([hidden])) > h2 { flex: 1 1 0; min-width: min(2.5em,15%); }
+.minecraft-server-heading:has(> [data-server-runtime-logs]:not([hidden])) > .minecraft-server-state { max-width: 40%; }
+.minecraft-server-heading > [data-server-runtime-logs]:not([hidden]) { flex: 0 1 auto; max-width: 55%; padding: .15rem .4rem; line-height: 1; }
+
+/* Runtime uses the existing Logs category strip and gives its journal the reader area. */
+.system-logs-layout.system-logs-runtime > :is(.system-logs-files,.system-logs-splitter,.system-logs-reader){display:none}
+.runtime-diagnostics[hidden],.runtime-diagnostics [hidden]{display:none}
+.runtime-diagnostics{grid-column:1/-1;grid-row:2;display:flex;flex-direction:column;min-height:0;min-width:0;gap:.45rem;padding:.55rem 0 0;overflow:auto}
+.runtime-diagnostics :is(h3,h4,dl,dd){margin:0}
+.runtime-toolbar,.runtime-heading,.runtime-actions,.runtime-footer{display:flex;align-items:center;gap:.5rem}
+.runtime-toolbar,.runtime-heading{justify-content:space-between}
+.runtime-toolbar{padding-bottom:.45rem;border-bottom:1px solid var(--jv-border)}
+.runtime-toolbar .runtime-service-trigger{display:flex;align-items:center;gap:.4rem;width:max-content;min-width:0;max-width:100%;height:31px;padding:0 .55rem;border:1px solid #35414b;border-radius:10px;background:#171d22;color:#dce7e0;font-size:.84rem;line-height:1.2;text-align:start}
+.runtime-service-trigger::after{content:"▾";flex:none}
+.runtime-toolbar .runtime-service-trigger:is(:hover,:focus-visible,[aria-expanded="true"]):not(:disabled){background:#1d2a23;border-color:#4f8b69;color:#c8f2d7}
+.runtime-service-labels{display:grid;min-width:0}
+.runtime-service-labels>*{grid-area:1/1;min-width:0;white-space:nowrap}
+.runtime-service-value{display:flex;align-items:center;gap:.4rem}
+.runtime-service-labels:has(>.runtime-service-size)>.runtime-service-value{contain:inline-size}
+.runtime-service-name{overflow:hidden;text-overflow:ellipsis}
+.runtime-service-size{visibility:hidden;padding-inline-start:calc(18px + .4rem)}
+.runtime-service-icon{display:inline-grid;place-items:center}
+.runtime-service-menu{width:max-content;max-width:calc(100vw - 8px);max-height:336px;overscroll-behavior:contain}
+.runtime-service-menu .server-selector-option{font-size:.84rem;text-align:start;overflow-wrap:anywhere}
+.runtime-service-menu .server-selector-option:is(:hover,[aria-selected="true"]){background:#25382e;border-color:#4f8b69}
+.runtime-service-group{display:flex;align-items:center;gap:.4rem;padding:.25rem .35rem;text-align:center;font-size:.76rem;font-weight:600;overflow-wrap:anywhere}
+.runtime-service-group::before,.runtime-service-group::after{content:"";flex:1 0 .5rem;border-top:1px solid currentColor;opacity:.3}
+@media(prefers-color-scheme:light){
+  .runtime-toolbar .runtime-service-trigger,.runtime-service-menu{background:#fff;border-color:#cbd4da;color:#34414a}
+  .runtime-toolbar .runtime-service-trigger:is(:hover,:focus-visible,[aria-expanded="true"]):not(:disabled),.runtime-service-menu .server-selector-option:is(:hover,[aria-selected="true"]){background:#eef6f1;border-color:#86b99a;color:#184c31}
+}
+.runtime-actions{flex:none;margin-left:auto;flex-wrap:wrap}
+.runtime-toolbar .runtime-actions{flex-wrap:nowrap}
+.runtime-summary{min-width:0;padding-bottom:.45rem;border-bottom:1px solid var(--jv-border)}
+.runtime-summary details{font-size:.85rem;margin-top:.25rem}
+.runtime-summary details>summary{cursor:pointer}
+.runtime-summary details[open]{max-height:min(24vh,12rem);overflow:auto}
+.runtime-metrics,.runtime-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.25rem .7rem;font-size:.85rem;overflow-wrap:anywhere}
+.runtime-metrics{margin-top:.25rem!important}
+.runtime-metrics dd{font-weight:600}
+.runtime-search,.runtime-search-field{display:flex;align-items:center;gap:.4rem;min-width:0}
+.runtime-search-field,.runtime-search-field input{flex:1;min-width:0}
+.runtime-search-field input{width:100%;margin:0}
+.runtime-match-count{flex:none;white-space:nowrap;font-size:.8rem;font-variant-numeric:tabular-nums}
+.runtime-match-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.runtime-search .runtime-match-button{flex:none;display:grid;place-items:center;width:2rem;height:2rem;padding:0;font-size:1.2rem;line-height:1}
+.runtime-diagnostics .runtime-transcript{flex:1 0 5rem;max-height:none;margin:0;padding:.55rem;overflow:auto;overflow-anchor:none;line-height:1.4}
+.runtime-transcript .runtime-match{background:#ffe36a;color:#231b06}
+.runtime-transcript .runtime-match-active{background:#ffab57}
+.runtime-journal-notice,.runtime-footer{font-size:.8rem}
+.runtime-copy-buffer{position:absolute;inset:0 auto auto 0;width:1px;height:1px;opacity:0}
+.runtime-diagnostics :is(.runtime-log-error,[data-runtime-state="failed"]){color:var(--jv-error)}
+.runtime-diagnostics :is(.runtime-log-warning,[data-runtime-state="starting"],[data-runtime-state="restarting"],[data-runtime-state="restart_loop"]){color:var(--jv-warning)}
+.runtime-diagnostics [data-runtime-state="running"]{color:var(--jv-success)}
+@media(max-width:520px){
+  .runtime-heading{flex-wrap:wrap}
+  .runtime-metrics,.runtime-details{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

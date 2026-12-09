@@ -185,9 +185,10 @@ test('print rules hide all editing and unselected cards and block invalid browse
   assert.match(print, /\.connect-page:not\(\.connect-print-ready\) \.connect-print-blocked\{display:block!important\}/);
 });
 
-test('approved page layout uses a full-width action lane and the same guide and login logo for preview and print', () => {
+test('approved page layout uses separate domain and bottom action rows and the same guide and login logo for preview and print', () => {
   const template = readFileSync(path.join(__dirname, '../webui/internal/server/templates/how_to_connect.html'), 'utf8');
   const css = readFileSync(path.join(__dirname, '../webui/internal/server/static/how-to-connect.css'), 'utf8');
+  const networkCSS = readFileSync(path.join(__dirname, '../webui/internal/server/static/network-workspace.css'), 'utf8');
   const app = readFileSync(path.join(__dirname, '../webui/internal/server/static/app.css'), 'utf8');
   const screen = css.slice(0, css.indexOf('@media print'));
   const print = css.slice(css.indexOf('@media print'));
@@ -204,9 +205,9 @@ test('approved page layout uses a full-width action lane and the same guide and 
   const lane = template.slice(template.indexOf('<div class="connect-actions connect-domain">'), template.indexOf('<div class="connect-invite-controls">'));
   assert.ok(template.indexOf('<div class="connect-methods">') < template.indexOf('<div class="connect-actions connect-domain">'));
   assert.match(lane, /<label for="connect-domain">Custom domain<\/label>\s*<input id="connect-domain"[^>]+>\s*<input id="connect-custom"[^>]+>/);
-  assert.match(lane, /<button type="button" data-connect-print disabled>Save to PDF<\/button>/);
-  // The helper occupies a separate row; the button ends the four primary controls.
-  assert.match(lane, /<input id="connect-custom"[^>]+>\s*{{end}}{{end}}\s*<button[^>]+>Save to PDF<\/button>\s*<small class="muted" id="connect-domain-help">Hostname only — no https:\/\/ or port\.<\/small>\s*<\/div>\s*$/);
+  assert.doesNotMatch(lane, /data-connect-print|Save to PDF/);
+  assert.match(lane, /<input id="connect-custom"[^>]+>\s*{{end}}{{end}}\s*<small class="muted" id="connect-domain-help">Hostname only — no https:\/\/ or port\.<\/small>\s*<\/div>\s*$/);
+  assert.match(template, /<div class="connect-invite-controls">\s*<button type="button" data-connect-invite disabled>Invite friends<\/button>\s*<button type="button" data-connect-print disabled>Save to PDF<\/button>\s*<\/div>/);
   assert.equal((lane.match(/<p[ >]/g) || []).length, 0);
   const method = template.slice(template.indexOf('{{define "connect-method-control"}}'));
   assert.match(method, /<div class="connect-method">\s*<label[^>]+>[\s\S]*{{.Name}}<\/label>\s*<input[^>]+role="switch"[^>]+>\s*<\/div>/);
@@ -227,12 +228,15 @@ test('approved page layout uses a full-width action lane and the same guide and 
   assert.match(screen, /\.connect-guide-top-row\{display:flex;align-items:center;justify-content:space-between;/);
   assert.match(print, /\.connect-print-logo\{display:block;width:145px;height:auto\}/);
   assert.match(screen, /\.connect-title-row\{align-items:center\}/);
-  assert.match(screen, /\.connect-actions\{display:grid;width:100%;grid-template-columns:auto minmax\(0,1fr\) auto auto;/);
+  assert.match(screen, /\.connect-actions\{display:grid;width:100%;grid-template-columns:auto minmax\(0,1fr\) auto;/);
   assert.ok(!screen.includes('max-width:320px'));
   assert.ok(!screen.includes('justify-content:start'));
   assert.match(screen, /\.connect-domain input\[type=text\]\{width:100%;max-width:none;/);
   assert.match(screen, /\.connect-domain small\{grid-column:2;grid-row:2;/);
-  assert.match(screen, /\.connect-domain small\{grid-column:1;grid-row:3\}/);
+  const mobile = screen.slice(screen.indexOf('@media(max-width:640px)'), screen.indexOf('.connect-invite-controls'));
+  assert.match(mobile, /\.connect-actions\{grid-template-columns:minmax\(0,1fr\) auto;/);
+  assert.match(mobile, /\.connect-domain label\{grid-column:1\/-1\}/);
+  assert.match(mobile, /\.connect-domain small\{grid-column:1;grid-row:3\}/);
   const guideRules = Array.from(screen.matchAll(/([^{}]+)\{([^{}]*)\}/g))
     .filter(([, selectors]) => /\.connect-guide(?:[\s,{:]|$)/.test(selectors));
   assert.ok(guideRules.length > 0);
@@ -252,9 +256,12 @@ test('approved page layout uses a full-width action lane and the same guide and 
   assert.match(screen, /\.connect-method-row-private\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)\}/);
   assert.match(screen, /@media\(max-width:640px\)/);
   assert.match(screen, /\.connect-method-row-primary,\.connect-method-row-private,\.connect-cards\{grid-template-columns:1fr\}/);
-  assert.match(screen, /\.connect-actions button\{grid-column:4;grid-row:1;white-space:nowrap\}/);
-  // Colors are supplied by app.css classes/tokens, and switches have no local painting.
-  assert.ok(!/#[a-f0-9]{3,8}\b/i.test(screen));
+  assert.match(screen, /\.connect-invite-controls\{display:flex;[^}]*justify-content:space-between;/);
+  const tailscaleIconRule = /^\.connect-method-icon\[src="\/static\/provider-icons\/tailscale\.svg"\]\{background:#fff;border-radius:4px\}$/m;
+  assert.match(screen, tailscaleIconRule);
+  assert.match(networkCSS, /^\.network-provider-card \.network-provider-icon\[src="\/static\/provider-icons\/tailscale\.svg"\]\{background:#fff;border-radius:4px\}$/m);
+  // Screen colors use app.css tokens except for the approved Tailscale icon background.
+  assert.doesNotMatch(screen.replace(tailscaleIconRule, ''), /#[a-f0-9]{3,8}\b/i);
   assert.ok(!/appearance:|::?before|::?after|connect-switch/.test(css));
   assert.match(app, /input\[type=checkbox\]:not\(\.destructive-confirm-toggle\):not\(\.storage-confirm-toggle\)\{appearance:none;/);
   assert.ok(!source.includes('Your guide is ready.'));

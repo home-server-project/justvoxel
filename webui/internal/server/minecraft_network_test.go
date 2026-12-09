@@ -270,11 +270,15 @@ func TestMinecraftNetworkCompactStylesAreScoped(t *testing.T) {
 			}
 		}
 	}
-	_, compact, ok := strings.Cut(css, "/* Compact Minecraft Network presentation; shared Players rules stay unchanged. */")
-	if !ok || !strings.Contains(compact, "@media(max-width:540px)") {
+	_, afterStart, hasStart := strings.Cut(css, "/* Compact Minecraft Network presentation; shared Players rules stay unchanged. */")
+	compact, _, hasEnd := strings.Cut(afterStart, "/* End compact Minecraft Network presentation. */")
+	if !hasStart || !hasEnd {
+		t.Fatal("missing compact Minecraft Network section boundaries")
+	}
+	if !strings.Contains(compact, "@media(max-width:540px)") {
 		t.Fatal("missing scoped responsive styles")
 	}
-	container := regexp.MustCompile(`(?s)@container\(max-width:28rem\)\{(.*?)\n\}`).FindString(css)
+	container := regexp.MustCompile(`(?s)@container\(max-width:28rem\)\{(.*?)\n\}`).FindString(compact)
 	for _, want := range []string{
 		`.minecraft-network .minecraft-network-ports{flex-basis:100%}`,
 		`.minecraft-network .minecraft-network-toggle{margin-left:0}`,

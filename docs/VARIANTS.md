@@ -4,7 +4,7 @@ Development (`justvoxel-dev`), VM (`justvoxel-vm`) and HWS (`justvoxel-hws`) sha
 
 It includes:
 
-- Home Server Base 10 / AlmaLinux 10 bootc foundation
+- Home Server Base 10 / AlmaLinux OS 10 bootc foundation
 - Podman and Quadlet support
 - NetworkManager + `nmtui`
 - OpenSSH

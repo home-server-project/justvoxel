@@ -58,6 +58,63 @@ def release(tag, day=6, release_id=1, **fields):
     }
 
 
+class InstalledComponentTests(unittest.TestCase):
+    def test_shared_versions_are_listed_once_without_epochs(self):
+        metadata = metadata_for("a" * 40)
+        metadata["hws"]["packages"]["kernel"].reverse()
+        rows = notes.render_metadata(metadata)
+        self.assertIn("| Component | JustVoxel (VM/HWS) |", rows)
+        for row in (
+            "| WebUI | `1.2.3-rc.4` |",
+            "| Management API | `v1` |",
+            "| kernel (installed RPMs) | `6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64` |",
+            "| bootc | `1.15.0-1.el10.x86_64` |",
+            "| podman | `5.8.0-1.el10.x86_64` |",
+            "| systemd | `257-2.el10.x86_64` |",
+        ):
+            with self.subTest(row=row):
+                self.assertIn(row, rows)
+
+    def test_different_versions_are_labeled_by_edition(self):
+        metadata = metadata_for("a" * 40)
+        hws = metadata["hws"]
+        hws["webui_version"] = "1.2.3"
+        hws["management_api"] = "v2"
+        hws["packages"]["kernel"].append("0:6.12.0-19.el10.x86_64")
+        hws["packages"]["bootc"] = ["0:1.16.0-1.el10.x86_64"]
+        hws["packages"]["podman"] = ["7:6.1.4-1.el10_3.alma.1.x86_64"]
+        hws["packages"]["systemd"] = ["0:258-2.el10.x86_64"]
+        output = notes.render_metadata(metadata)
+        for component, vm, hws in (
+            ("WebUI", "`1.2.3-rc.4`", "`1.2.3`"),
+            ("Management API", "`v1`", "`v2`"),
+            ("kernel (installed RPMs)", "`6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64`",
+             "`6.12.0-11.el10.x86_64`, `6.12.0-19.el10.x86_64`, `6.12.0-9.el10.x86_64`"),
+            ("bootc", "`1.15.0-1.el10.x86_64`", "`1.16.0-1.el10.x86_64`"),
+            ("podman", "`5.8.0-1.el10.x86_64`", "`6.1.4-1.el10_3.alma.1.x86_64`"),
+            ("systemd", "`257-2.el10.x86_64`", "`258-2.el10.x86_64`"),
+        ):
+            with self.subTest(component=component):
+                self.assertIn(f"| {component} | **VM:** {vm}<br>**HWS:** {hws} |", output)
+
+    def test_epochs_are_retained_only_to_distinguish_versions(self):
+        metadata = metadata_for("a" * 40)
+        metadata["hws"]["packages"]["kernel"][0] = "1:6.12.0-11.el10.x86_64"
+        metadata["hws"]["packages"]["podman"] = ["3:5.8.0-1.el10.x86_64"]
+        original = copy.deepcopy(metadata)
+        output = notes.render_metadata(metadata)
+        self.assertIn(
+            "| kernel (installed RPMs) | **VM:** `0:6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64`"
+            "<br>**HWS:** `6.12.0-9.el10.x86_64`, `1:6.12.0-11.el10.x86_64` |",
+            output,
+        )
+        self.assertIn(
+            "| podman | **VM:** `2:5.8.0-1.el10.x86_64`<br>**HWS:** `3:5.8.0-1.el10.x86_64` |",
+            output,
+        )
+        self.assertEqual(metadata, original)
+
+
 class ClassificationTests(unittest.TestCase):
     def test_conventional_types_and_scopes(self):
         expected = {
@@ -136,6 +193,27 @@ class RepositoryTests(unittest.TestCase):
         self.git("tag", "-a", tag, revision, "-m", "Stable")
         return tag
 
+    def write_file(self, path, contents="Initial contents\n"):
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(contents, encoding="utf-8")
+        self.git("add", "--", path)
+
+    def baseline_inventory(self):
+        return [[release(self.stable_tag(self.baseline))]]
+
+    def publication_cli(self, current, pages):
+        metadata_file = self.repo / "metadata.json"
+        metadata_file.write_text(json.dumps(metadata_for(current)), encoding="utf-8")
+        inventory_file = self.repo / "releases.json"
+        inventory_file.write_text(json.dumps(pages), encoding="utf-8")
+        return subprocess.check_output([
+            sys.executable, SPEC.origin, "--repo", str(self.repo),
+            "--metadata", str(metadata_file), "--current", current,
+            "--release-inventory", str(inventory_file), "--title-file", str(self.repo / "title"),
+            "--notes-file", str(self.repo / "notes.md"),
+        ], text=True).strip()
+
     def test_complete_range_through_promotion_merge(self):
         self.git("checkout", "-q", "-b", "testing")
         feature = self.commit("feat(network): add forwarding")
@@ -163,25 +241,32 @@ class RepositoryTests(unittest.TestCase):
 
     def test_identical_source_and_metadata_format(self):
         metadata = metadata_for(self.baseline)
-        metadata["hws"]["packages"]["kernel"].append("0:6.12.0-19.el10.x86_64")
         output = notes.generate_notes(metadata, self.baseline, self.baseline, self.repo)
         self.assertIn("Stable appliance rebuild. No JustVoxel source changes since the previous release.", output)
         self.assertNotIn("/compare/", output)
         self.assertNotIn("### ", output)
-        self.assertIn(f"JustVoxel Stable 20261206 (based on AlmaLinux OS 10.7, #{self.baseline[:7]})",
-                      notes.release_title(metadata))
         for value in (
             metadata["base_image"], metadata["run_url"], metadata["release_id"],
             metadata["vm"]["image"], metadata["hws"]["image"],
             metadata["vm"]["digest"], metadata["hws"]["digest"],
-            "1.2.3-rc.4", "v1", "0:6.12.0-11.el10.x86_64", "0:6.12.0-9.el10.x86_64",
-            "0:6.12.0-19.el10.x86_64", "0:1.15.0-1.el10.x86_64",
-            "2:5.8.0-1.el10.x86_64", "0:257-2.el10.x86_64",
             f"{notes.IMAGE_PREFIX}-vm:stable", f"{notes.IMAGE_PREFIX}-hws:stable",
             f"/blob/{self.baseline}/docs/INSTALLER.md", f"/blob/{self.baseline}/docs/SYSTEM.md#os-update",
         ):
             with self.subTest(value=value):
                 self.assertIn(value, output)
+
+    def test_title_and_body_use_verified_upstream_version(self):
+        for upstream in ("10.7", "10.12"):
+            with self.subTest(upstream=upstream):
+                metadata = metadata_for(self.baseline)
+                for edition in notes.EDITIONS:
+                    metadata[edition]["upstream_version"] = upstream
+                output = notes.generate_notes(metadata, self.baseline, self.baseline, self.repo)
+                self.assertIn(f"- Upstream: AlmaLinux OS {upstream}", output.splitlines())
+                self.assertEqual(
+                    notes.release_title(metadata),
+                    f"JustVoxel Stable 20261206 (based on AlmaLinux OS {upstream}, #{self.baseline[:7]})",
+                )
 
     def test_invalid_and_inconsistent_revisions(self):
         current = self.commit("Fix notifications")
@@ -236,28 +321,17 @@ class RepositoryTests(unittest.TestCase):
 
     def test_first_release_cli_writes_verified_build_summary(self):
         metadata = metadata_for(self.baseline)
-        metadata_file = self.repo / "metadata.json"
-        metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
-        inventory_file = self.repo / "releases.json"
-        inventory_file.write_text("[[]]", encoding="utf-8")
-        title_file = self.repo / "title"
-        notes_file = self.repo / "notes.md"
-        result = subprocess.check_output([
-            sys.executable, SPEC.origin, "--repo", str(self.repo),
-            "--metadata", str(metadata_file), "--current", self.baseline,
-            "--release-inventory", str(inventory_file), "--title-file", str(title_file),
-            "--notes-file", str(notes_file),
-        ], text=True)
-        self.assertEqual(result.strip(), "first")
-        summary = notes_file.read_text(encoding="utf-8")
+        self.assertEqual(self.publication_cli(self.baseline, [[]]), "first")
+        summary = (self.repo / "notes.md").read_text(encoding="utf-8")
         self.assertIn("first public Stable release requires manual maintainer publication", summary)
-        self.assertIn(title_file.read_text(encoding="utf-8").strip(), summary)
+        self.assertIn((self.repo / "title").read_text(encoding="utf-8").strip(), summary)
         self.assertIn(metadata["vm"]["image"], summary)
         self.assertIn(metadata["hws"]["digest"], summary)
         self.assertNotIn("historical baseline", summary)
         self.assertEqual(self.git("tag", "--list"), "")
 
     def test_baseline_uses_publication_timestamp_across_pages(self):
+        self.write_file("runtime/server.conf")
         middle = self.commit("feat: middle")
         current = self.commit("fix: later")
         earlier_published = self.stable_tag(middle)
@@ -265,6 +339,145 @@ class RepositoryTests(unittest.TestCase):
         pages = [[release(earlier_published, day=4)], [release(later_published, day=5, release_id=2)]]
         plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
         self.assertEqual(plan, {"action": "publish", "previous": self.baseline})
+
+    def test_identical_revision_skips_publication(self):
+        pages = self.baseline_inventory()
+        metadata = metadata_for(self.baseline)
+        self.assertEqual(notes.publication_plan(metadata, self.baseline, pages, self.repo), {"action": "skip"})
+        self.assertEqual(self.publication_cli(self.baseline, pages), "skip")
+        self.assertFalse((self.repo / "title").exists())
+        self.assertFalse((self.repo / "notes.md").exists())
+        self.assertEqual(self.git("tag", "--list"), pages[0][0]["tag_name"])
+
+    def test_excluded_paths_skip_publication(self):
+        pages = self.baseline_inventory()
+        excluded = (
+            "README.md", "runtime/nested/README.MD", "runtime/guide.markdown",
+            "readme_i18n/README_fr-CA.md", "readme_i18n/fr.txt",
+            "docs/example.conf", "docs/example\nsample.conf", ".github/workflows/build.yml",
+            "tests/test-appliance.py", "build_files/generate-release-notes.py",
+        )
+        cases = [(path,) for path in excluded] + [excluded]
+        for paths in cases:
+            with self.subTest(paths=paths):
+                self.git("checkout", "-q", "--detach", self.baseline)
+                for path in paths:
+                    self.write_file(path)
+                current = self.commit("feat: update files")
+                plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
+                self.assertEqual(plan, {"action": "skip"})
+
+    def test_appliance_paths_publish(self):
+        for path in (
+            "runtime/server.conf", ".github/actions/build-products/action.yml",
+            "Containerfile", "build_files/prepare.sh", "runtime/README.md\nscript",
+        ):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", self.baseline)
+                self.write_file(path)
+                previous = self.commit("Create appliance file")
+                pages = [[release(self.stable_tag(previous))]]
+                self.write_file(path, "Updated contents\n")
+                current = self.commit("docs: update file")
+                plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
+                self.assertEqual(plan, {"action": "publish", "previous": previous})
+
+    def test_appliance_additions_and_deletions_publish(self):
+        path = "runtime/server.conf"
+        initial_pages = self.baseline_inventory()
+        self.write_file(path)
+        added = self.commit("Add appliance file")
+        added_pages = [[release(self.stable_tag(added))]]
+        self.git("rm", "--", path)
+        deleted = self.commit("Delete appliance file")
+        for previous, current, pages in (
+            (self.baseline, added, initial_pages), (added, deleted, added_pages),
+        ):
+            with self.subTest(current=current):
+                plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
+                self.assertEqual(plan, {"action": "publish", "previous": previous})
+
+    def test_renames_crossing_excluded_paths_publish(self):
+        self.git("config", "diff.renames", "true")
+        self.write_file("runtime/server.conf")
+        previous = self.commit("Create appliance file")
+        for old, new in (
+            ("runtime/server.conf", "docs/server.conf"), ("docs/server.conf", "runtime/server.conf"),
+        ):
+            with self.subTest(old=old, new=new):
+                pages = [[release(self.stable_tag(previous))]]
+                (self.repo / new).parent.mkdir(parents=True, exist_ok=True)
+                self.git("mv", "--", old, new)
+                current = self.commit(f"Rename {old} to {new}")
+                plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
+                self.assertEqual(plan, {"action": "publish", "previous": previous})
+                previous = current
+
+    def test_fully_reverted_appliance_changes_skip(self):
+        pages = self.baseline_inventory()
+        self.write_file("runtime/server.conf")
+        changed = self.commit("Add appliance file")
+        self.git("revert", "--no-edit", changed)
+        self.write_file("docs/example.conf")
+        current = self.commit("Document appliance file")
+        plan = notes.publication_plan(metadata_for(current), current, pages, self.repo)
+        self.assertEqual(plan, {"action": "skip"})
+
+    def test_source_and_documentation_publish_with_accumulated_changelog(self):
+        pages = self.baseline_inventory()
+        self.write_file("tests/test-appliance.py")
+        maintenance = self.commit("test: add coverage")
+        self.write_file("runtime/server.conf")
+        self.write_file("README.md")
+        appliance = self.commit("feat: configure runtime and document it")
+        self.write_file("docs/example.conf")
+        current = self.commit("docs: add configuration example")
+
+        for revision in (appliance, current):
+            with self.subTest(revision=revision):
+                plan = notes.publication_plan(metadata_for(revision), revision, pages, self.repo)
+                self.assertEqual(plan, {"action": "publish", "previous": self.baseline})
+        output = notes.generate_notes(metadata_for(current), self.baseline, current, self.repo)
+        for revision in (maintenance, appliance, current):
+            self.assertIn(f"{notes.GITHUB}/commit/{revision}", output)
+        self.assertIn("### Documentation and translations", output)
+        self.assertIn("### Maintenance", output)
+
+    def test_invalid_revision_metadata_and_ancestry_fail_planning(self):
+        current = self.commit("Build revision")
+        self.git("checkout", "-q", "-b", "unrelated", self.baseline)
+        unrelated = self.commit("Unrelated commit")
+        pages = [[release(self.stable_tag(unrelated))]]
+        metadata = metadata_for(current)
+        with self.assertRaisesRegex(ValueError, "ancestor"):
+            notes.publication_plan(metadata, current, pages, self.repo)
+        with self.assertRaisesRegex(ValueError, "metadata source revision"):
+            notes.publication_plan(metadata, unrelated, pages, self.repo)
+        missing = "0" * 40
+        with self.assertRaises(subprocess.CalledProcessError):
+            notes.publication_plan(metadata_for(missing), missing, pages, self.repo)
+        metadata["hws"]["digest"] = "invalid"
+        with self.assertRaisesRegex(ValueError, "hws digest"):
+            notes.publication_plan(metadata, current, pages, self.repo)
+
+    def test_shallow_history_fails_even_for_identical_revisions(self):
+        pages = self.baseline_inventory()
+        self.git("clone", "-q", "--depth=1", "--no-local", ".", "shallow")
+        with self.assertRaisesRegex(ValueError, "Complete Git history"):
+            notes.publication_plan(metadata_for(self.baseline), self.baseline, pages, self.repo / "shallow")
+
+    def test_git_diff_failure_fails_planning(self):
+        pages = self.baseline_inventory()
+        original_git = notes.git
+
+        def git_with_failed_diff(*args, cwd):
+            if args[0] == "diff":
+                raise subprocess.CalledProcessError(128, ["git", *args])
+            return original_git(*args, cwd=cwd)
+
+        with patch.object(notes, "git", side_effect=git_with_failed_diff):
+            with self.assertRaises(subprocess.CalledProcessError):
+                notes.publication_plan(metadata_for(self.baseline), self.baseline, pages, self.repo)
 
     def test_missing_or_inconsistent_baseline_tag_fails(self):
         current = self.commit("fix: later")
@@ -279,8 +492,9 @@ class RepositoryTests(unittest.TestCase):
         current = self.commit("fix: later")
         metadata = metadata_for(current)
         tag = metadata["release_id"]
-        with self.assertRaisesRegex(ValueError, "draft or prerelease"):
-            notes.publication_plan(metadata, current, [[release(tag, draft=True)]], self.repo)
+        for status in ("draft", "prerelease"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "draft or prerelease"):
+                notes.publication_plan(metadata, current, [[release(tag, **{status: True})]], self.repo)
         with self.assertRaisesRegex(ValueError, "Cannot resolve Git tag"):
             notes.publication_plan(metadata, current, [[release(tag)]], self.repo)
         self.git("tag", tag, self.baseline)

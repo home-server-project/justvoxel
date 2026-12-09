@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 控制中心概覽"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 控制中心概覽"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 JustVoxel 是一套專為自行架設 Minecraft 伺服器打造的系統。你可以將它安裝在相容的個人電腦、筆記型電腦、實體伺服器或虛擬機器上，也可以使用允許執行自訂作業系統映像的託管服務。安裝後即可透過瀏覽器管理 Minecraft。
@@ -71,6 +71,16 @@ JustVoxel 是一套專為自行架設 Minecraft 伺服器打造的系統。你�
 無須維護一堆指令碼，也無須另外安裝 Minecraft 管理面板。
 
 手邊有閒置的筆記型電腦或個人電腦？**JustVoxel HWS 可以把它變成 Minecraft 專用伺服器，讓舊硬體繼續派上用場。** 在支援的筆記型電腦上，可以停用闔蓋睡眠，讓伺服器在螢幕闔上後繼續執行。也可以透過本機主控台立即關閉螢幕，或在短暫延遲後關閉。
+
+## ❤️ 為家人而做，與大家分享。
+
+**JustVoxel 免費、開放原始碼，而且會一直免費。** 沒有訂閱方案、付費版本，也沒有要付費才能解鎖的功能。
+
+JustVoxel 一開始是我為了替自己的孩子架設一台專用 Minecraft 伺服器而做的個人興趣專案。後來，它發展成一套完整的 Minecraft 伺服器系統，我決定把它分享給大家。
+
+開發過程包含自動化測試、大量實際操作測試，以及在我自己的硬體上實際使用。我在業餘時間維護這個個人專案。
+
+目標很簡單：讓家人、朋友和社群都能自行架設 Minecraft 伺服器，省去不必要的複雜操作與持續性的軟體費用。
 
 ## ✨ 輕鬆架設 Minecraft 伺服器
 
@@ -118,6 +128,40 @@ HWS 加入實體機器支援，包括 UPS/NUT 整合、SMART 和 NVMe 工具、�
 
 [瞭解 VM 與 HWS 的功能差異](../docs/VARIANTS.md)
 
+## ⚙️ 系統需求
+
+JustVoxel 適用於各種環境，從重新利用的個人電腦和迷你電腦，到專用伺服器和虛擬機器都能執行。
+
+實際資源需求會因 Minecraft 版本、世界大小、活躍玩家人數、外掛、模組、視距，以及同時執行的 Minecraft 伺服器數量而異。
+
+| 項目 | 建議起始配置 |
+| --- | --- |
+| 架構 | x86-64 |
+| 開機模式 | UEFI |
+| CPU | 4 個 CPU 執行緒或 4 個 vCPU |
+| 記憶體 | 8 GiB 起步，建議使用 12–16 GiB 保留更多餘裕 |
+| 虛擬機器儲存空間 | 40 GiB 以上 |
+| 實體系統磁碟 | 64 GB 以上 |
+| 作業系統與 Minecraft 共用的儲存空間 | 建議使用 128 GB 以上的 SSD/NVMe |
+| 網路 | 安裝與更新需要網際網路連線 |
+
+這些是一般建議，並非硬性的最低需求。只有少數玩家的小型 Minecraft 世界或許能在配備 4 GiB 記憶體的系統上執行，但無法保證遊玩順暢。規模較大的世界、裝有大量模組的伺服器、更多玩家，以及同時執行多個 Minecraft 執行個體，都可能需要多得多的資源。
+
+請參閱[安裝指南](../docs/INSTALLER.md)。
+
+### 🖥️ 實際部署範例
+
+我自己的專用 Minecraft 伺服器也使用 JustVoxel，執行在一台重新利用的小巧 Dell Micro PC 上。
+
+硬體配置：
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 核心、12 執行緒
+- 32 GiB 記憶體
+- 256 GB NVMe SSD
+
+不用購買昂貴的企業級硬體。只要資源足以應付預期的使用需求，重新利用的電腦就可以成為一台出色的專用 Minecraft 伺服器。
+
 ## 🚀 安裝 JustVoxel
 
 同一個安裝 ISO 支援兩個 JustVoxel 版本。
@@ -133,9 +177,21 @@ HWS 加入實體機器支援，包括 UPS/NUT 整合、SMART 和 NVMe 工具、�
 
 請參閱[安裝指南](../docs/INSTALLER.md)，瞭解安裝、磁碟準備和首次登入的步驟。
 
+## 🔒 安全部署
+
+**私有管理存取。** JustVoxel 的設計是透過受信任的區域網路或私人網路進行管理。本機 HTTP 流量未加密。**切勿將網頁介面的預設 HTTP 連接埠（TCP 8099）直接暴露在公共網際網路上。** 如需遠端管理，請使用 Tailscale 或 NetBird 等加密的私人網路，並僅允許獲授權的使用者與受信任的裝置存取。
+
+**開放玩家公開連線。** 僅開放玩家所需的 Minecraft 遊戲連接埠，或使用 Playit.gg 等遊戲專用通道。系統的管理介面應維持不公開。
+
+僅在需要時啟用選用整合，並僅授予個別使用者或整合所需的權限。讓 JustVoxel 和 Minecraft 元件保持最新。
+
+為了更妥善地保護資料，請將 JustVoxel 的備份目的地設為獨立的儲存裝置，例如第二顆硬碟、USB 儲存裝置或 SMB/NFS 網路共用。請定期確認能從備份還原資料。
+
+請參閱[安全政策](../SECURITY.md)、[網頁介面指南](../docs/WEBUI.md)和[網路指南](../docs/NETWORKING.md)。
+
 ## 🏠 以 Minecraft 為主，也能執行其他服務
 
-JustVoxel 的設計和支援以 Minecraft 伺服器為主，底層仍是一般的 **AlmaLinux 10 bootc 伺服器，搭配 Podman、Quadlet、systemd、SSH、NetworkManager 和標準 Linux 管理工具**。
+JustVoxel 的設計和支援以 Minecraft 伺服器為主，底層仍是一般的 **AlmaLinux OS 10 bootc 伺服器，搭配 Podman、Quadlet、systemd、SSH、NetworkManager 和標準 Linux 管理工具**。
 
 進階使用者也可以把同一台機器當作多用途家用伺服器，在執行 Minecraft 的同時執行其他容器。
 
@@ -376,7 +432,7 @@ JustVoxel 的網頁介面提供受控的管理功能，無法任意執行 shell 
 
 ## 🔄 系統與 Minecraft 各自更新
 
-JustVoxel 採用映像管理，建構於 Home Server Base 10／AlmaLinux 10 之上。
+JustVoxel 採用映像管理，建構於 Home Server Base 10／AlmaLinux OS 10 之上。
 
 作業系統的更新與 Minecraft 版本、伺服器軟體、外掛、模組及容器更新分開處理。
 

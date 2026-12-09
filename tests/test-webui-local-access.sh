@@ -66,7 +66,7 @@ if grep -Eq 'ensureTLS|tls\.crt|tls\.key|crypto/x509|crypto/ecdsa|crypto/ellipti
 fi
 
 grep -Fq 'plain HTTP on TCP port `8099`' "${doc}"
-grep -Fq 'Do not forward TCP port `8099` directly to the public Internet.' "${doc}"
+grep -Fq 'Never expose TCP port `8099` directly to the public Internet.' "${doc}"
 grep -Fq 'plain HTTP on TCP port `8099`' "${readme}"
 
 echo 'JustVoxel local WebUI HTTP and mDNS discovery policy checks passed.'

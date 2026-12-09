@@ -109,9 +109,10 @@ test('all WebUI languages present reset verification categories with opaque inst
   assert.deepEqual(files.sort(), locales.map(locale => locale + '.json').sort());
   const runtime = fs.readFileSync(path.join(root, 'static/i18n.js'), 'utf8');
   const categories = [
-    'active', 'configuration', 'crossplay', 'final', 'historical_transaction', 'metadata', 'mixed_storage',
+    'active', 'blocked', 'configuration', 'crossplay', 'final', 'historical_transaction', 'interrupted',
+    'inventory', 'lock_acquiring', 'lock_busy', 'lock_unavailable', 'metadata', 'mixed_storage',
     'network', 'network_enabled', 'network_preservation', 'plan_changed', 'players', 'players_confirmation',
-    'preserved_storage', 'retirement', 'runtime', 'storage', 'transaction', 'unfinished',
+    'preserved_storage', 'retirement', 'revalidating', 'runtime', 'storage', 'transaction', 'unfinished',
   ].map(category => 'reset.verification.' + category);
   const identity = 'reset.verification.identity';
   for (const filename of files) {

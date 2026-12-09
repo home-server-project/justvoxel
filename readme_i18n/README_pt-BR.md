@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-logo.png" width="260" alt="JustVoxel">
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
 </p>
 
 <p align="center">
-  <img src="../docs/images/justvoxel-overview-1.webp" width="100%" alt="Visão geral da Central de Controle do JustVoxel"><img src="../docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="../docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Visão geral da Central de Controle do JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
 </p>
 
 O JustVoxel é um sistema dedicado para hospedar seus próprios servidores de Minecraft. Instale-o em um PC, notebook, servidor físico, máquina virtual ou serviço de hospedagem compatível que permita usar sua própria imagem de sistema operacional. Depois, gerencie o Minecraft pelo navegador.
@@ -71,6 +71,16 @@ O JustVoxel é um sistema dedicado para hospedar seus próprios servidores de Mi
 Você não precisa manter uma coleção de scripts nem instalar um painel de gerenciamento de Minecraft à parte.
 
 Tem um notebook ou PC antigo? **Com o JustVoxel HWS, você pode transformar esse equipamento em um servidor dedicado de Minecraft em vez de deixá-lo parado na gaveta.** Em notebooks compatíveis, você pode desativar a suspensão ao fechar a tampa para manter o servidor em funcionamento. Os controles de tela do console local também permitem apagar a tela imediatamente ou após um breve intervalo.
+
+## ❤️ Criado para a família. Compartilhado com todo mundo.
+
+**O JustVoxel é gratuito, tem código aberto e vai continuar gratuito.** Não há assinaturas, edições pagas nem recursos que só podem ser liberados mediante pagamento.
+
+O JustVoxel começou como um projeto pessoal que fiz por hobby para oferecer ao meu filho um servidor dedicado de Minecraft. Ele se tornou um sistema completo para hospedar servidores de Minecraft, que decidi compartilhar com todo mundo.
+
+O desenvolvimento inclui testes automatizados, muitos testes práticos e uso no dia a dia no meu próprio equipamento. Mantenho este projeto pessoal no meu tempo livre.
+
+O objetivo é simples: permitir que famílias, amigos e comunidades hospedem seus próprios servidores de Minecraft sem complicações desnecessárias nem custos recorrentes de software.
 
 ## ✨ Hospedar Minecraft ficou mais simples
 
@@ -118,6 +128,40 @@ As duas edições usam a mesma Central de Controle do JustVoxel, a mesma API de 
 
 [Conheça os recursos das edições VM e HWS](../docs/VARIANTS.md)
 
+## ⚙️ Requisitos do sistema
+
+O JustVoxel foi projetado para funcionar em computadores reaproveitados, mini PCs, servidores dedicados e máquinas virtuais.
+
+Os recursos necessários dependem da edição do Minecraft, do tamanho do mundo, do número de jogadores ativos, dos plugins, dos mods, da distância de renderização e de quantos servidores de Minecraft rodam ao mesmo tempo.
+
+| Componente | Ponto de partida recomendado |
+| --- | --- |
+| Arquitetura | x86-64 |
+| Modo de inicialização | UEFI |
+| CPU | 4 threads de CPU ou vCPUs |
+| RAM | 8 GiB para começar, com 12–16 GiB recomendados para ter mais folga |
+| Armazenamento da máquina virtual | 40 GiB ou mais |
+| Unidade física do sistema | 64 GB ou mais |
+| Armazenamento compartilhado pelo sistema operacional e pelo Minecraft | Recomenda-se um SSD/NVMe de 128 GB ou mais |
+| Rede | Acesso à internet para instalação e atualizações |
+
+São recomendações gerais, não requisitos mínimos rígidos. Um mundo pequeno de Minecraft com poucos jogadores pode funcionar com 4 GiB de RAM, mas não há garantia de que o jogo rode sem travamentos. Mundos maiores, servidores com muitos mods, mais jogadores e várias instâncias de Minecraft rodando ao mesmo tempo podem exigir bem mais recursos.
+
+Consulte o [guia de instalação](../docs/INSTALLER.md).
+
+### 🖥️ No meu próprio servidor
+
+Também uso o JustVoxel no meu próprio servidor dedicado de Minecraft, que roda em um Dell Micro PC compacto e reaproveitado.
+
+Hardware:
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 núcleos e 12 threads
+- 32 GiB de RAM
+- SSD NVMe de 256 GB
+
+Não é preciso comprar hardware corporativo caro. Um computador reaproveitado pode funcionar muito bem como servidor dedicado de Minecraft, desde que tenha recursos suficientes para o uso previsto.
+
 ## 🚀 Instale o JustVoxel
 
 Uma única ISO de instalação atende às duas edições do JustVoxel.
@@ -133,9 +177,21 @@ Escolha a edição de acordo com o local de instalação:
 
 Consulte o [guia de instalação](../docs/INSTALLER.md) para preparar o disco, instalar o sistema e fazer o primeiro login.
 
+## 🔒 Implantação segura
+
+**Administração privada.** O JustVoxel foi projetado para ser administrado por redes locais ou privadas confiáveis. O tráfego HTTP local não é criptografado. **Nunca exponha a porta HTTP padrão da interface web (TCP 8099) diretamente à internet pública.** Para administração remota, use uma rede privada criptografada, como Tailscale ou NetBird, e restrinja o acesso a usuários autorizados e dispositivos confiáveis.
+
+**Acesso público ao Minecraft.** Exponha somente as portas de jogo do Minecraft de que seus jogadores precisam ou use um túnel dedicado ao jogo, como o Playit.gg. Mantenha privada a administração do sistema.
+
+Deixe as integrações opcionais desativadas até precisar delas e conceda a cada usuário ou integração apenas as permissões necessárias. Mantenha o JustVoxel e os componentes do Minecraft atualizados.
+
+Para proteger melhor seus dados, configure o JustVoxel para salvar os backups em um dispositivo de armazenamento separado, como uma unidade secundária, um dispositivo USB ou um compartilhamento de rede SMB/NFS. Verifique periodicamente se você consegue restaurar seus backups.
+
+Consulte a [política de segurança](../SECURITY.md), o [guia da interface web](../docs/WEBUI.md) e o [guia de rede](../docs/NETWORKING.md).
+
 ## 🏠 Minecraft em primeiro lugar, com espaço para outros serviços
 
-O foco do desenvolvimento e do suporte do JustVoxel é oferecer um sistema dedicado a servidores de Minecraft. Por trás dele há um **servidor AlmaLinux 10 bootc convencional, com Podman, Quadlet, systemd, SSH, NetworkManager e as ferramentas padrão de administração do Linux**.
+O foco do desenvolvimento e do suporte do JustVoxel é oferecer um sistema dedicado a servidores de Minecraft. Por trás dele há um **servidor AlmaLinux OS 10 bootc convencional, com Podman, Quadlet, systemd, SSH, NetworkManager e as ferramentas padrão de administração do Linux**.
 
 Usuários avançados também podem usar a máquina como servidor doméstico para outras finalidades e executar contêineres adicionais ao lado do Minecraft.
 
@@ -376,7 +432,7 @@ A WebUI acessada pelo navegador funciona sem privilégios elevados. As alteraç�
 
 ## 🔄 Atualizações do sistema separadas das atualizações do Minecraft
 
-O JustVoxel é um sistema dedicado gerenciado por imagens, baseado no Home Server Base 10 / AlmaLinux 10.
+O JustVoxel é um sistema dedicado gerenciado por imagens, baseado no Home Server Base 10 / AlmaLinux OS 10.
 
 As atualizações do sistema operacional são independentes das versões do Minecraft e das atualizações de software de servidor, plugins, mods e contêineres.
 

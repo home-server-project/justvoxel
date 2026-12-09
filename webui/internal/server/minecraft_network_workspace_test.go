@@ -191,9 +191,9 @@ for (const count of [0, 1, 2, 3]) {
 // Preserve the CSS surfaces frozen by the Minecraft Network correction.
 func TestMinecraftNetworkCorrectionPreservesCSS(t *testing.T) {
 	baseline := map[string]string{
-		"static/how-to-connect.css":    "07318a683dfeff8e4c488beb4bfe5ffb92f5b9da1d587fd95612654753d4f83e",
+		"static/how-to-connect.css":    "9faed6aeddfd7d15e7b1a9ab652b8a23c12cd88cc7a2dae68a6747c7e392e10e",
 		"static/minecraft-servers.css": "7bd97d0ae70fc98db737ac29993df8007d2e3ed7a2b4b783b3b6bc81387fb376",
-		"static/network-workspace.css": "064ba4222c218f2312201266adceb350ce2bc220cbd6489c4cad823f4814845d",
+		"static/network-workspace.css": "a964eb17ab10c8568db9756c85bf76462b143833999434eed8acb10fbd2b2ed2",
 		"static/new-backups.css":       "4b5901253b2541cee6966c71e4a425abf880411a66abb97d6286a6f151e53077",
 		"static/playit-setup.css":      "fdaae36a639c41bc22374d42a70803b771e4a07f35810464080923e7582d39b1",
 		"static/setup-review.css":      "6c0660c192991de203bd692fc6ff838fddf0944b60181d4032e1d35d9dac7fab",
@@ -206,11 +206,9 @@ func TestMinecraftNetworkCorrectionPreservesCSS(t *testing.T) {
 		}
 		if path == "static/how-to-connect.css" {
 			const approved = ".connect-method-row-primary{grid-template-columns:repeat(3,minmax(0,1fr))}"
-			const previous = ".connect-method-row-primary{grid-template-columns:repeat(2,minmax(0,1fr))}"
 			if strings.Count(string(data), approved) != 1 {
 				t.Fatal("expected exactly one three-column primary connection row")
 			}
-			data = []byte(strings.Replace(string(data), approved, previous, 1))
 		}
 		if path == "static/minecraft-servers.css" {
 			// Only the approved, scoped lifecycle warning may extend the frozen CSS.

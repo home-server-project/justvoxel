@@ -1,6 +1,6 @@
 # Install JustVoxel
 
-One x86_64 online installer supports **JustVoxel VM** for virtual machines and **JustVoxel HWS** for physical servers. The installer needs network access to download the selected stable edition from GitHub Container Registry (GHCR).
+One x86_64 online installer supports **JustVoxel VM** for virtual machines and **JustVoxel HWS** for physical servers. The installer needs Internet access to download the selected stable edition from GitHub Container Registry (GHCR). The installed system also needs Internet access to download updates.
 
 ## Get the ISO
 
@@ -23,7 +23,7 @@ Boot the physical machine from the prepared USB drive in UEFI mode.
 
 ## Prepare the machine
 
-Plan for about four CPU threads or vCPUs and at least 8 GiB RAM. For normal Minecraft use, 12–16 GiB RAM gives more headroom. World size, player count and plugins affect the resources needed.
+As a starting point, plan for four CPU threads or vCPUs and 8 GiB of RAM. We recommend 12–16 GiB for additional headroom. These are general recommendations. A small world with a few players may run with 4 GiB of RAM, though smooth gameplay cannot be guaranteed. Consider the Minecraft edition, world size, active player count, plugins, mods, view distance, and how many servers will run at the same time.
 
 - **VM** — Create an x86_64 UEFI VM with one blank virtual disk of at least 40 GiB. Attach the ISO as its boot media. You can add a separate backup disk after installation.
 - **HWS** — Back up important files and disconnect non-target disks where practical. A 64 GB or larger system drive is recommended, or a 128 GB or larger SSD/NVMe if worlds will share the system disk. Preparing the USB drive erases its contents. Boot the machine from the USB in UEFI mode.
@@ -38,5 +38,7 @@ Plan for about four CPU threads or vCPUs and at least 8 GiB RAM. For normal Mine
 ## First boot
 
 Log in at the console as `voxel` with the initial password `voxel`. Change it at the first login prompt. Use the appliance WebUI or run `mjust` to start setup. Minecraft server creation and EULA acceptance happen in the appliance after installation.
+
+Keep administration on a trusted local network or an encrypted private network with restricted access. Never expose the default HTTP WebUI port (TCP 8099) directly to the public Internet. For public play, expose only the required Minecraft game ports or use a dedicated game tunnel. See the [security policy](../SECURITY.md) and [networking guide](NETWORKING.md).
 
 Reconnect additional storage after verifying the system boots. JustVoxel supports separate local storage and NFS/SMB targets for supported data and backup workflows. See the [storage guide](STORAGE.md), [SSH access guide](SSH.md), and [installer design](INSTALLER-DESIGN.md).

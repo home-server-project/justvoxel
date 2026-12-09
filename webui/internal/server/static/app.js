@@ -2081,6 +2081,9 @@ const setupWorkspaceWindow = (element, options = {}) => {
   return { open, close, bringToFront, id };
 };
 
+const liveConsoleRefreshDelay = 2500;
+const liveConsoleFollows = (viewer) => viewer.scrollHeight - viewer.clientHeight - viewer.scrollTop <= 40;
+
 // One explicit-open diagnostic viewer shared by setup and persistent resets.
 window.JustVoxelLiveConsole = (() => {
   let dialog, viewer, label, indicator, workspace;
@@ -2211,7 +2214,7 @@ window.JustVoxelLiveConsole = (() => {
       }
       const transcript = await response.text();
       if (!current()) return;
-      const follow = viewer.scrollHeight - viewer.clientHeight - viewer.scrollTop <= 40;
+      const follow = liveConsoleFollows(viewer);
       viewer.textContent = source.kind === "minecraft_reset"
         ? transcript.replace(/^(\[\d{2}:\d{2}:\d{2}\] STAGE )(.+)$/gm, (_, prefix, message) => prefix + jvResetDiagnostic(message))
         : transcript;
@@ -2223,7 +2226,7 @@ window.JustVoxelLiveConsole = (() => {
       reconnecting = true;
       showState();
     }
-    if (current()) timer = window.setTimeout(() => read(token), 2500);
+    if (current()) timer = window.setTimeout(() => read(token), liveConsoleRefreshDelay);
   };
   const open = (config) => {
     if (!["setup", "minecraft_reset", "factory_reset"].includes(config.kind) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(config.operationID)) return;
@@ -5326,6 +5329,8 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     const payload = await systemFetchJSON("/api/system/workspace/health");
     if (!payload || sequence !== loadSequence) return;
     const result = payload.result || {};
+    const runtimeWarnings = Array.isArray(payload.runtime_warnings) ? payload.runtime_warnings.filter(item =>
+      item.state === "restart_loop" && /^jv-[a-z0-9]{6,12}$/.test(item.instance_id)) : [];
     const output = cleanSystemHealthOutput(result.output || jvT("ui.55511275fa2f"));
     pre.replaceChildren();
     for (const line of output.match(/[^\r\n]+|\r\n|[\r\n]/g) || []) {
@@ -5339,10 +5344,26 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
         pre.appendChild(document.createTextNode(line));
       }
     }
-    root.replaceChildren(systemNotice(
+    const status = result.ok && runtimeWarnings.length ? null : systemNotice(
       result.ok ? jvT("ui.fff1eb0f6838") : jvT("ui.d438addf7329"),
       result.ok ? "success" : "error"
-    ), built.panel);
+    );
+    root.replaceChildren(...(status ? [status, built.panel] : [built.panel]));
+    if (runtimeWarnings.length) {
+      const warning = systemNotice(jvT("runtime.health_warning"), "warning");
+      warning.classList.add("runtime-health-warning");
+      for (const service of runtimeWarnings) {
+        const row = document.createElement("div");
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "secondary";
+        link.textContent = jvT("runtime.view_logs");
+        link.addEventListener("click", () => window.JustVoxelSystem.openRuntimeLogs(service.instance_id));
+        row.append(document.createTextNode(runtimeName(service) + " "), link);
+        warning.appendChild(row);
+      }
+      root.insertBefore(warning, built.panel);
+    }
   };
 
   const systemSplitter = (label, move) => {
@@ -5527,14 +5548,662 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   let requestedMigrationLog = systemLogDestination.get("workspace") === "system" && systemLogDestination.get("tab") === "logs" && ["migration", "plugins"].includes(systemLogDestination.get("log_group"))
     ? { group: systemLogDestination.get("log_group") === "plugins" ? jvT("ui.9514b7ff4860") : jvT("ui.cc149190687e"), id: systemLogDestination.get("log_id") || "" } : null;
 
+  const runtimeStates = {
+    running: "ui.f4ccae29e1bb", starting: "ui.aeed4d26bb5f", restarting: "ui.75d0f1469d16",
+    restart_loop: "runtime.restart_loop", failed: "ui.031a8f0f659d", stopped: "ui.1a4f630ac1b6",
+    stopping: "ui.bbe8574175ab", missing: "ui.6be36ca49ee8", unavailable: "ui.ca1844969742",
+    unknown: "ui.b764cdc0eab7",
+  };
+  const runtimeServiceLabels = {
+    velocity: "runtime.velocity", management: "runtime.management", webui: "runtime.webui",
+    filebrowser: "ui.33b8a7901c02", ups_monitor: "runtime.ups_monitor", ups_server: "runtime.ups_server",
+    ups_drivers: "runtime.ups_drivers", ups_driver: "runtime.ups_driver",
+  };
+  const runtimeSoftwareNames = {
+    vanilla: "Vanilla", paper: "Paper", purpur: "Purpur", pufferfish: "Pufferfish", leaf: "Leaf",
+    spigot: "Spigot", fabric: "Fabric", forge: "Forge", neoforge: "NeoForge", quilt: "Quilt", bedrock: "Bedrock",
+  };
+  const runtimeName = (service) => {
+    if (service.instance_id) {
+      const software = Object.hasOwn(runtimeSoftwareNames, service.software) ? runtimeSoftwareNames[service.software] : jvT("ui.a6c59994aca8");
+      return [service.name || service.instance_id, software].join(" · ");
+    }
+    if (Object.hasOwn(runtimeServiceLabels, service.id)) return jvT(runtimeServiceLabels[service.id]);
+    return service.name || (service.id === "networkmanager" ? "NetworkManager" : service.id);
+  };
+  const runtimeServiceIcons = {
+    velocity: "/static/velocity_logo_blue.min.svg",
+    management: "/static/justvoxel-favicon.png",
+    webui: "/static/justvoxel-favicon.png",
+    filebrowser: "📁",
+    networkmanager: "/static/provider-icons/local-network.svg",
+    tailscale: "/static/provider-icons/tailscale.svg",
+    netbird: "/static/provider-icons/netbird.svg",
+    playit: "/static/provider-icons/playit.svg",
+    nordvpn: "/static/provider-icons/nordvpn.svg",
+    ups_monitor: "🔋", ups_server: "🔋", ups_drivers: "🔋", ups_driver: "🔋",
+  };
+  const runtimeServiceIcon = (service) => {
+    if (service.instance_id && Object.hasOwn(runtimeSoftwareNames, service.software)) {
+      return `/static/server-software/${service.software}.svg`;
+    }
+    return Object.hasOwn(runtimeServiceIcons, service.id) ? runtimeServiceIcons[service.id] : "⚙️";
+  };
+  const runtimeServiceGroup = (service) => {
+    if (service.instance_id || service.id === "velocity") return 0;
+    if (["networkmanager", "tailscale", "netbird", "playit", "nordvpn"].includes(service.id)) return 2;
+    if (["ups_monitor", "ups_server", "ups_drivers", "ups_driver"].includes(service.id)) return 3;
+    return 1;
+  };
+  const runtimeMetadataLabels = {
+    unit: "runtime.unit", active_state: "runtime.active_state", sub_state: "runtime.sub_state", load_state: "runtime.load_state",
+    result: "ui.6e7d50e84f47", automatic_restarts: "runtime.automatic_restarts",
+    last_exit_status: "runtime.last_exit_status", exit_reason: "runtime.exit_reason", restart_delay: "runtime.restart_delay",
+    restart_policy: "runtime.restart_policy", activation: "runtime.activation", termination: "runtime.termination",
+    instance_id: "runtime.instance_id", software: "ui.9b3289a385a5", configured_version: "runtime.configured_version",
+    observed_version: "runtime.observed_version", configured_image: "runtime.configured_image", configured_tag: "runtime.configured_tag",
+    cached_image_id: "runtime.cached_image_id", running_image_id: "runtime.running_image_id", running_image_release: "runtime.running_image_release",
+    java_version: "runtime.java_version", java_memory: "runtime.java_memory", container_memory: "runtime.container_memory",
+    crossplay: "ui.3ea657a3bed3", geyser_version: "runtime.geyser_version", floodgate_version: "runtime.floodgate_version",
+    readiness: "runtime.readiness", container_state: "runtime.container_state", container_exit: "runtime.container_exit",
+    release: "runtime.release", api_version: "ui.60e425d8c33f", boot_id: "runtime.boot_id",
+  };
+  const runtimeValueLabels = {
+    confirmed: "runtime.confirmed", unconfirmed: "ui.1a31290e493f", native_bedrock: "runtime.native_bedrock",
+    network_managed: "ui.60d8c0cc037f", configured_enabled: "ui.92c1cdfdf4cb", configured_disabled: "ui.75081b593d15",
+    unsupported: "ui.5237c96ac1a2", absent: "ui.6be36ca49ee8", exited: "runtime.exited",
+    signaled: "runtime.signaled", core_dumped: "runtime.core_dumped",
+  };
+  const runtimeReportTime = (stamp) => {
+    const date = new Date(stamp);
+    return Number.isFinite(date.valueOf()) && date.getUTCFullYear() > 1 ? date.toISOString() : jvT("ui.ca1844969742");
+  };
+  const runtimeMetadataRows = (snapshot) => {
+    const { service, release, api_version, boot_id } = snapshot;
+    const values = { ...service.metadata, release, api_version, boot_id };
+    const keys = ["unit", "active_state", "sub_state", "load_state", "result", "exit_reason", "restart_policy", "activation", "termination",
+      "release", "api_version", "boot_id"];
+    if (service.instance_id) {
+      keys.push("instance_id", "software", "configured_version", "observed_version", "configured_image", "configured_tag",
+        "cached_image_id", "running_image_id", "running_image_release", "container_memory", "crossplay", "readiness", "container_state", "container_exit");
+      if (service.software && service.software !== "bedrock") keys.push("java_memory", "java_version");
+      if (["configured_enabled", "network_managed"].includes(values.crossplay) || values.geyser_version || values.floodgate_version) {
+        keys.push("geyser_version", "floodgate_version");
+      }
+    }
+    const labels = (key) => {
+      const value = values[key];
+      if (key === "software" && Object.hasOwn(runtimeSoftwareNames, value)) return runtimeSoftwareNames[value];
+      if (key === "crossplay" && ["configured_enabled", "configured_disabled"].includes(value)) {
+        return jvT("ui.84aebc69a1bf") + " · " + jvT(runtimeValueLabels[value]);
+      }
+      if (["exit_reason", "crossplay", "readiness", "container_state"].includes(key) && Object.hasOwn(runtimeValueLabels, value)) {
+        return jvT(runtimeValueLabels[value]);
+      }
+      return value || jvT("ui.ca1844969742");
+    };
+    const rows = (fields) => fields.map(key => [jvT(runtimeMetadataLabels[key]), labels(key)]);
+    return { metrics: rows(["automatic_restarts", "last_exit_status", "restart_delay"]), details: rows(keys) };
+  };
+  const runtimeJournalLine = (entry) => `${runtimeReportTime(entry.timestamp)}  ${entry.omitted ? jvT("runtime.entry_omitted") : entry.message || ""}`;
+  const runtimeStateLabel = (state) => jvT(Object.hasOwn(runtimeStates, state) ? runtimeStates[state] : "ui.b764cdc0eab7");
+  const runtimeReport = (snapshot, entries, notices) => {
+    const { metrics, details } = runtimeMetadataRows(snapshot);
+    return [
+      jvT("ui.109311589787"),
+      `${jvT("ui.33b93476cf59")} (UTC): ${runtimeReportTime(snapshot.timestamp)}`,
+      `${jvT("ui.d677190e0a99")}: ${runtimeName(snapshot.service)}`,
+      `${jvT("runtime.summary")}: ${runtimeStateLabel(snapshot.service.state)}`,
+      ...[...metrics, ...details].map(([label, value]) => `${label}: ${value}`),
+      "", jvT("runtime.journal"), jvT("runtime.current_boot"), ...notices, ...entries.map(runtimeJournalLine), "",
+    ].join("\n");
+  };
+
+  const createRuntimeViewer = (pane, initialID, visible) => {
+    const endpoint = "/api/system/workspace/runtime";
+    const make = (tag, className = "", label = "") => {
+      const node = document.createElement(tag);
+      node.className = className;
+      node.textContent = label;
+      return node;
+    };
+    const button = (label) => {
+      const item = make("button", "secondary", jvT(label));
+      item.type = "button";
+      return item;
+    };
+    const heading = make("h3", "", jvT("ui.109311589787"));
+    const toolbar = make("div", "runtime-toolbar");
+    const selector = make("button", "secondary runtime-service-trigger");
+    selector.type = "button";
+    selector.disabled = true;
+    selector.setAttribute("aria-haspopup", "listbox");
+    selector.setAttribute("aria-expanded", "false");
+    selector.setAttribute("aria-controls", "runtime-service-menu");
+    selector.setAttribute("aria-labelledby", "runtime-service-label runtime-service-value");
+    const selectorLabel = make("span", "", jvT("ui.d677190e0a99"));
+    selectorLabel.id = "runtime-service-label";
+    selectorLabel.hidden = true;
+    const selectorValue = make("span", "runtime-service-value");
+    selectorValue.id = "runtime-service-value";
+    const selectorLabels = make("span", "runtime-service-labels");
+    selectorLabels.append(selectorValue);
+    selector.append(selectorLabel, selectorLabels);
+    const serviceMenu = make("div", "server-selector-menu runtime-service-menu");
+    serviceMenu.id = "runtime-service-menu";
+    serviceMenu.setAttribute("popover", "auto");
+    serviceMenu.setAttribute("role", "listbox");
+    serviceMenu.setAttribute("aria-labelledby", selectorLabel.id);
+    const actions = make("div", "runtime-actions");
+    const copy = button("ui.e21f935f11d7");
+    const download = button("runtime.download");
+    actions.append(copy, download);
+    toolbar.append(selector, serviceMenu, actions);
+    const summary = make("section", "runtime-summary");
+    const summaryHeader = make("div", "runtime-heading");
+    const badge = make("span", "badge");
+    badge.setAttribute("role", "status");
+    summaryHeader.append(make("h4", "", jvT("runtime.summary")), badge);
+    const metrics = make("dl", "runtime-metrics");
+    const details = make("details");
+    const detailRows = make("dl", "runtime-details");
+    details.append(make("summary", "", jvT("ui.808c589d091c")), detailRows);
+    summary.append(summaryHeader, metrics, details);
+    const journalHeader = make("div", "runtime-heading");
+    const journalActions = make("div", "runtime-actions");
+    const pause = button("runtime.pause");
+    const searchButton = button("runtime.search");
+    const searchRow = make("div", "runtime-search");
+    searchRow.id = "runtime-journal-search";
+    searchRow.hidden = true;
+    const searchField = make("div", "runtime-search-field");
+    const search = make("input");
+    search.type = "search";
+    search.setAttribute("aria-label", jvT("runtime.search"));
+    const matchCount = make("span", "runtime-match-count");
+    matchCount.setAttribute("aria-hidden", "true");
+    const matchStatus = make("span", "runtime-match-status");
+    matchStatus.setAttribute("role", "status");
+    const matchButton = (label, chevron) => {
+      const item = button(label);
+      item.classList.add("runtime-match-button");
+      item.title = item.textContent;
+      item.setAttribute("aria-label", item.textContent);
+      const icon = make("span", "", chevron);
+      icon.setAttribute("aria-hidden", "true");
+      item.replaceChildren(icon);
+      return item;
+    };
+    const previousMatch = matchButton("runtime.previous_match", "‹");
+    const nextMatch = matchButton("runtime.next_match", "›");
+    searchField.append(search, matchCount, matchStatus);
+    searchRow.append(searchField, previousMatch, nextMatch);
+    searchButton.setAttribute("aria-expanded", "false");
+    searchButton.setAttribute("aria-controls", searchRow.id);
+    journalActions.append(pause, searchButton);
+    journalHeader.append(make("h4", "", jvT("runtime.journal")), journalActions);
+    const journal = make("pre", "log-box live-console-transcript runtime-transcript");
+    journal.tabIndex = 0;
+    journal.setAttribute("aria-label", jvT("runtime.journal"));
+    const notice = make("div", "runtime-journal-notice muted");
+    const footer = make("div", "runtime-footer muted");
+    footer.setAttribute("role", "status");
+    pane.replaceChildren(heading, toolbar, summary, journalHeader, searchRow, notice, journal, footer);
+
+    let id = initialID, services = null, snapshot = null, cursor = "", entries = [], transcriptSize = 0;
+    let generation = 0, timer, controller, stopped = false, paused = false, follow = true;
+    let limited = false, pendingHistory = false, gap = false, discarded = false, reconnecting = false, unavailable = false;
+    let selectionUnavailable = false, exporting = "", immediate = false;
+    let options = [], matches = [], activeMatch = -1, searchScrollTop = null;
+
+    const serviceIcon = (service) => {
+      const asset = runtimeServiceIcon(service);
+      const icon = make(asset.startsWith("/") ? "img" : "span", "server-selector-icon runtime-service-icon");
+      icon.setAttribute("aria-hidden", "true");
+      if (icon.tagName === "IMG") {
+        icon.src = asset;
+        icon.alt = "";
+      } else icon.textContent = asset;
+      return icon;
+    };
+    const renderSelection = () => {
+      const selected = services?.find(service => service.id === id);
+      const label = selected ? runtimeName(selected) : jvT(!services ? "ui.ba3bbbe10d8b"
+        : services.length ? "ui.ca1844969742" : "runtime.no_services");
+      selectorValue.replaceChildren(make("span", "runtime-service-name", label));
+      if (selected) selectorValue.prepend(serviceIcon(selected));
+      selector.title = label;
+      options.forEach(option => option.setAttribute("aria-selected", String(option.dataset.serviceId === id)));
+    };
+    const renderServices = () => {
+      const groups = ["ui.d9d8bd931a78", "runtime.group_justvoxel", "runtime.group_network", "runtime.group_ups"]
+        .map(label => ({ label, services: [] }));
+      for (const service of services) groups[runtimeServiceGroup(service)].services.push(service);
+      selectorLabels.replaceChildren(selectorValue, ...services.map(service => {
+        // Overlapping, invisible grid items give the trigger its widest inventory label.
+        const size = make("span", "runtime-service-size");
+        size.setAttribute("aria-hidden", "true");
+        size.textContent = runtimeName(service);
+        return size;
+      }));
+      options = [];
+      serviceMenu.replaceChildren();
+      groups.forEach((group, index) => {
+        if (!group.services.length) return;
+        const section = make("div");
+        const title = make("div", "runtime-service-group", jvT(group.label));
+        title.id = `runtime-service-group-${index}`;
+        title.setAttribute("aria-hidden", "true");
+        section.setAttribute("role", "group");
+        section.setAttribute("aria-labelledby", title.id);
+        section.append(title);
+        for (const service of group.services) {
+          const option = make("button", "server-selector-option");
+          option.type = "button";
+          option.tabIndex = -1;
+          option.dataset.serviceId = service.id;
+          option.setAttribute("role", "option");
+          option.append(serviceIcon(service), make("span", "", runtimeName(service)));
+          option.addEventListener("click", () => {
+            closeServiceMenu(true);
+            if (id === service.id) return;
+            cancel();
+            id = service.id;
+            resetSnapshot();
+            schedule(0);
+          });
+          section.append(option);
+          options.push(option);
+        }
+        serviceMenu.append(section);
+      });
+      selector.disabled = !options.length;
+      renderSelection();
+    };
+    const positionServiceMenu = () => {
+      if (!serviceMenu.matches(":popover-open")) return;
+      const bounds = selector.getBoundingClientRect();
+      serviceMenu.style.minWidth = `${Math.min(bounds.width, window.innerWidth - 8)}px`;
+      const below = window.innerHeight - bounds.bottom - 7;
+      const above = bounds.top - 7;
+      const maxHeight = 336;
+      const openBelow = below >= Math.min(maxHeight, serviceMenu.scrollHeight + 2) || below >= above;
+      serviceMenu.style.maxHeight = `${Math.max(0, Math.min(maxHeight, openBelow ? below : above))}px`;
+      serviceMenu.style.top = openBelow ? `${bounds.bottom + 3}px` : "auto";
+      serviceMenu.style.bottom = openBelow ? "auto" : `${window.innerHeight - bounds.top + 3}px`;
+      serviceMenu.style.left = `${Math.max(4, Math.min(bounds.left, window.innerWidth - serviceMenu.offsetWidth - 4))}px`;
+    };
+    const focusServiceOption = (option) => {
+      option.focus({ preventScroll: true });
+      const area = serviceMenu.getBoundingClientRect();
+      const row = option.getBoundingClientRect();
+      if (row.top < area.top) serviceMenu.scrollTop += row.top - area.top;
+      else if (row.bottom > area.bottom) serviceMenu.scrollTop += row.bottom - area.bottom;
+    };
+    const closeServiceMenu = (restoreFocus = false) => {
+      if (!serviceMenu.matches(":popover-open")) return;
+      serviceMenu.hidePopover();
+      selector.setAttribute("aria-expanded", "false");
+      if (restoreFocus) selector.focus({ preventScroll: true });
+    };
+    const openServiceMenu = (fromEnd = false) => {
+      serviceMenu.showPopover({ source: selector });
+      selector.setAttribute("aria-expanded", "true");
+      positionServiceMenu();
+      focusServiceOption(options.find(option => option.dataset.serviceId === id) || (fromEnd ? options.at(-1) : options[0]));
+    };
+    selector.addEventListener("click", () => {
+      if (serviceMenu.matches(":popover-open")) closeServiceMenu(true);
+      else openServiceMenu();
+    });
+    selector.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      if (!serviceMenu.matches(":popover-open")) openServiceMenu(event.key === "ArrowUp");
+    });
+    serviceMenu.addEventListener("toggle", () => {
+      selector.setAttribute("aria-expanded", String(serviceMenu.matches(":popover-open")));
+    });
+    serviceMenu.addEventListener("keydown", event => {
+      if (event.key === "Tab" || event.key === "Escape") {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        closeServiceMenu(true);
+        return;
+      }
+      const current = options.indexOf(document.activeElement);
+      const positions = { ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: options.length - 1 };
+      if (!Object.hasOwn(positions, event.key)) return;
+      event.preventDefault();
+      focusServiceOption(options[Math.max(0, Math.min(options.length - 1, positions[event.key]))]);
+    });
+
+    const notices = () => [
+      selectionUnavailable ? jvT("ui.b523bf4b424f") : "",
+      unavailable ? jvT("runtime.journal_unavailable") : "",
+      limited || pendingHistory ? jvT("runtime.history_limited") : "",
+      gap ? jvT("runtime.history_gap") : "",
+      discarded ? jvT("runtime.history_discarded") : "",
+      reconnecting ? jvT("ui.27b80374e115") : "",
+      snapshot && !entries.length && !unavailable ? jvT("runtime.journal_empty") : "",
+    ].filter(Boolean);
+    const renderStatus = () => {
+      notice.textContent = notices().join(" ");
+      notice.hidden = !notice.textContent;
+      footer.textContent = exporting || (paused ? jvT("runtime.paused") : follow ? jvT("runtime.following") : jvT("runtime.scrolled"));
+    };
+    const renderMatchCounter = () => {
+      const current = activeMatch + 1;
+      const total = matches.length;
+      const count = current + " / " + total;
+      const status = jvT("runtime.match_count", { current, total });
+      if (matchCount.textContent !== count) matchCount.textContent = count;
+      if (matchStatus.textContent !== status) matchStatus.textContent = status;
+      previousMatch.disabled = nextMatch.disabled = !total;
+    };
+    const renderTranscript = () => {
+      const scroll = journal.scrollTop;
+      const active = matches[activeMatch];
+      const viewportTop = journal.getBoundingClientRect().top;
+      const oldBounds = active?.mark.getBoundingClientRect();
+      const anchor = !follow && oldBounds && oldBounds.bottom > viewportTop && oldBounds.top < viewportTop + journal.clientHeight
+        ? oldBounds.top - viewportTop : null;
+      const query = search.value;
+      // Escape every pattern character so the query is matched only as literal text.
+      const pattern = query ? new RegExp(query.replace(/[.*+?$^{}()|[\]\\]/g, "\\$&"), "giu") : null;
+      matches = [];
+      const lines = entries.map(entry => {
+        const priority = entry.priority === undefined ? 7 : Number(entry.priority);
+        const className = priority <= 3 || /\b(?:ERROR|FATAL)\b/.test(entry.message || "") ? "runtime-log-error"
+          : priority === 4 || /\bWARN(?:ING)?\b/.test(entry.message || "") ? "runtime-log-warning" : "";
+        const text = runtimeJournalLine(entry);
+        const line = make("span", className);
+        let end = 0;
+        if (pattern) {
+          for (const match of text.matchAll(pattern)) {
+            const mark = make("mark", "runtime-match", match[0]);
+            line.append(document.createTextNode(text.slice(end, match.index)), mark);
+            matches.push({ cursor: entry.cursor, offset: match.index, mark });
+            end = match.index + match[0].length;
+          }
+        }
+        line.append(document.createTextNode(text.slice(end) + "\n"));
+        return line;
+      });
+      const retained = active ? matches.findIndex(match => match.cursor === active.cursor && match.offset === active.offset) : -1;
+      activeMatch = matches.length ? Math.max(0, retained) : -1;
+      matches[activeMatch]?.mark.classList.add("runtime-match-active");
+      journal.replaceChildren(...lines);
+      journal.scrollTop = follow ? journal.scrollHeight : scroll;
+      if (retained >= 0 && anchor !== null) {
+        journal.scrollTop += matches[retained].mark.getBoundingClientRect().top - viewportTop - anchor;
+      }
+      if (searchScrollTop !== null) searchScrollTop = journal.scrollTop;
+      renderMatchCounter();
+      renderStatus();
+    };
+    const moveToMatch = (index) => {
+      if (!matches.length) return;
+      matches[activeMatch]?.mark.classList.remove("runtime-match-active");
+      activeMatch = (index + matches.length) % matches.length;
+      const { mark } = matches[activeMatch];
+      mark.classList.add("runtime-match-active");
+      follow = false;
+      const viewport = journal.getBoundingClientRect();
+      const offset = mark.getBoundingClientRect().top - viewport.top;
+      const bottom = journal.scrollHeight - journal.clientHeight;
+      // Leave room to scroll to the bottom and resume following.
+      journal.scrollTop = Math.max(0, Math.min(bottom - 1, journal.scrollTop + offset - journal.clientHeight / 3));
+      searchScrollTop = journal.scrollTop;
+      renderMatchCounter();
+      renderStatus();
+    };
+    const clearSearch = () => {
+      search.value = "";
+      matches = [];
+      activeMatch = -1;
+    };
+    const renderSummary = () => {
+      copy.disabled = download.disabled = !snapshot;
+      pause.disabled = !id;
+      if (!snapshot) {
+        badge.textContent = jvT(selectionUnavailable ? "ui.ca1844969742" : "ui.b764cdc0eab7");
+        badge.removeAttribute("data-runtime-state");
+        metrics.replaceChildren();
+        detailRows.replaceChildren();
+        return;
+      }
+      const { service } = snapshot;
+      badge.textContent = runtimeStateLabel(service.state);
+      badge.dataset.runtimeState = service.state;
+      const rows = (data) => data.map(([label, value]) => {
+        const row = make("div");
+        row.append(make("dt", "muted", label), make("dd", "", value));
+        return row;
+      });
+      const data = runtimeMetadataRows(snapshot);
+      metrics.replaceChildren(...rows(data.metrics));
+      detailRows.replaceChildren(...rows(data.details));
+    };
+    const resetSnapshot = () => {
+      snapshot = null;
+      entries = [];
+      cursor = "";
+      transcriptSize = 0;
+      limited = pendingHistory = gap = discarded = unavailable = reconnecting = selectionUnavailable = false;
+      exporting = "";
+      follow = true;
+      searchScrollTop = null;
+      clearSearch();
+      renderSelection();
+      renderSummary();
+      renderTranscript();
+    };
+    const cancel = () => {
+      ++generation;
+      window.clearTimeout(timer);
+      timer = undefined;
+      controller?.abort();
+    };
+    const canPoll = () => !stopped && visible() && !document.hidden && (!services || (!paused && !!id));
+    const schedule = (delay = liveConsoleRefreshDelay) => {
+      if (!canPoll()) return;
+      if (controller) {
+        immediate ||= delay === 0;
+        return;
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(read, delay);
+    };
+    const read = async () => {
+      if (!canPoll() || controller) return;
+      const token = generation;
+      const requested = id;
+      const aborter = new AbortController();
+      controller = aborter;
+      const current = () => token === generation && canPoll();
+      try {
+        const url = services ? endpoint + "/" + encodeURIComponent(requested) + (cursor ? "?" + new URLSearchParams({ cursor }) : "") : endpoint;
+        const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: aborter.signal });
+        if (!current()) return;
+        if (systemHandleAuth(response)) { stop(); return; }
+        const payload = await response.json().catch(() => ({}));
+        if (!current()) return;
+        if (response.status === 403 && String(jvC(payload.error || "")).toLowerCase().includes("password change")) {
+          stop();
+          window.location.assign("/password");
+          return;
+        }
+        if (response.status === 403) { stop(); return; }
+        if (response.status === 404 && services) {
+          id = "";
+          resetSnapshot();
+          selectionUnavailable = true;
+          renderSummary();
+          renderStatus();
+          return;
+        }
+        if (!response.ok) throw new Error();
+        if (!services) {
+          if (!Array.isArray(payload.services)) throw new Error();
+          services = payload.services;
+          id = initialID ? (services.some(service => service.id === initialID) ? initialID : "") : (services[0]?.id || "");
+          renderServices();
+          selectionUnavailable = !id;
+          reconnecting = false;
+          renderSummary();
+          renderStatus();
+          immediate = true;
+          return;
+        }
+        if (payload.service?.id !== requested || !Array.isArray(payload.journal?.entries)) throw new Error();
+        const page = payload.journal;
+        if (page.gap || (snapshot?.boot_id && payload.boot_id && snapshot.boot_id !== payload.boot_id)) {
+          entries = [];
+          transcriptSize = 0;
+          gap = true;
+        }
+        snapshot = payload;
+        unavailable = !!page.unavailable;
+        if (!unavailable) {
+          limited ||= !!page.limited;
+          pendingHistory = !!page.more;
+          const seen = new Set(entries.map(entry => entry.cursor));
+          for (const entry of page.entries) {
+            if (seen.has(entry.cursor)) continue;
+            seen.add(entry.cursor);
+            entries.push(entry);
+            transcriptSize += (entry.message || "").length + 256;
+          }
+          while (entries.length > 600 || transcriptSize > 384 * 1024) {
+            transcriptSize -= (entries.shift().message || "").length + 256;
+            discarded = true;
+          }
+          cursor = page.cursor || "";
+        }
+        reconnecting = false;
+        renderSummary();
+        renderTranscript();
+      } catch (_) {
+        if (!current()) return;
+        reconnecting = true;
+        renderStatus();
+      } finally {
+        if (controller === aborter) controller = undefined;
+        const delay = immediate ? 0 : liveConsoleRefreshDelay;
+        immediate = false;
+        schedule(delay);
+      }
+    };
+    const stop = () => {
+      stopped = true;
+      cancel();
+      closeServiceMenu();
+      window.removeEventListener("resize", positionServiceMenu);
+      window.removeEventListener("scroll", serviceAnchorScrolled, true);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+    const serviceAnchorScrolled = event => {
+      if (event.target?.contains?.(selector)) positionServiceMenu();
+    };
+    const visibilityChanged = () => {
+      if (document.hidden) cancel();
+      else schedule(0);
+    };
+    pause.addEventListener("click", () => {
+      paused = !paused;
+      pause.textContent = jvT(paused ? "runtime.resume" : "runtime.pause");
+      pause.setAttribute("aria-pressed", String(paused));
+      if (paused) cancel();
+      else schedule(0);
+      renderStatus();
+    });
+    searchButton.addEventListener("click", () => {
+      searchRow.hidden = !searchRow.hidden;
+      searchButton.setAttribute("aria-expanded", String(!searchRow.hidden));
+      if (searchRow.hidden) { clearSearch(); renderTranscript(); }
+      else search.focus();
+    });
+    search.addEventListener("input", () => {
+      matches = [];
+      activeMatch = -1;
+      renderTranscript();
+      moveToMatch(0);
+    });
+    search.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      moveToMatch(activeMatch + (event.shiftKey ? -1 : 1));
+    });
+    previousMatch.addEventListener("click", () => moveToMatch(activeMatch - 1));
+    nextMatch.addEventListener("click", () => moveToMatch(activeMatch + 1));
+    journal.addEventListener("scroll", () => {
+      if (searchScrollTop === journal.scrollTop) return;
+      searchScrollTop = null;
+      follow = liveConsoleFollows(journal);
+      if (exporting) exporting = "";
+      renderStatus();
+    });
+    copy.addEventListener("click", async () => {
+      if (!snapshot) return;
+      const token = generation;
+      const text = runtimeReport(snapshot, entries, notices());
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); copied = true; }
+      } catch {}
+      if (token !== generation || stopped) return;
+      if (!copied) {
+        const area = make("textarea", "runtime-copy-buffer");
+        area.readOnly = true;
+        area.value = text;
+        pane.appendChild(area);
+        area.select();
+        try { copied = document.execCommand("copy"); } catch {}
+        area.remove();
+        copy.focus();
+      }
+      exporting = jvT(copied ? "ui.8d525e5f158b" : "runtime.copy_error");
+      renderStatus();
+    });
+    download.addEventListener("click", () => {
+      if (!snapshot) return;
+      const url = URL.createObjectURL(new Blob([runtimeReport(snapshot, entries, notices())], { type: "text/plain;charset=utf-8" }));
+      const anchor = make("a");
+      anchor.href = url;
+      anchor.download = "justvoxel-runtime.txt";
+      pane.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    window.addEventListener("resize", positionServiceMenu);
+    window.addEventListener("scroll", serviceAnchorScrolled, true);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    resetSnapshot();
+    schedule(0);
+    return stop;
+  };
+
+  let requestedRuntime = systemLogDestination.get("workspace") === "system" && systemLogDestination.get("tab") === "logs" &&
+    systemLogDestination.get("log_group") === "runtime" ? (systemLogDestination.get("log_id") || "") : null;
+  let runtimeSelected = false;
+  let stopRuntimeViewer;
+  const closeRuntimeViewer = () => {
+    stopRuntimeViewer?.();
+    stopRuntimeViewer = undefined;
+  };
   let failedUnitsSelected = false;
   let supportLogsSelected = false;
   let networkLogsSelected = false;
 
-  const renderLogs = async (sequence) => {
-    const payload = await systemFetchJSON("/api/system/workspace/logs");
-    if (!payload || sequence !== loadSequence || !content) return;
-    const groups = ["Setup", "Migration", "Restore", "Plugins", "Reset", "Network", "Update", "Support", "Failed units"];
+  const renderLogs = async (sequence, groupOverride = "", isRequested = () => true) => {
+    const runtimeOnly = requestedRuntime !== null || runtimeSelected;
+    const payload = runtimeOnly && !groupOverride ? {} : await systemFetchJSON("/api/system/workspace/logs");
+    if (!payload || sequence !== loadSequence || !content || !isRequested()) return;
+    const groups = ["Setup", "Migration", "Restore", "Plugins", "Reset", "Network", "Update", "Support", "Runtime", "Failed units"];
     const logs = Array.isArray(payload.logs) ? payload.logs : [];
     const failedUnits = Array.isArray(payload.failed_units) ? payload.failed_units : [];
     const root = document.createElement("div");
@@ -5589,11 +6258,24 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     documentText.textContent = jvT("ui.9bd8a2a4f30f");
     viewer.append(download, documentText);
     reader.appendChild(viewer);
-    let selectedGroup = requestedMigrationLog?.group || (failedUnitsSelected ? "Failed units" : supportLogsSelected ? "Support" : networkLogsSelected ? "Network" : "Setup");
+    let selectedGroup = groupOverride || (runtimeOnly ? "Runtime" : requestedMigrationLog?.group || (failedUnitsSelected ? "Failed units" : supportLogsSelected ? "Support" : networkLogsSelected ? "Network" : "Setup"));
     let selectedFile = "";
     let requestedEntry = requestedMigrationLog ? logs.find((entry) => entry.category === requestedMigrationLog.group.toLowerCase() && entry.log_id === requestedMigrationLog.id) : null;
     requestedMigrationLog = null;
+    const runtimePane = document.createElement("section");
+    runtimePane.className = "runtime-diagnostics";
     const renderFiles = () => {
+      closeRuntimeViewer();
+      const runtime = selectedGroup === "Runtime";
+      root.classList.toggle("system-logs-runtime", runtime);
+      runtimePane.hidden = !runtime;
+      if (runtime) {
+        runtimeSelected = true;
+        stopRuntimeViewer = createRuntimeViewer(runtimePane, requestedRuntime,
+          () => systemWorkspaceDialog.open && sequence === loadSequence && selectedGroup === "Runtime");
+        requestedRuntime = null;
+        return;
+      }
       fileList.replaceChildren();
       viewer.scrollTop = 0;
       download.hidden = true;
@@ -5701,9 +6383,17 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       button.setAttribute("aria-pressed", group === selectedGroup ? "true" : "false");
       button.addEventListener("click", () => {
         selectedGroup = group;
+        runtimeSelected = group === "Runtime";
         failedUnitsSelected = group === "Failed units";
         supportLogsSelected = group === "Support";
         networkLogsSelected = group === "Network";
+        if (runtimeOnly && !groupOverride && !runtimeSelected) {
+          closeRuntimeViewer();
+          renderLogs(sequence, group, () => selectedGroup === group).catch(error => {
+            if (sequence === loadSequence && selectedGroup === group) jvNotify(state, "error", error.message);
+          });
+          return;
+        }
         selectedFile = "";
         groupColumn.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", item === button ? "true" : "false"));
         renderFiles();
@@ -5716,7 +6406,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
       try { localStorage.setItem("justvoxel.system.logs.columns", JSON.stringify({ files: fileWidth })); } catch {}
     });
     handle.dataset.logsSplitter = "files";
-    root.append(groupColumn, fileColumn, handle, reader);
+    root.append(groupColumn, fileColumn, handle, reader, runtimePane);
     content.replaceChildren(root);
     setWidths();
     const logsResizeObserver = new ResizeObserver(() => {
@@ -7521,6 +8211,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     if (window.JustVoxelWallpaper?.canLeave() === false) return;
     window.JustVoxelWallpaper?.leave();
     parkSettingsPanels();
+    closeRuntimeViewer();
     const sequence = ++loadSequence;
     if (state) jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
     if (refreshButton) refreshButton.disabled = true;
@@ -7580,6 +8271,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     }
     if (currentTab === "reset" && tab !== "reset") clearResetPoll();
     failedUnitsSelected = false;
+    if (tab !== "logs") runtimeSelected = false;
     currentTab = tab;
     syncSystemTabs();
     loadCurrentSystemTab();
@@ -7595,7 +8287,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   });
 
   const workspaceWindow = setupWorkspaceWindow(systemWorkspaceDialog, {
-    onClose: () => { ++loadSequence; failedUnitsSelected = false; window.JustVoxelWallpaper?.leave(); clearResetPoll(); },
+    onClose: () => { ++loadSequence; closeRuntimeViewer(); runtimeSelected = false; failedUnitsSelected = false; window.JustVoxelWallpaper?.leave(); clearResetPoll(); },
     onOpen: async () => {
       jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
       try {
@@ -7619,13 +8311,22 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
   });
 
   window.JustVoxelSystem = {
+    openRuntimeLogs: async (id) => {
+      if (!/^jv-[a-z0-9]{6,12}$/.test(id)) return;
+      requestedRuntime = id;
+      await window.JustVoxelSystem.openTab("logs");
+    },
     openMigrationLogs: async (id) => {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return;
+      runtimeSelected = false;
+      requestedRuntime = null;
       requestedMigrationLog = { group: "Migration", id };
       await window.JustVoxelSystem.openTab("logs");
     },
     openPluginLogs: async (id) => {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return;
+      runtimeSelected = false;
+      requestedRuntime = null;
       requestedMigrationLog = { group: jvT("ui.9514b7ff4860"), id };
       await window.JustVoxelSystem.openTab("logs");
     },

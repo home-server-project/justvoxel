@@ -45,8 +45,9 @@ type systemWorkspaceResetAPI interface {
 }
 
 type systemWorkspaceHealthResponse struct {
-	OK     bool                        `json:"ok"`
-	Result api.AdminValidationResponse `json:"result"`
+	OK              bool                        `json:"ok"`
+	Result          api.AdminValidationResponse `json:"result"`
+	RuntimeWarnings []api.RuntimeService        `json:"runtime_warnings,omitempty"`
 }
 
 type systemWorkspaceHistoryResponse struct {
@@ -105,6 +106,8 @@ func (a *App) registerSystemWorkspaceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/system/workspace/logs/support", a.systemWorkspaceSupportReport)
 	mux.HandleFunc("POST /api/system/workspace/logs/network", a.systemWorkspaceNetworkReport)
 	mux.HandleFunc("GET /api/system/workspace/logs", a.systemWorkspaceLogs)
+	mux.HandleFunc("GET /api/system/workspace/runtime", a.systemWorkspaceRuntime)
+	mux.HandleFunc("GET /api/system/workspace/runtime/{id}", a.systemWorkspaceRuntime)
 	mux.HandleFunc("GET /api/system/workspace/logs/failed/{unit}", a.systemWorkspaceFailedUnitJournal)
 	mux.HandleFunc("GET /api/system/workspace/logs/{category}/{id}", a.systemWorkspaceLog)
 	mux.HandleFunc("GET /api/system/workspace/history", a.systemWorkspaceHistory)
@@ -176,7 +179,7 @@ func (a *App) systemWorkspaceHealth(w http.ResponseWriter, r *http.Request) {
 		a.writeSystemWorkspaceAPIError(w, err, ui(w, "ui.1c13e84c5086"))
 		return
 	}
-	writeSystemWorkspaceJSON(w, http.StatusOK, systemWorkspaceHealthResponse{OK: true, Result: result})
+	writeSystemWorkspaceJSON(w, http.StatusOK, systemWorkspaceHealthResponse{OK: true, Result: result, RuntimeWarnings: a.runtimeHealthWarnings(r.Context(), session)})
 }
 
 func (a *App) systemWorkspaceHistory(w http.ResponseWriter, r *http.Request) {
