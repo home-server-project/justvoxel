@@ -10,8 +10,10 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 import urllib.parse
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -20,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def jar(descriptor, content):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w') as archive:
-        archive.writestr(descriptor, content)
+        archive.writestr(zipfile.ZipInfo(descriptor), content)
     return stream.getvalue()
 
 
@@ -33,6 +35,7 @@ class ManagedModPreparation(unittest.TestCase):
         self.ns = {}
         with patch.object(sys, 'argv', ['helper', 'fabric', '26.3', '0.20.1', self.temp.name]):
             exec(compile(definitions, 'managed-crossplay-mods', 'exec'), self.ns)
+        self.real_metadata = self.ns['metadata']
         self.builds = {'geyser':123}
         self.floodgate_override = None
         self.artifacts = {}
@@ -246,9 +249,39 @@ class ManagedModPreparation(unittest.TestCase):
                 result['downloads']['fabric']['sha256'] = '0' * 64
             return result
         self.ns['metadata'] = wrong_hash
-        with self.assertRaises(ValueError):
+        diagnostic = io.StringIO()
+        with redirect_stderr(diagnostic), self.assertRaises(ValueError):
             self.ns['prepare']()
+        self.assertEqual(diagnostic.getvalue(),
+                         'ERROR: Managed cross-play Geyser: artifact checksum verification failed.\n')
         self.assertFalse((pathlib.Path(self.temp.name) / 'geyser.jar').exists())
+
+    def test_malformed_publisher_metadata_fails_with_a_fixed_diagnostic(self):
+        self.ns['metadata'] = self.real_metadata
+        for broken in (
+            b'{"bedrock":{"supported":"private fixture value" "other":1},"java":{"supported":"26.3"}}',
+            b'{"java":{"supported":"26.2","supported":"26.3"}}',
+            b'{"java":{"supported":"26.3"},"bedrock":NaN}',
+        ):
+            with self.subTest(broken=broken):
+                self.ns['fetch'] = lambda url, limit: broken
+                diagnostic = io.StringIO()
+                with redirect_stderr(diagnostic), self.assertRaises(ValueError):
+                    self.ns['prepare']()
+                self.assertEqual(diagnostic.getvalue(),
+                                 'ERROR: Managed cross-play Geyser: publisher metadata malformed.\n')
+                self.assertEqual(list(pathlib.Path(self.temp.name).iterdir()), [])
+
+    def test_publisher_transport_error_does_not_leak_exception_data(self):
+        self.ns['metadata'] = self.real_metadata
+        def unavailable(url, limit):
+            raise urllib.error.URLError('private fixture value')
+        self.ns['fetch'] = unavailable
+        diagnostic = io.StringIO()
+        with redirect_stderr(diagnostic), self.assertRaises(urllib.error.URLError):
+            self.ns['prepare']()
+        self.assertEqual(diagnostic.getvalue(),
+                         'ERROR: Managed cross-play Geyser: publisher temporarily unavailable.\n')
 
     def test_missing_exact_platform_never_guesses_an_artifact(self):
         original = self.metadata
@@ -303,101 +336,527 @@ class ManagedModPreparation(unittest.TestCase):
 
 
 
-class ManagedModRetirement(unittest.TestCase):
-    @unittest.skipUnless(os.geteuid() == 0, 'publication fixtures require root')
-    def test_startup_and_reviewed_clone_publish_root_private_mod_ownership(self):
-        helpers = ROOT / 'mjust/libexec'
-        identity = 'jv-aaaaaa'
-        with tempfile.TemporaryDirectory() as temp:
-            root = pathlib.Path(temp)
-            worker = root / 'libexec'
-            worker.mkdir()
-            config = root / 'instances' / identity
-            config.mkdir(parents=True, mode=0o700)
-            data = root / 'minecraft-instances' / identity / 'data'
-            data.mkdir(parents=True, mode=0o750)
-            os.chown(data, 1000, 1000)
-            owner = config / 'crossplay-mods.json'
-            staging = config / 'crossplay-staging'
-            inputs = root / 'artifacts'
-            inputs.mkdir()
-            environment = dict(os.environ, JV_FIXTURE_ARTIFACTS=str(inputs))
-            paths = {'geyser': 'Geyser-NeoForge.jar', 'floodgate': 'floodgate-neoforge.jar'}
+class StartupFixture:
+    versions_url = ('https://raw.githubusercontent.com/GeyserMC/GeyserWebsite/'
+                    'refs/heads/master/src/data/versions.json')
 
-            def script(name, contents):
-                path = worker / name
-                path.write_text(contents)
-                path.chmod(0o755)
-                return path
+    def __init__(self, root, platform):
+        self.platform = platform
+        self.loader = '0.20.1' if platform == 'fabric' else '26.3.0.119'
+        self.id = 'jv-aaaaaa'
+        self.config = root / 'instances' / self.id
+        self.config.mkdir(parents=True, mode=0o700)
+        self.data = root / 'minecraft-instances' / self.id / 'data'
+        self.data.mkdir(parents=True)
+        self.mods = self.data / 'mods'
+        self.owner = self.config / 'crossplay-mods.json'
+        self.staging = self.config / 'crossplay-staging'
+        self.inputs = root / 'verified'
+        self.inputs.mkdir()
+        self.calls = root / 'publisher-calls'
+        self.calls.touch()
+        self.projects = ({'geyser': ('Geyser-Fabric.jar', 'geyser-fabric'),
+                          'floodgate': ('floodgate-fabric.jar', 'floodgate'),
+                          'fabric-api': ('fabric-api.jar', 'fabric-api')} if platform == 'fabric' else
+                         {'geyser': ('Geyser-NeoForge.jar', 'geyser_neoforge'),
+                          'floodgate': ('floodgate-neoforge.jar', 'floodgate')})
+        source = ROOT / 'mjust/libexec'
+        worker = root / 'libexec'
+        worker.mkdir()
 
-            def assert_private(path):
-                info = path.stat()
-                self.assertEqual((info.st_uid, info.st_gid, info.st_mode & 0o777), (0, 0, 0o600))
+        def script(name, content):
+            path = worker / name
+            path.write_text(content.replace('/usr/libexec/justvoxel/mjust/', str(worker) + '/'))
+            path.chmod(0o755)
+            return path
 
-            for name in ('validate-instance-runtime-commit', 'validate-instance-start-memory', 'common.sh'):
-                script(name, '#!/usr/bin/bash\nexit 0\n' if name != 'common.sh' else '#!/usr/bin/bash\n')
-            script('managed-crossplay.sh', (helpers/'managed-crossplay.sh').read_text().replace(
-                '/usr/libexec/justvoxel/mjust/', str(worker) + '/'))
-            script('managed-crossplay-mods', '''#!/usr/bin/bash
+        for name in ('validate-instance-runtime-commit', 'validate-instance-start-memory', 'common.sh'):
+            script(name, '#!/usr/bin/bash\nexit 0\n' if name != 'common.sh' else '#!/usr/bin/bash\n')
+        self.common = script('managed-crossplay.sh', (source / 'managed-crossplay.sh').read_text())
+        real_owner = script('ownership-real', (source / 'managed-crossplay-mod-ownership').read_text())
+        script('managed-crossplay-mod-ownership', f'''#!/usr/bin/bash
 set -euo pipefail
-[[ $(stat -c '%u:%g:%a' -- "$4") == 0:0:700 ]]
-cp -- "${JV_FIXTURE_ARTIFACTS}/"*.{jar,json} "$4/"
-''')
-            real_owner = script('mod-ownership-real', (helpers/'managed-crossplay-mod-ownership').read_text())
-            script('managed-crossplay-mod-ownership', f'''#!/usr/bin/bash
-set -euo pipefail
-if [[ $1 == record && ${{JV_FIXTURE_FAIL_RECORD:-0}} == 1 ]]; then
-    [[ $(stat -c '%u:%g:%a' -- "$5/ownership-before.json") == 0:0:600 ]]
-    exit 1
+if [[ $1 == record ]]; then
+    [[ $(stat -c '%u:%g:%a' -- "$5") == 0:0:700 ]]
+    if [[ ${{JV_FIXTURE_FAIL_RECORD}} == yes ]]; then
+        [[ $(stat -c '%u:%g:%a' -- "$5/ownership-before.json") == 0:0:600 ]]
+        echo 'fixture: interrupted before recording ownership' >&2
+        exit 1
+    fi
 fi
 exec "{real_owner}" "$@"
 ''')
-            startup = script('startup', (helpers/'instance-crossplay-start').read_text()
-                .replace('/usr/libexec/justvoxel/mjust/', str(worker) + '/')
-                .replace('/etc/justvoxel/instances', str(root / 'instances'))
-                .replace('/run/justvoxel-minecraft-maintenance.lock', str(root / 'maintenance.lock')))
+        verifier = (source / 'managed-crossplay-mods').read_text()
+        fetch_start = verifier.index('def fetch(')
+        fetch_end = verifier.index('def invalid_json(', fetch_start)
+        fixture_publisher = '''def fetch(url, limit):
+    with open(os.environ['JV_FIXTURE_CALLS'], 'a') as log:
+        log.write(url + '\\n')
+    mode = os.environ['JV_FIXTURE_PUBLISHER']
+    if mode == 'offline':
+        raise urllib.error.URLError('private fixture value')
+    if mode == 'malformed':
+        return b'{"bedrock":{"supported":"private fixture value" "other":1},"java":{"supported":"26.3"}}'
+    filename = hashlib.sha256(url.encode()).hexdigest()
+    with open(os.path.join(os.environ['JV_FIXTURE_ARTIFACTS'], filename), 'rb') as response:
+        return response.read()
 
-            def artifacts(version):
-                review = {}
-                for project in paths:
-                    payload = f'{project} {version}'.encode()
-                    digest = hashlib.sha256(payload).hexdigest()
-                    (inputs / f'{project}.jar').write_bytes(payload)
-                    (inputs / f'{project}.json').write_text(json.dumps(dict(project=project, sha256=digest)))
-                    review[project] = dict(sha256=digest)
-                return review
+'''
+        script('managed-crossplay-mods', verifier[:fetch_start] + fixture_publisher + verifier[fetch_end:])
+        self.startup = script('startup', (source / 'instance-crossplay-start').read_text()
+                              .replace('/etc/justvoxel/instances', str(root / 'instances'))
+                              .replace('/run/justvoxel-minecraft-maintenance.lock', str(root / 'maintenance.lock')))
 
-            def launch(group, reviewed=None, fail=False):
-                record = dict(storage=dict(data_path=str(data)), runtime=dict(
-                    uid=1000, gid=1000, bedrock_enabled=True, software='neoforge', version='26.3',
-                    loader_version='26.3.0.101', preserve_content=reviewed is not None,
-                    version_policy='pinned', start_on_boot=False))
-                (config/'config.json').write_text(json.dumps(record))
-                args, env = [str(startup), identity], environment.copy()
-                if reviewed is not None:
-                    args.extend(['--switch-reviewed', json.dumps(reviewed)])
-                    env['JUSTVOXEL_MAINTENANCE_LOCK_HELD'] = '1'
-                if fail:
-                    env['JV_FIXTURE_FAIL_RECORD'] = '1'
-                result = subprocess.run(args, env=env, user=0, group=group, umask=0o007 if group else 0o022,
-                                        capture_output=True, text=True, timeout=20)
-                self.assertEqual(result.returncode == 0, not fail, result.stderr)
-                self.assertFalse(staging.exists())
-                assert_private(owner)
+    def prepare(self, exact=False, *, revision='', invalid_descriptor=None):
+        artifacts = {}
+        for project, (_, identity) in self.projects.items():
+            if project == invalid_descriptor:
+                identity = 'unexpected-mod'
+            if self.platform == 'fabric':
+                content = jar('fabric.mod.json', json.dumps({
+                    'id': identity, 'depends': {'minecraft': '26.3' if exact else '~26.3-',
+                                                'fabricloader': self.loader if exact else '>=0.19.5',
+                                                'java': '>=25'}}) + ' ' * len(revision))
+            else:
+                game = '[26.3]' if exact else '[26.3,26.4)'
+                loader = f'[{self.loader}]' if exact else '[26.3.0.0,26.4.0.0)'
+                content = jar('META-INF/neoforge.mods.toml', f'''[[mods]]
+modId = "{identity}"
+[[dependencies.{identity}]]
+modId = "minecraft"
+versionRange = "{game}"
+[[dependencies.{identity}]]
+modId = "neoforge"
+versionRange = "{loader}"
+''' + f'# {revision}\n')
+            artifacts[project] = content
+            (self.inputs / f'{project}.jar').write_bytes(content)
 
-            first = artifacts('systemd')
-            launch(0)
-            self.assertEqual(json.loads(owner.read_text())['artifacts'], {paths[k]:v['sha256'] for k,v in first.items()})
-            second = artifacts('reviewed')
-            launch(24027, second)
-            original = owner.read_bytes()
-            self.assertEqual(json.loads(original)['artifacts'], {paths[k]:v['sha256'] for k,v in second.items()})
-            third = artifacts('rollback')
-            launch(24027, third, fail=True)
-            self.assertEqual(owner.read_bytes(), original)
-            for project, name in paths.items():
-                self.assertEqual((data/'mods'/name).read_bytes(), f'{project} reviewed'.encode())
+        geyser = 'https://download.geysermc.org/v2/projects/geyser/versions/'
+        self.responses = {
+            self.versions_url: {'java': {'supported': '26.3'}},
+            geyser + 'latest/builds/latest': {
+                'project_id': 'geyser', 'channel': 'default', 'version': '2.12.0', 'build': 123,
+                'downloads': {self.platform: {'sha256': hashlib.sha256(artifacts['geyser']).hexdigest()}},
+            },
+            geyser + '2.12.0/builds/123/downloads/' + self.platform: artifacts['geyser'],
+        }
+        for project, project_id in (('floodgate', 'bWrNNfkb'), ('fabric-api', 'P7dR8mSH')):
+            if project not in artifacts:
+                continue
+            loader = 'Fabric' if self.platform == 'fabric' else 'Neoforge'
+            filename = f'Floodgate-{loader}-2.2.7-b70.jar' if project == 'floodgate' else 'fabric-api.jar'
+            address = f'https://cdn.modrinth.com/data/{project_id}/versions/AbCd1234/{filename}'
+            query = {'loaders': json.dumps([self.platform]), 'game_versions': '["26.3"]'}
+            if project == 'floodgate':
+                query['include_changelog'] = 'false'
+            endpoint = f'https://api.modrinth.com/v2/project/{project_id}/version?' + urllib.parse.urlencode(query)
+            self.responses[endpoint] = [{
+                'project_id': project_id, 'id': 'AbCd1234', 'version_type': 'release', 'version_number': '2.2.7-b70',
+                'game_versions': ['26.3'], 'loaders': [self.platform], 'date_published': '2026-10-22',
+                'files': [{'primary': True, 'filename': filename, 'url': address,
+                           'hashes': {'sha512': hashlib.sha512(artifacts[project]).hexdigest()}}],
+            }]
+            self.responses[address] = artifacts[project]
+        for url, response in self.responses.items():
+            payload = response if isinstance(response, bytes) else json.dumps(response).encode()
+            (self.inputs / hashlib.sha256(url.encode()).hexdigest()).write_bytes(payload)
+        return {project: {'sha256': hashlib.sha256(content).hexdigest()} for project, content in artifacts.items()}
 
+    def environment(self, publisher, fail_record=False):
+        return dict(os.environ, JV_FIXTURE_CALLS=str(self.calls), JV_FIXTURE_ARTIFACTS=str(self.inputs),
+                    JV_FIXTURE_PUBLISHER=publisher, JV_FIXTURE_FAIL_RECORD='yes' if fail_record else 'no',
+                    JUSTVOXEL_MAINTENANCE_LOCK_HELD='0')
+
+    def review(self):
+        return subprocess.run(
+            ['bash', '-c', 'source "$1"; jv_crossplay_switch_review 26.3', 'fixture', str(self.common)],
+            env=dict(self.environment('available'), MINECRAFT_SERVER_TYPE=self.platform,
+                     MINECRAFT_VERSION='26.3', MINECRAFT_LOADER_VERSION=self.loader),
+            capture_output=True, text=True, timeout=20)
+
+    def launch(self, *, publisher='malformed', reviewed=None, game='26.3', loader=None, enabled=True,
+               group=0, fail_record=False):
+        runtime = dict(uid=1000, gid=1000, bedrock_enabled=enabled, software=self.platform, version=game,
+                       loader_version=loader or self.loader, preserve_content=reviewed is not None,
+                       version_policy='pinned', start_on_boot=False)
+        (self.config / 'config.json').write_text(json.dumps(dict(storage=dict(data_path=str(self.data)), runtime=runtime)))
+        env = self.environment(publisher, fail_record)
+        args = [str(self.startup), self.id]
+        if reviewed is not None:
+            args.extend(['--switch-reviewed', json.dumps(reviewed)])
+            env['JUSTVOXEL_MAINTENANCE_LOCK_HELD'] = '1'
+        return subprocess.run(args, env=env, user=0, group=group, umask=0o007 if group else 0o022,
+                              capture_output=True, text=True, timeout=20)
+
+    def seed_legacy_receipt(self, installed):
+        self.mods.mkdir()
+        hashes = {}
+        for name, (_, _, payload) in installed.items():
+            (self.mods / name).write_bytes(payload)
+            hashes[name] = hashlib.sha256(payload).hexdigest()
+        self.owner.write_text(json.dumps(dict(schema=1, platform=self.platform, artifacts=hashes)))
+        self.owner.chmod(0o600)
+
+    def installed(self):
+        return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+                for p in self.mods.glob('*.jar') if p.is_file()}
+
+
+class ManagedModStartup(unittest.TestCase):
+    compatibility_attribute = 'user.justvoxel.crossplay-compatibility'
+
+    def fixture(self, root, platform, exact=False):
+        fixture = StartupFixture(pathlib.Path(root), platform)
+        fixture.prepare(exact)
+        result = fixture.launch(publisher='available')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(fixture.calls.read_text().splitlines(), list(fixture.responses))
+        fixture.calls.write_text('')
+        return fixture
+
+    def assert_private_legacy_receipt(self, fixture):
+        installed = fixture.installed()
+        self.assertEqual(json.loads(fixture.owner.read_text()), dict(
+            schema=1, platform=fixture.platform,
+            artifacts={name: hashlib.sha256(state[2]).hexdigest() for name, state in installed.items()}))
+        info = fixture.owner.stat()
+        self.assertEqual((info.st_uid, info.st_gid, info.st_mode & 0o777, info.st_nlink), (0, 0, 0o600, 1))
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_verified_sets_start_offline_without_publisher_requests_or_jar_replacement(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, platform)
+                installed, receipt = f.installed(), f.owner.read_bytes()
+                result = f.launch(publisher='offline')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('local verified artifact set reused', result.stdout)
+                self.assertEqual(f.calls.read_text(), '')
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                self.assertFalse(f.staging.exists())
+
+                # Even with a reusable set, Switch must verify the exact reviewed artifacts.
+                review = f.review()
+                self.assertEqual(review.returncode, 0, review.stderr)
+                f.calls.write_text('')
+                result = f.launch(reviewed=json.loads(review.stdout))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Geyser: publisher metadata malformed', result.stderr)
+                self.assertNotIn('private fixture value', result.stderr)
+                self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_startup_publishes_receipt_previous_images_can_read(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, platform)
+                self.assert_private_legacy_receipt(f)
+                self.assertEqual({path.name for path in f.config.iterdir()}, {'config.json', 'crossplay-mods.json'})
+                self.assertEqual(json.loads(os.getxattr(f.owner, self.compatibility_attribute)), {
+                    'instance': f.id, 'game': '26.3', 'loader': f.loader,
+                    'receipt_sha256': hashlib.sha256(f.owner.read_bytes()).hexdigest(),
+                })
+
+    @unittest.skipUnless(os.geteuid() == 0, 'reviewed Switch ownership fixtures require root')
+    def test_reviewed_switch_rechecks_digests_and_preserves_working_set_on_failure(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, platform)
+                installed, receipt = f.installed(), f.owner.read_bytes()
+                expected = f.prepare(revision='reviewed')
+                review = f.review()
+                self.assertEqual(review.returncode, 0, review.stderr)
+                reviewed = json.loads(review.stdout)
+                self.assertEqual(reviewed, expected)
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+
+                f.prepare(revision='publisher changed')
+                f.calls.write_text('')
+                result = f.launch(publisher='available', reviewed=reviewed, group=24027)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(f.calls.read_text().splitlines(), list(f.responses))
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                self.assertFalse(f.staging.exists())
+
+                invalid = f.prepare(revision='bad descriptor', invalid_descriptor='floodgate')
+                result = f.launch(publisher='available', reviewed=invalid, group=24027)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Floodgate: publisher release or artifact could not be verified', result.stderr)
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                self.assertFalse(f.staging.exists())
+
+                self.assertEqual(f.prepare(revision='reviewed'), reviewed)
+                result = f.launch(publisher='available', reviewed=reviewed, group=24027)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(f.staging.exists())
+                receipt = f.owner.read_bytes()
+                for project, (name, _) in f.projects.items():
+                    self.assertEqual(json.loads(receipt)['artifacts'][name], reviewed[project]['sha256'])
+                    self.assertEqual((f.mods / name).read_bytes(), (f.inputs / f'{project}.jar').read_bytes())
+
+                replacement = f.prepare(revision='uncommitted replacement')
+                result = f.launch(publisher='available', reviewed=replacement, group=24027, fail_record=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('fixture: interrupted before recording ownership', result.stderr)
+                self.assertFalse(f.staging.exists())
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                for project, (name, _) in f.projects.items():
+                    self.assertEqual(hashlib.sha256((f.mods / name).read_bytes()).hexdigest(),
+                                     reviewed[project]['sha256'])
+                f.calls.write_text('')
+                result = f.launch(publisher='offline')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(f.calls.read_text(), '')
+                with self.subTest(publication='reviewed Switch'):
+                    self.assert_private_legacy_receipt(f)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_legacy_migration_requires_exact_game_and_loader_provenance(self):
+        for platform in ('fabric', 'neoforge'):
+            for exact in (True, False):
+                with self.subTest(platform=platform, exact=exact), tempfile.TemporaryDirectory() as temp:
+                    root = pathlib.Path(temp)
+                    verified = self.fixture(root / 'verified-startup', platform, exact)
+                    f = StartupFixture(root / 'legacy-startup', platform)
+                    f.seed_legacy_receipt(verified.installed())
+                    legacy, installed = f.owner.read_bytes(), f.installed()
+                    result = f.launch()
+                    self.assertEqual(f.installed(), installed)
+                    if exact:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(f.calls.read_text(), '')
+                        self.assert_private_legacy_receipt(f)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('legacy ownership does not prove', result.stderr)
+                        self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+                        self.assertEqual(f.owner.read_bytes(), legacy)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_changed_runtime_and_missing_files_require_publishers(self):
+        for platform, loader in (('fabric', '0.20.2'), ('neoforge', '26.3.0.120')):
+            for changes in ({'game': '26.3.1'}, {'loader': loader}, {}):
+                with self.subTest(platform=platform, changes=changes), tempfile.TemporaryDirectory() as temp:
+                    f = self.fixture(temp, platform)
+                    if not changes:
+                        missing = 'fabric-api' if platform == 'fabric' else 'floodgate'
+                        (f.mods / f.projects[missing][0]).unlink()
+                    installed, receipt = f.installed(), f.owner.read_bytes()
+                    result = f.launch(**changes)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Geyser: publisher metadata malformed', result.stderr)
+                    self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+                    self.assertEqual(f.installed(), installed)
+                    self.assertEqual(f.owner.read_bytes(), receipt)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_compatibility_evidence_cannot_authorize_a_different_owned_set(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, platform)
+                original_evidence = os.getxattr(f.owner, self.compatibility_attribute)
+                # Simulate schema-1 ownership written by a previous image for a different set.
+                f.prepare(revision='previous image')
+                name = f.projects['floodgate'][0]
+                payload = (f.inputs / 'floodgate.jar').read_bytes()
+                self.assertNotEqual((f.mods / name).read_bytes(), payload)
+                (f.mods / name).write_bytes(payload)
+                hashes = {name: hashlib.sha256(state[2]).hexdigest() for name, state in f.installed().items()}
+                f.owner.write_text(json.dumps(dict(schema=1, platform=platform, artifacts=hashes)))
+                self.assertEqual(os.getxattr(f.owner, self.compatibility_attribute), original_evidence)
+                installed, receipt = f.installed(), f.owner.read_bytes()
+                result = f.launch(publisher='offline')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Geyser: publisher temporarily unavailable', result.stderr)
+                self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+                self.assertEqual(f.installed(), installed)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_previous_image_atomic_replacement_requires_fresh_verification(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, platform)
+                digests = f.prepare(revision='previous image replacement')
+                f.staging.mkdir(mode=0o700)
+                previous_image_receipt = f.staging / 'mod-ownership.json'
+                hashes = {}
+                for project, (name, _) in f.projects.items():
+                    (f.mods / name).write_bytes((f.inputs / f'{project}.jar').read_bytes())
+                    hashes[name] = digests[project]['sha256']
+                previous_image_receipt.write_text(json.dumps(dict(schema=1, platform=platform, artifacts=hashes)))
+                previous_image_receipt.chmod(0o600)
+                os.replace(previous_image_receipt, f.owner)
+                f.staging.rmdir()
+                self.assertNotIn(self.compatibility_attribute, os.listxattr(f.owner))
+                receipt, installed = f.owner.read_bytes(), f.installed()
+                result = f.launch(publisher='offline')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('legacy ownership does not prove', result.stderr)
+                self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                self.assertEqual(f.installed(), installed)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_interrupted_compatibility_publication_restores_previous_verified_set(self):
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                f = self.fixture(root / 'active', platform)
+                candidate = StartupFixture(root / 'candidate', platform)
+                candidate.prepare(revision='unpublished replacement')
+                result = candidate.launch(publisher='available')
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                previous = f.staging / 'previous'
+                f.staging.mkdir(mode=0o700)
+                previous.mkdir(mode=0o700)
+                original = {name: state[2] for name, state in f.installed().items()}
+                for project, (name, _) in f.projects.items():
+                    (previous / f'{project}.jar').write_bytes(original[name])
+                    replacement = (candidate.mods / name).read_bytes()
+                    self.assertNotEqual(replacement, original[name])
+                    (f.mods / name).write_bytes(replacement)
+                (f.staging / 'replacement-started').touch(mode=0o600)
+                before = f.staging / 'ownership-before.json'
+                pending = f.staging / 'mod-ownership.json'
+                for source, target in ((f.owner, before), (candidate.owner, pending)):
+                    target.write_bytes(source.read_bytes())
+                    target.chmod(0o600)
+                    os.setxattr(target, self.compatibility_attribute, os.getxattr(source, self.compatibility_attribute))
+                # The receipt copy reached staging, then stopped before the
+                # compatibility attribute could be copied and the file renamed.
+                temporary = f.staging / '.ownership-publish.interrupted'
+                temporary.write_bytes(pending.read_bytes())
+                temporary.chmod(0o600)
+                receipt, compatibility = f.owner.read_bytes(), os.getxattr(f.owner, self.compatibility_attribute)
+
+                result = f.launch(publisher='offline')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('local verified artifact set reused', result.stdout)
+                self.assertEqual(f.calls.read_text(), '')
+                self.assertEqual({name: state[2] for name, state in f.installed().items()}, original)
+                self.assertEqual(f.owner.read_bytes(), receipt)
+                self.assertEqual(os.getxattr(f.owner, self.compatibility_attribute), compatibility)
+                self.assertFalse(f.staging.exists())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_unsafe_mods_and_evidence_block_start_before_publisher_requests(self):
+        for problem in ('modified', 'unowned', 'duplicate', 'symlink', 'fifo', 'platform', 'writable', 'partial'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temp:
+                f = self.fixture(temp, 'fabric')
+                path = f.mods / 'Geyser-Fabric.jar'
+                if problem == 'modified':
+                    path.write_bytes(b'changed')
+                elif problem == 'unowned':
+                    f.owner.unlink()
+                elif problem == 'duplicate':
+                    (f.mods / 'other.jar').write_bytes(path.read_bytes())
+                elif problem == 'symlink':
+                    path.unlink()
+                    path.symlink_to(f.inputs / 'geyser.jar')
+                elif problem == 'fifo':
+                    os.mkfifo(f.mods / 'other.jar')
+                elif problem == 'platform':
+                    manifest = json.loads(f.owner.read_text())
+                    manifest['platform'] = 'neoforge'
+                    f.owner.write_text(json.dumps(manifest))
+                elif problem == 'writable':
+                    f.owner.chmod(0o660)
+                elif problem == 'partial':
+                    manifest = json.loads(f.owner.read_text())
+                    del manifest['artifacts']['fabric-api.jar']
+                    f.owner.write_text(json.dumps(manifest))
+                installed = f.installed()
+                result = f.launch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Managed mod ownership cannot be verified', result.stderr)
+                self.assertEqual(f.calls.read_text(), '')
+                self.assertEqual(f.installed(), installed)
+                if problem == 'symlink':
+                    self.assertTrue(path.is_symlink())
+                if problem == 'fifo':
+                    self.assertTrue((f.mods / 'other.jar').is_fifo())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_first_install_rejects_malformed_publisher_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            f = StartupFixture(pathlib.Path(temp), 'fabric')
+            result = f.launch()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Geyser: publisher metadata malformed', result.stderr)
+            self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+            self.assertFalse(f.mods.exists())
+            self.assertFalse(f.owner.exists())
+            self.assertFalse(f.staging.exists())
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_recovery_reuses_committed_set_and_disable_preserves_api_and_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            f = self.fixture(temp, 'fabric')
+            f.staging.mkdir(mode=0o700)
+            pending = f.staging / 'mod-ownership.json'
+            pending.write_bytes(f.owner.read_bytes())
+            pending.chmod(0o600)
+            installed = f.installed()
+            result = f.launch()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(f.installed(), installed)
+            self.assertFalse(f.staging.exists())
+            identity = f.data / 'config' / 'floodgate' / 'key.pem'
+            identity.parent.mkdir(parents=True)
+            identity.write_text('fixture identity')
+            result = f.launch(enabled=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(f.calls.read_text(), '')
+            self.assertEqual(f.installed(), {'fabric-api.jar': installed['fabric-api.jar']})
+            self.assertEqual(identity.read_text(), 'fixture identity')
+            self.assertEqual(json.loads(f.owner.read_text()), dict(
+                schema=1, platform='fabric',
+                artifacts={'fabric-api.jar': hashlib.sha256(installed['fabric-api.jar'][2]).hexdigest()}))
+            self.assertNotIn(self.compatibility_attribute, os.listxattr(f.owner))
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_interrupted_replacement_recovers_a_previously_missing_owned_mod(self):
+        with tempfile.TemporaryDirectory() as temp:
+            f = self.fixture(temp, 'fabric')
+            previous = f.staging / 'previous'
+            previous.mkdir(parents=True, mode=0o700)
+            f.staging.chmod(0o700)
+            receipt = f.owner.read_bytes()
+            (f.staging / 'ownership-before.json').write_bytes(receipt)
+            (f.staging / 'ownership-before.json').chmod(0o600)
+            (f.staging / 'replacement-started').touch(mode=0o600)
+            original = {}
+            for project, (name, _) in f.projects.items():
+                if project == 'fabric-api':
+                    (previous / 'fabric-api.absent').touch(mode=0o600)
+                else:
+                    original[name] = (f.mods / name).read_bytes()
+                    (previous / f'{project}.jar').write_bytes(original[name])
+            geyser = f.mods / f.projects['geyser'][0]
+            f.prepare(revision='interrupted')
+            replacement = (f.inputs / 'geyser.jar').read_bytes()
+            self.assertNotEqual(replacement, original[geyser.name])
+            geyser.write_bytes(replacement)
+            result = f.launch()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Geyser: publisher metadata malformed', result.stderr)
+            self.assertEqual(f.calls.read_text().splitlines(), [f.versions_url])
+            self.assertFalse(f.staging.exists())
+            self.assertFalse((f.mods / 'fabric-api.jar').exists())
+            self.assertEqual(f.owner.read_bytes(), receipt)
+            self.assertEqual({path.name: path.read_bytes() for path in f.mods.glob('*.jar')}, original)
+
+
+class ManagedModRetirement(unittest.TestCase):
     @unittest.skipUnless(os.geteuid() == 0, 'private ownership evidence requires root')
     def test_legacy_group_recovery_requires_exact_receipt_and_mod_hashes(self):
         helper = ROOT / 'mjust/libexec/managed-crossplay-mod-ownership'

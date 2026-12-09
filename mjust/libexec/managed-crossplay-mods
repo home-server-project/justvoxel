@@ -1,11 +1,13 @@
 #!/usr/bin/bash
 # Fixed official publishers only. All preparation stays outside live server data.
 set -euo pipefail
-[[ ( $# == 4 || ( $# == 5 && $5 == status ) ) && ( $1 == fabric || $1 == neoforge ) && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $3 =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ && -d $4 && ! -L $4 ]] || exit 1
+[[ ( $# == 4 || ( $# == 5 && $5 == status ) || ( $# == 6 && ( $5 == local || $5 == legacy ) ) ) &&
+   ( $1 == fabric || $1 == neoforge ) && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ &&
+   $3 =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ && -d $4 && ! -L $4 ]] || exit 1
 deadline=150s
 [[ ${5:-} != status ]] || deadline=50s
 exec timeout "${deadline}" python3 - "$@" <<'PY'
-import errno, hashlib, json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import errno, hashlib, json, os, re, socket, stat, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 import tomllib
 platform, game, loader, staging = sys.argv[1:5]
 status_only = len(sys.argv) == 6
@@ -16,6 +18,9 @@ FABRIC_API = 'P7dR8mSH'
 FLOODGATE_MOD = 'bWrNNfkb'
 
 class TransientPublisherError(Exception):
+    pass
+
+class VerificationError(ValueError):
     pass
 
 def transient_transport(error):
@@ -46,8 +51,21 @@ def fetch(url, limit):
                 raise TransientPublisherError from None
             time.sleep(1)
 
+def invalid_json(_):
+    raise ValueError
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
 def metadata(url):
-    return json.loads(fetch(url, 2 * 1024 * 1024))
+    raw = fetch(url, 2 * 1024 * 1024)
+    try:
+        return json.loads(raw, parse_constant=invalid_json, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        raise VerificationError('publisher metadata malformed') from None
 
 def numeric(value):
     match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?', value)
@@ -94,28 +112,84 @@ def descriptor(path, name):
 
 def verify_mod(path, project):
     if platform == 'fabric':
-        desc = json.loads(descriptor(path, 'fabric.mod.json'))
+        desc = json.loads(descriptor(path, 'fabric.mod.json'), parse_constant=invalid_json, object_pairs_hook=unique_object)
         if desc.get('id') != ('geyser-fabric' if project == 'geyser' else project):
             raise ValueError('Mod identity mismatch')
         deps = desc.get('depends', {})
         if not isinstance(deps, dict) or set(deps) - {'minecraft', 'fabricloader', 'fabric-api', 'java'}:
             raise ValueError('Unrecognized required mod dependency')
         if 'java' in deps and not accepts(deps['java'], '25.0' if game.startswith('26.') else '21.0'):
-            raise ValueError('Java compatibility not proven')
+            raise VerificationError('Java compatibility not proven')
         if project != 'fabric-api' and deps.get('fabric-api', '*') != '*':
             raise ValueError('Fabric API dependency version not proven')
-        if not accepts(deps.get('minecraft'), game) or not accepts(deps.get('fabricloader'), loader):
-            raise ValueError('Game/loader compatibility not proven by publisher descriptor')
+        game_rule, loader_rule = deps.get('minecraft'), deps.get('fabricloader')
     else:
         desc = tomllib.loads(descriptor(path, 'META-INF/neoforge.mods.toml'))
         identity = 'geyser_neoforge' if project == 'geyser' else project
-        if not any(mod.get('modId') == identity for mod in desc.get('mods', [])):
+        managed_ids = [mod.get('modId') for mod in desc.get('mods', [])
+                       if mod.get('modId') in ('geyser_neoforge', 'floodgate')]
+        if managed_ids != [identity]:
             raise ValueError('Mod identity mismatch')
         deps = desc.get('dependencies', {}).get(identity, [])
-        for identity, selected in [('minecraft', game), ('neoforge', loader)]:
-            matches = [dep for dep in deps if dep.get('modId') == identity]
-            if len(matches) != 1 or not accepts(matches[0].get('versionRange'), selected):
-                raise ValueError('Game/loader compatibility not proven by publisher descriptor')
+        rules = []
+        for dependency in ('minecraft', 'neoforge'):
+            matches = [dep for dep in deps if dep.get('modId') == dependency]
+            rules.append(matches[0].get('versionRange') if len(matches) == 1 else None)
+        game_rule, loader_rule = rules
+    if not accepts(game_rule, game):
+        raise VerificationError('game compatibility not proven')
+    if not accepts(loader_rule, loader):
+        raise VerificationError('loader compatibility not proven')
+    return game_rule, loader_rule
+
+def exact_dependency(rule, version):
+    # Legacy receipts prove publisher verification of the set, but omit the
+    # selected versions. Only singleton descriptor constraints can bind them.
+    if isinstance(rule, list):
+        return bool(rule) and all(exact_dependency(item, version) for item in rule)
+    if platform == 'fabric':
+        return rule in (version, '=' + version)
+    return rule == '[' + version + ']'
+
+def verify_installed(artifacts, legacy):
+    exact_game = exact_loader = False
+    components = {'geyser': 'Geyser', 'floodgate': 'Floodgate'}
+    if platform == 'fabric':
+        components['fabric-api'] = 'Fabric API'
+    if set(artifacts) != set(components):
+        return 1
+    root = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for project, (name, expected) in artifacts.items():
+            if not re.fullmatch(r'[A-Za-z0-9-]+\.jar', name):
+                return 1
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+            with os.fdopen(fd, 'rb') as stream:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or not 0 < before.st_size <= MAX_JAR:
+                    return 1
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
+                    return 1
+                try:
+                    game_rule, loader_rule = verify_mod(stream, project)
+                except VerificationError as error:
+                    print('Managed cross-play ' + components[project] + ': ' + str(error) + '.', file=sys.stderr)
+                    return 2
+                except (ValueError, AttributeError, TypeError, zipfile.BadZipFile):
+                    print('Managed cross-play ' + components[project] + ': local mod descriptor could not be verified.', file=sys.stderr)
+                    return 2
+                after = os.stat(name, dir_fd=root, follow_symlinks=False)
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    return 1
+                exact_game |= exact_dependency(game_rule, game)
+                exact_loader |= exact_dependency(loader_rule, loader)
+    finally:
+        os.close(root)
+    if legacy and not (exact_game and exact_loader):
+        print('Managed cross-play: legacy ownership does not prove the exact game and loader versions.', file=sys.stderr)
+        return 2
+    return 0
 
 def prepare_floodgate():
     query = urllib.parse.urlencode({'loaders':json.dumps([platform]), 'game_versions':json.dumps([game]), 'include_changelog':'false'})
@@ -140,7 +214,7 @@ def prepare_floodgate():
             raise ValueError('Invalid Floodgate release identity')
         releases.append(release)
     if not releases:
-        raise ValueError('No exact Floodgate release for selected game and platform')
+        raise VerificationError('game compatibility not proven')
     release = sorted(releases, key=lambda v:(v['date_published'], v['id']), reverse=True)[0]
     files = release.get('files')
     if not isinstance(files, list) or not files or len(files) > 1000 or not all(isinstance(f, dict) for f in files):
@@ -169,10 +243,10 @@ def prepare_floodgate():
     hashes = artifact.get('hashes')
     digest = hashes.get('sha512') if isinstance(hashes, dict) else None
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{128}', digest):
-        raise ValueError('Missing Floodgate SHA-512')
+        raise VerificationError('artifact checksum unavailable')
     data = fetch(address, MAX_JAR)
     if hashlib.sha512(data).hexdigest() != digest:
-        raise ValueError('Floodgate hash mismatch')
+        raise VerificationError('artifact checksum verification failed')
     path = os.path.join(staging, 'floodgate.jar')
     with open(path, 'xb') as stream:
         stream.write(data)
@@ -186,7 +260,7 @@ def prepare_floodgate():
 def prepare_geyser():
     # The current platform artifact AND publisher's current game release must agree.
     if metadata(VERSION_URL).get('java', {}).get('supported') != game:
-        raise ValueError('Current Geyser game version does not match selected release')
+        raise VerificationError('game compatibility not proven')
     project = 'geyser'
     release = metadata(BASE + project + '/versions/latest/builds/latest')
     version, build = release.get('version'), release.get('build')
@@ -195,10 +269,10 @@ def prepare_geyser():
     artifact = release.get('downloads', {}).get(platform, {})
     digest = artifact.get('sha256', '')
     if not re.fullmatch(r'[a-f0-9]{64}', digest):
-        raise ValueError('Missing official SHA-256')
+        raise VerificationError('artifact checksum unavailable')
     data = fetch(BASE + project + '/versions/' + version + '/builds/' + str(build) + '/downloads/' + platform, MAX_JAR)
     if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError('Official artifact hash mismatch')
+        raise VerificationError('artifact checksum verification failed')
     path = os.path.join(staging, project + '.jar')
     with open(path, 'xb') as stream:
         stream.write(data)
@@ -214,7 +288,7 @@ def prepare_fabric_api():
         raise ValueError('Invalid Fabric API release metadata')
     releases = [v for v in versions if v.get('project_id') == FABRIC_API and v.get('version_type') == 'release' and game in v.get('game_versions', []) and 'fabric' in v.get('loaders', []) and isinstance(v.get('date_published'), str)]
     if not releases:
-        raise ValueError('No exact Fabric API release for selected game version')
+        raise VerificationError('game compatibility not proven')
     release = sorted(releases, key=lambda v:(v['date_published'], v['id']), reverse=True)[0]
     files = release.get('files', [])
     primary = [f for f in files if f.get('primary') is True]
@@ -227,10 +301,10 @@ def prepare_fabric_api():
         raise ValueError('Fabric API artifact identity mismatch')
     digest = artifact.get('hashes', {}).get('sha512', '')
     if not re.fullmatch(r'[a-f0-9]{128}', digest):
-        raise ValueError('Missing Fabric API SHA-512')
+        raise VerificationError('artifact checksum unavailable')
     data = fetch(artifact['url'], MAX_JAR)
     if hashlib.sha512(data).hexdigest() != digest:
-        raise ValueError('Fabric API hash mismatch')
+        raise VerificationError('artifact checksum verification failed')
     path = os.path.join(staging, 'fabric-api.jar')
     with open(path, 'xb') as stream:
         stream.write(data)
@@ -240,14 +314,21 @@ def prepare_fabric_api():
 
 
 def prepare():
-    components = [prepare_geyser, prepare_floodgate]
+    components = [('Geyser', prepare_geyser), ('Floodgate', prepare_floodgate)]
     if platform == 'fabric':
-        components.append(prepare_fabric_api)
+        components.append(('Fabric API', prepare_fabric_api))
     failed = False
-    for component in components:
+    for name, component in components:
         try:
             component()
-        except Exception:
+        except Exception as error:
+            if isinstance(error, VerificationError):
+                reason = str(error)
+            elif isinstance(error, (TransientPublisherError, urllib.error.URLError, TimeoutError)) or transient_transport(error):
+                reason = 'publisher temporarily unavailable'
+            else:
+                reason = 'publisher release or artifact could not be verified'
+            print('ERROR: Managed cross-play ' + name + ': ' + reason + '.', file=sys.stderr)
             if not status_only:
                 raise
             # Keep verified metadata from other components for read-only status.
@@ -255,14 +336,16 @@ def prepare():
     if failed:
         raise ValueError('One or more managed artifacts could not be verified')
 
+if len(sys.argv) == 7:
+    try:
+        sys.exit(verify_installed(json.loads(sys.argv[6]), sys.argv[5] == 'legacy'))
+    except Exception:
+        sys.exit(1)
 
 try:
     prepare()
 except TransientPublisherError:
-    print('ERROR: A cross-play publisher request failed temporarily.', file=sys.stderr)
     sys.exit(10)
 except Exception:
-    # No URLs, caller data, or unbounded publisher error bodies in appliance output.
-    print('ERROR: Current platform cross-play compatibility or verified artifacts are unavailable.', file=sys.stderr)
     sys.exit(1)
 PY

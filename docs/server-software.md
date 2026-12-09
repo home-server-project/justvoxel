@@ -107,6 +107,19 @@ only verified owned Geyser/Floodgate binaries and preserves configuration, ident
 material and Fabric API, which other mods may also need.
 The existing Podman data-mount labeling model remains unchanged.
 
+For standalone Fabric and NeoForge, ordinary starts reuse a locally verified
+set for the exact committed Minecraft and loader versions. The first
+installation, a missing artifact, a changed version, an explicit managed update
+or a reviewed Switch installation still requires verification with the official
+publishers. The private ownership receipt keeps its schema-1 format for
+previous images. JustVoxel publishes exact compatibility evidence as an
+extended attribute of the same file. A receipt without the attribute can gain
+it locally when its recorded hashes and mod descriptors prove the exact
+runtime pair. If that proof is incomplete, startup requires fresh verification
+and preserves the installed files if verification fails. The server's Runtime
+journal identifies the component and failure category, including malformed
+publisher metadata.
+
 The configured Geyser numeric port is reserved and published over **both TCP and
 UDP**, with firewall ownership tracked for both protocols. It cannot share a TCP
 port with a Java server. The primary Geyser transport is NetherNet; this change

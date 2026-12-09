@@ -7,7 +7,7 @@ id=$1
 reviewed='' recovery_only=no
 if [[ $# == 3 && $2 == --switch-reviewed ]]; then
     # The Switch worker owns the global lock and a stopped, restored clone.
-    [[ ${JUSTVOXEL_MAINTENANCE_LOCK_HELD:-0} == 1 && ${#3} -le 1024 ]] || fail
+    [[ ${JUSTVOXEL_MAINTENANCE_LOCK_HELD:-0} == 1 && -n $3 && ${#3} -le 1024 ]] || fail
     reviewed=$3
 elif [[ $# == 2 && $2 == --switch-retire ]]; then
     [[ ${JUSTVOXEL_MAINTENANCE_LOCK_HELD:-0} == 1 ]] || fail
@@ -59,7 +59,9 @@ if [[ -n ${reviewed} ]] && jq -e 'has("viaversion")' <<< "${reviewed}" >/dev/nul
 staging="/etc/justvoxel/instances/${id}/crossplay-staging"
 mod_ownership="/etc/justvoxel/instances/${id}/crossplay-mods.json"
 recover_crossplay() {
-    if [[ -f ${staging}/mod-ownership.json && ! -L ${staging}/mod-ownership.json && -f ${mod_ownership} && ! -L ${mod_ownership} ]] && cmp -s -- "${staging}/mod-ownership.json" "${mod_ownership}"; then
+    if [[ -f ${staging}/mod-ownership.json && ! -L ${staging}/mod-ownership.json && -f ${mod_ownership} && ! -L ${mod_ownership} ]] &&
+        cmp -s -- "${staging}/mod-ownership.json" "${mod_ownership}" &&
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "${staging}/mod-ownership.json" "${mod_ownership}"; then
         # The atomic publication committed. Reverify the receipt before
         # removing the only rollback copy.
         /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership retire-recover \
@@ -72,24 +74,28 @@ recover_crossplay() {
     else
         jv_crossplay_rollback "${staging}" || return 1
     fi
-    if [[ -e ${staging}/ownership-before.json || -L ${staging}/ownership-before.json ]]; then
+    if [[ -f ${staging}/replacement-started && ( -e ${staging}/ownership-before.json || -L ${staging}/ownership-before.json ) ]]; then
         [[ -f ${staging}/ownership-before.json && ! -L ${staging}/ownership-before.json ]] || return 1
         case $(stat -c '%u:%g:%a:%h' -- "${staging}/ownership-before.json") in
             0:0:600:1|0:0:644:1) ;;
             *) return 1 ;;
         esac
         chmod 0600 -- "${staging}/ownership-before.json" || return 1
-        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership retire-verify \
-            "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${staging}/ownership-before.json" false || return 1
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership rollback-verify \
+            "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${staging}/ownership-before.json" "${staging}" || return 1
         publish_mod_ownership "${staging}/ownership-before.json" || return 1
     fi
+}
+copy_mod_ownership() {
+    install -o 0 -g 0 -m0600 -- "$1" "$2" &&
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership copy-compatibility "$1" "$2"
 }
 publish_mod_ownership() {
     local source="${1:-${staging}/mod-ownership.json}" temporary
     [[ -f ${source} && ! -L ${source} && $(stat -c '%u:%g:%a:%h' -- "${source}") == 0:0:600:1 ]] || return 1
     sync -f "${DATA_PATH}" || return 1
     temporary="$(mktemp -- "${staging}/.ownership-publish.XXXXXX")" || return 1
-    install -o 0 -g 0 -m0600 -- "${source}" "${temporary}" &&
+    copy_mod_ownership "${source}" "${temporary}" &&
         sync -f "${temporary}" &&
         mv -fT -- "${temporary}" "${mod_ownership}" &&
         sync -f "$(dirname -- "${mod_ownership}")"
@@ -154,9 +160,22 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
     # A pre-existing mod server with cross-play off has no managed mod state.
     # Preserve its normal startup and all manually installed mods unchanged.
     if [[ ${values[3]} == false && ! -e ${mod_ownership} && ! -L ${mod_ownership} ]]; then exit 0; fi
-    /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" "${staging}" || fail
-    if [[ -f ${mod_ownership} ]]; then
-        install -o 0 -g 0 -m0600 -- "${mod_ownership}" "${staging}/ownership-before.json" || fail
+    ownership_args=("${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" "${staging}")
+    runtime_args=("${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}")
+    reuse=no
+    if [[ ${values[3]} == true && -z ${reviewed} ]]; then
+        local_result=0
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership reuse "${ownership_args[@]}" "${runtime_args[@]}" || local_result=$?
+        case ${local_result} in
+            0) reuse=yes ;;
+            2) ;; # Ownership is safe, but the exact installed set was not proven.
+            *) fail ;;
+        esac
+    else
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" || fail
+    fi
+    if [[ ${reuse} == no && -f ${mod_ownership} ]]; then
+        copy_mod_ownership "${mod_ownership}" "${staging}/ownership-before.json" || fail
         sync -f "${staging}/ownership-before.json" || fail
     fi
     if [[ ${values[3]} == false ]]; then
@@ -167,18 +186,22 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
             done
             # Fabric API may also be required by other installed mods.
             # Retain that verified shared dependency when disabling cross-play.
+            retain_api=false
+            if [[ -f ${DATA_PATH}/mods/fabric-api.jar ]]; then retain_api=true; fi
             (umask 0077
-             jq -c '{schema,platform,artifacts:(.artifacts | with_entries(select(.key == "fabric-api.jar")))}' "${mod_ownership}" > "${staging}/mod-ownership.json") || fail
+             jq -c --argjson retain "${retain_api}" '{schema:1,platform,artifacts:(.artifacts | with_entries(select($retain and .key == "fabric-api.jar")))}' "${mod_ownership}" > "${staging}/mod-ownership.json") || fail
             chown 0:0 -- "${staging}/mod-ownership.json" || fail
             publish_mod_ownership || fail
         fi
         exit 0
     fi
-    # A current platform build must prove the exact game/loader pair. Prepare
-    # all mod artifacts before touching any installed member of the set.
-    prepare_artifacts || fail
-    jv_crossplay_install "${staging}" || fail
-    jv_crossplay_verify "${staging}" || fail
+    if [[ ${reuse} == no ]]; then
+        # Fresh preparation must prove the exact runtime before replacing files.
+        prepare_artifacts || fail
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" || fail
+        jv_crossplay_install "${staging}" || fail
+        jv_crossplay_verify "${staging}" || fail
+    fi
     # Platform mod configuration lives under /data/config, never plugins.
     config_root="${DATA_PATH}/config"
     platform_name=Geyser-Fabric
@@ -244,6 +267,13 @@ finally:
 PY
 
 if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ]]; then
-    /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership record "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" "${staging}" || fail
-    publish_mod_ownership || fail
+    if [[ ${reuse} == no ]]; then
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership record "${ownership_args[@]}" "${runtime_args[@]}" || fail
+    fi
+    if [[ -f ${staging}/mod-ownership.json ]]; then
+        publish_mod_ownership || fail
+    fi
+    if [[ ${reuse} == yes ]]; then
+        echo 'Managed cross-play: local verified artifact set reused.'
+    fi
 fi

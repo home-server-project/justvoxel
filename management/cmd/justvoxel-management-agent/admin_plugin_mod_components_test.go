@@ -255,6 +255,54 @@ func TestRuntimeComponentEvidenceFailsClosed(t *testing.T) {
 	}
 }
 
+func TestRuntimeComponentsReadVersionBoundOwnership(t *testing.T) {
+	for _, platform := range []string{"fabric", "neoforge"} {
+		t.Run(platform, func(t *testing.T) {
+			f := newPluginInstallFixtureFor(t, platform, "26.3")
+			if err := os.Mkdir(filepath.Join(f.data, "mods"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			components := map[string]string{"Geyser-NeoForge.jar": "geyser_neoforge", "floodgate-neoforge.jar": "floodgate"}
+			loader := "26.3.0.119"
+			if platform == "fabric" {
+				components = map[string]string{"Geyser-Fabric.jar": "geyser-fabric", "floodgate-fabric.jar": "floodgate", "fabric-api.jar": "fabric-api"}
+				loader = "0.20.1"
+			}
+			artifacts := make(map[string]string)
+			for filename, identity := range components {
+				raw := componentModJar(t, platform, identity)
+				recordRuntimeComponent(t, f, platform, filename, raw)
+				sum := sha256.Sum256(raw)
+				artifacts[filename] = hex.EncodeToString(sum[:])
+			}
+			server := pluginContentContext(platform)
+			server.InstanceID, server.MinecraftVersion = "jv-a1b2c3", "26.3"
+			path := filepath.Join(instanceRuntimes.root, server.InstanceID, "crossplay-mods.json")
+			manifest := map[string]any{"schema": 2, "platform": platform, "game": "26.3", "loader": loader, "artifacts": artifacts}
+			writeReceipt := func() {
+				t.Helper()
+				raw, err := json.Marshal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeReceipt()
+			owned, err := runtimeOwnedModComponents(server, f.data)
+			if err != nil || len(owned) != len(components) {
+				t.Fatal("the version-bound receipt lost runtime mod ownership", err)
+			}
+			delete(manifest, "loader")
+			writeReceipt()
+			if _, err := runtimeOwnedModComponents(server, f.data); err == nil {
+				t.Fatal("the reader accepted version-bound evidence with no loader")
+			}
+		})
+	}
+}
+
 func TestRuntimeDependencyProviderLookupFallsBackToVerifiedLoaderIdentity(t *testing.T) {
 	for _, mismatch := range []string{"project", "version", "loader", "game", "hash", "unavailable"} {
 		t.Run(mismatch, func(t *testing.T) {

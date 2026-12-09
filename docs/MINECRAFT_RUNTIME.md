@@ -424,7 +424,7 @@ both protocols against the previous/target runtime evidence.
 
 `instance-crossplay-start` validates the selected committed runtime, takes the
 same maintenance lock with a bounded wait, and prepares only that instance's
-plugins. It reuses managed Geyser/Floodgate metadata, checksum validation,
+managed plugins or mods. It reuses managed Geyser/Floodgate metadata, checksum validation,
 prepare-before-replace and rollback functions. Existing canonical binaries
 survive upstream outages. Private durable staging retains failed rollback
 artifacts; the next start retries rollback before proceeding. Disabling removes
@@ -432,6 +432,31 @@ only managed Geyser/Floodgate binaries at the next start, preserving their
 configuration and identity material. Geyser uses the instance's internal ports
 and Floodgate authentication. No legacy plugin folder is loaded; Podman `:Z`
 continues to own independent volume labels, without explicit relabeling.
+
+Ordinary Start, Restart, and boot for standalone Fabric and NeoForge use the
+installed managed mods when local verification succeeds. The root-private
+`crossplay-mods.json` retains the schema-1 platform and artifact SHA-256 map
+that previous images read. A file extended attribute binds the instance and
+exact Minecraft and loader versions to the receipt's SHA-256 digest, which
+covers the platform and complete artifact set. Durable staging publishes the
+file and its attribute in one rename and preserves both for rollback. The
+existing instance-state filenames also cover deletion, reset and retirement.
+Startup verifies ownership, hashes, mod identities and dependencies before
+reusing the installed set without publisher requests or JAR replacement.
+
+Fresh preparation is required for new or incomplete sets, different runtime
+versions, explicit managed updates, and reviewed Switch artifact installation.
+A complete schema-1 receipt without the attribute can gain one when its trusted
+hashes and verified descriptors prove the exact game and loader versions.
+Descriptor ranges alone cannot establish which versions the original publisher
+check used. A previous image can replace the receipt, and any retained attribute
+must still match the receipt digest. Disabling cross-play publishes an ownership
+receipt without the attribute while retaining verified Fabric API ownership.
+When local compatibility is unproven, fresh verification must succeed before
+replacement. Ownership or integrity conflicts block startup and preserve files.
+The Runtime journal reports local reuse and fixed, component-specific failure
+categories such as malformed publisher metadata, unavailable publishers,
+unproven game or loader compatibility, and failed checksum verification.
 
 First-run Setup also submits normal asynchronous Start, then waits for the
 operation-bound instance to report Running before checking Minecraft readiness.
