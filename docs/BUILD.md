@@ -107,13 +107,12 @@ Development and Testing both use Home Server Base 10 stable and share the intern
 
 After source validation, image validation, and real appliance testing, open a pull request from this repository’s `testing` branch to `main`. The upstream **Protect main** ruleset requires a pull request and sets the required approval count to zero. The required `promotion` status check passes only when the promotion workflow verifies that the source is this repository’s `testing` branch. The ruleset blocks force pushes and branch deletion and has no bypass actors.
 
-A push to `main` that matches the workflow path filters, a manual dispatch
-on `main`, or the Saturday 08:00 UTC schedule builds from the validated
-`main` revision. The push filters exclude Markdown files and changes under
-`docs/` and `.github/workflows/`. Scheduled upstream refreshes and manual
-rebuilds continue to build and publish Stable images. Upstream package or
-security updates alone do not generate a public GitHub release. Updated
-images remain available through the existing Stable channels.
+A push to `main` that matches the workflow path filters or a manual dispatch
+on `main` builds from the validated `main` revision. The push filters exclude
+Markdown files and changes under `docs/` and `.github/workflows/`. Manual
+rebuilds can pick up upstream package and security updates and publish updated
+images through the existing Stable channels. Upstream updates alone do not
+generate a public GitHub release.
 
 Stable uses its own internal verified
 `ghcr.io/home-server-project/justvoxel-management-agent:stable` package,
