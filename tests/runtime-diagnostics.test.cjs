@@ -307,6 +307,36 @@ test('search changes the view only and the complete retained report is identical
   h.close();
 });
 
+test('disabled Velocity keeps a neutral badge, native details, and a copyable journal', async () => {
+  const h = harness('velocity');
+  await h.inventory([{id: 'velocity'}]);
+  assert.equal(h.requests.at(-1).url, '/api/system/workspace/runtime/velocity');
+  const unit = 'justvoxel-velocity.service';
+  const entries = [entry('a', 'Previous Velocity journal entry')];
+  await h.answer({
+    timestamp: stamp,
+    service: {
+      id: 'velocity', state: 'disabled',
+      metadata: {unit, load_state: 'not-found', active_state: 'inactive', sub_state: 'dead'},
+    },
+    journal: {entries, cursor: 'a'},
+  });
+  const badge = h.byClass('badge');
+  assert.equal(badge.textContent, 'Disabled');
+  assert.equal(badge.dataset.runtimeState, 'disabled');
+  assert.equal(badge.className, 'badge');
+  assert.doesNotMatch(css, /\[data-runtime-state=["']?disabled\b/);
+  const details = h.element('details').all().filter(node => node.tag === 'dd').map(node => node.textContent);
+  for (const value of [unit, 'not-found', 'inactive', 'dead']) assert.ok(details.includes(value), value);
+  assert.match(h.messages, /Previous Velocity journal entry/);
+  await h.button('Copy').fire('click');
+  h.button('Download').fire('click');
+  assert.equal(await h.downloads[0].text(), h.copied[0]);
+  assert.match(h.copied[0], /: Disabled\n/);
+  assert.match(h.copied[0], /not-found[\s\S]*Previous Velocity journal entry/);
+  h.close();
+});
+
 test('groups the complete inventory in display order with local service and software icons', async () => {
   const h = harness(first);
   const service = (id, name = id) => ({id, name, state: 'stopped'});
@@ -631,7 +661,7 @@ test('all supported catalogs contain the Runtime presentation keys', () => {
   keys.push('runtime.view_logs', 'runtime.health_warning', 'runtime.invalid_request');
   const locales = fs.readdirSync(path.join(source, 'locales'));
   assert.equal(locales.length, 21);
-  keys.push('ui.d677190e0a99', 'ui.d9d8bd931a78');
+  keys.push('ui.d677190e0a99', 'ui.d9d8bd931a78', 'ui.75081b593d15');
   for (const locale of locales) {
     const messages = catalog(locale);
     for (const key of keys) {

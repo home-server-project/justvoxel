@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,82 @@ func TestRuntimeDiagnosticsRequireAdministratorAndKnownTargets(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("accepted query %q: %d", query, response.Code)
 		}
+	}
+}
+
+func TestRuntimeSnapshotVelocityDisabled(t *testing.T) {
+	previousBackend, previousNative := instanceRuntimes, runRuntimeNative
+	t.Cleanup(func() { instanceRuntimes, runRuntimeNative = previousBackend, previousNative })
+	administrator := surfaceTestServer(t, roleAdministrator)
+
+	for _, tc := range []struct {
+		name, id, unit, network string
+		load, active, sub, want string
+	}{
+		{"default Network", "velocity", "justvoxel-velocity.service", "", "not-found", "inactive", "dead", "disabled"},
+		{"disabled absent", "velocity", "justvoxel-velocity.service", "disabled", "not-found", "inactive", "dead", "disabled"},
+		{"disabled inactive", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "inactive", "dead", "disabled"},
+		{"enabled absent", "velocity", "justvoxel-velocity.service", "enabled", "not-found", "inactive", "dead", "missing"},
+		{"enabled inactive", "velocity", "justvoxel-velocity.service", "enabled", "loaded", "inactive", "dead", "stopped"},
+		{"invalid configuration absent", "velocity", "justvoxel-velocity.service", "invalid", "not-found", "inactive", "dead", "missing"},
+		{"invalid configuration inactive", "velocity", "justvoxel-velocity.service", "invalid", "loaded", "inactive", "dead", "stopped"},
+		{"disabled active", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "active", "running", "running"},
+		{"disabled failed", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "failed", "failed", "failed"},
+		{"disabled starting", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "activating", "start", "starting"},
+		{"disabled restarting", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "inactive", "dead-before-auto-restart", "restarting"},
+		{"disabled stopping", "velocity", "justvoxel-velocity.service", "disabled", "loaded", "deactivating", "stop", "stopping"},
+		{"unavailable unit status", "velocity", "justvoxel-velocity.service", "disabled", "", "", "", "unavailable"},
+		{"another absent service", "webui", "justvoxel-webui.service", "disabled", "not-found", "inactive", "dead", "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &instanceRuntimeBackend{store: testMinecraftInstances(t), networkRoot: t.TempDir()}
+			instanceRuntimes = b
+			statePath := filepath.Join(b.networkDirectory(), "state.json")
+			switch tc.network {
+			case "disabled", "enabled":
+				network := networkDefaultState()
+				network.Config.Enabled = tc.network == "enabled"
+				network.ForwardingSecret, network.FloodgateKey = strings.Repeat("a", 64), make([]byte, 16)
+				if err := b.writeJSON(statePath, network, false); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid":
+				if err := b.writePrivate(statePath, []byte("{"), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runRuntimeNative = func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch {
+				case name == "systemctl" && slices.Contains(args, tc.unit):
+					return []byte(fmt.Sprintf("LoadState=%s\nActiveState=%s\nSubState=%s\n", tc.load, tc.active, tc.sub)), nil
+				case name == "journalctl" && slices.Contains(args, "--output-fields=EXIT_CODE,EXIT_STATUS"):
+					return nil, nil
+				case name == "journalctl" && slices.Contains(args, "_SYSTEMD_UNIT="+tc.unit):
+					return runtimeJournalFixture(1, "previous runtime message"), nil
+				default:
+					return nil, fmt.Errorf("unexpected runtime command %s %v", name, args)
+				}
+			}
+			response := runtimeRequest(t, administrator, "/v1/admin/runtime/services/"+tc.id)
+			if response.Code != http.StatusOK {
+				t.Fatalf("snapshot returned %d: %s", response.Code, response.Body)
+			}
+			var snapshot runtimeSnapshot
+			if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.Service.State != tc.want {
+				t.Errorf("state = %q, want %q", snapshot.Service.State, tc.want)
+			}
+			metadata := snapshot.Service.Metadata
+			if metadata["unit"] != tc.unit || metadata["load_state"] != tc.load || metadata["active_state"] != tc.active || metadata["sub_state"] != tc.sub {
+				t.Errorf("native unit metadata changed: %v", metadata)
+			}
+			journal := snapshot.Journal
+			if journal.Unavailable || len(journal.Entries) != 1 || journal.Entries[0].Message != "previous runtime message" || journal.Cursor != runtimeFixtureCursor(1) {
+				t.Errorf("journal was not retained: %+v", journal)
+			}
+		})
 	}
 }
 

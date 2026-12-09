@@ -5552,7 +5552,7 @@ if (systemWorkspaceOpen && systemWorkspaceDialog) {
     running: "ui.f4ccae29e1bb", starting: "ui.aeed4d26bb5f", restarting: "ui.75d0f1469d16",
     restart_loop: "runtime.restart_loop", failed: "ui.031a8f0f659d", stopped: "ui.1a4f630ac1b6",
     stopping: "ui.bbe8574175ab", missing: "ui.6be36ca49ee8", unavailable: "ui.ca1844969742",
-    unknown: "ui.b764cdc0eab7",
+    disabled: "ui.75081b593d15", unknown: "ui.b764cdc0eab7",
   };
   const runtimeServiceLabels = {
     velocity: "runtime.velocity", management: "runtime.management", webui: "runtime.webui",

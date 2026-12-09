@@ -194,6 +194,11 @@ func (s *server) adminRuntimeSnapshot(w http.ResponseWriter, r *http.Request) {
 	if runtimeLoopCandidate(props, state) && hasRuntimeRestartLoop(ctx, target, props, readRuntimeRestarts(ctx, []runtimeService{target})[target.unit]) {
 		state = "restart_loop"
 	}
+	if target.ID == "velocity" && (state == "missing" || state == "stopped") {
+		if network, err := networkRead(instanceRuntimes); err == nil && !network.Config.Enabled {
+			state = "disabled"
+		}
+	}
 	target.State = state
 	target.Metadata = runtimeUnitMetadata(target.unit, props)
 	addRuntimeJournalExit(ctx, target)
