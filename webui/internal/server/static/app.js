@@ -1098,6 +1098,8 @@ if (systemPower && systemDialog) {
   let selectedAction = "";
   let confirmPlayers = false;
   let latestStatus = null;
+  let systemActionsRequest = null;
+  let systemActionsRetry = null;
 
   const actionCopy = {
     reboot: {
@@ -1120,39 +1122,56 @@ if (systemPower && systemDialog) {
     },
   };
 
-  const loadSystemActionsStatus = async () => {
-    if (menuError) menuError.hidden = true;
-    if (firmwareButton) firmwareButton.hidden = true;
+  const loadSystemActionsStatus = async (initial = false) => {
+    if (systemActionsRequest || systemActionsRetry !== null) return;
+    const controller = new AbortController();
+    systemActionsRequest = { controller, initial };
+    const current = () => !controller.signal.aborted && (initial || controlCenter?.open);
     try {
       const response = await fetch("/api/system-actions", {
         method: "GET",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
         cache: "no-store",
+        signal: controller.signal,
       });
+      if (!current()) return;
       if (response.status === 401) {
         window.location.assign("/login");
-        return false;
+        return;
       }
       if (response.status === 403) {
         if (controlCenter) controlCenter.open = false;
-        return false;
+        return;
       }
       if (!response.ok) throw new Error(jvT("ui.180119be630b"));
       const status = await response.json();
+      if (!current()) return;
       latestStatus = status;
       const firmwareAvailable =
         latestStatus.variant === "hws" &&
         latestStatus.firmware &&
         latestStatus.firmware.available === true;
       if (firmwareButton) {
-        firmwareButton.hidden = !firmwareAvailable && !document.querySelector("[data-development-profile]");
-        firmwareButton.disabled = !firmwareAvailable;
+        const disabled = !firmwareAvailable;
+        const hidden = disabled && !document.querySelector("[data-development-profile]");
+        if (firmwareButton.hidden !== hidden) firmwareButton.hidden = hidden;
+        if (firmwareButton.disabled !== disabled) firmwareButton.disabled = disabled;
       }
-      return true;
+      if (menuError && !menuError.hidden) menuError.hidden = true;
     } catch (_) {
-      if (menuError) menuError.hidden = false;
-      return false;
+      if (!current()) return;
+      if (menuError?.hidden) menuError.hidden = false;
+      if (controlCenter?.open) {
+        systemActionsRetry = window.setTimeout(() => {
+          systemActionsRetry = null;
+          if (controlCenter.open) loadSystemActionsStatus();
+        }, 5000);
+      }
+    } finally {
+      systemActionsRequest = null;
+      // A reopen can arrive before the cancelled refresh settles.
+      if (controller.signal.aborted && controlCenter?.open) loadSystemActionsStatus();
     }
   };
 
@@ -1285,7 +1304,18 @@ if (systemPower && systemDialog) {
     }
   };
 
-  loadSystemActionsStatus();
+  controlCenter?.addEventListener("toggle", () => {
+    if (controlCenter.open) {
+      loadSystemActionsStatus();
+      return;
+    }
+    if (systemActionsRetry !== null) {
+      window.clearTimeout(systemActionsRetry);
+      systemActionsRetry = null;
+    }
+    if (systemActionsRequest && !systemActionsRequest.initial) systemActionsRequest.controller.abort();
+  });
+  loadSystemActionsStatus(true);
 
   actionButtons.forEach((button) => {
     button.addEventListener("click", () => openConfirmation(button.dataset.systemAction));
