@@ -130,9 +130,11 @@ Les deux éditions partagent le Centre de contrôle JustVoxel, l’API de gestio
 
 ## ⚙️ Configuration requise
 
-JustVoxel est conçu pour fonctionner aussi bien sur des PC réemployés et des mini-PC que sur des serveurs dédiés et des machines virtuelles.
+JustVoxel est conçu pour fonctionner sur toutes sortes de systèmes, des PC de bureau, portables et mini-PC réemployés aux serveurs dédiés et aux machines virtuelles.
 
 Les ressources nécessaires dépendent de l’édition de Minecraft, de la taille du monde, du nombre de joueurs actifs, des extensions, des mods, de la distance d’affichage et du nombre de serveurs Minecraft qui fonctionnent en même temps.
+
+L’espace de stockage nécessaire dépend de la taille des mondes, des mods et extensions installés, du nombre d’instances de Minecraft, de la durée de conservation des sauvegardes et des mises à jour du système d’exploitation. Il est possible de configurer un espace de stockage supplémentaire distinct pour les données de Minecraft et les sauvegardes.
 
 | Composant | Configuration conseillée pour commencer |
 | --- | --- |
@@ -140,9 +142,7 @@ Les ressources nécessaires dépendent de l’édition de Minecraft, de la taill
 | Mode de démarrage | UEFI |
 | Processeur | 4 threads de processeur ou vCPU |
 | Mémoire vive | 8 Gio pour commencer, 12 à 16 Gio conseillés pour plus de marge |
-| Stockage de la machine virtuelle | 40 Gio ou plus |
-| Disque système physique | 64 Go ou plus |
-| Stockage commun au système et à Minecraft | Un SSD/NVMe de 128 Go ou plus est conseillé |
+| Stockage (VM/HWS) | 32 Gio ou plus, un SSD/NVMe est conseillé |
 | Réseau | Accès à Internet pour l’installation et les mises à jour |
 
 Il s’agit de recommandations générales, pas d’exigences minimales strictes. Un petit monde Minecraft avec quelques joueurs peut fonctionner avec 4 Gio de mémoire vive, sans garantie de fluidité. Des mondes plus grands, des serveurs avec beaucoup de mods, davantage de joueurs et plusieurs instances de Minecraft actives en même temps peuvent demander beaucoup plus de ressources.

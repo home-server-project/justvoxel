@@ -130,9 +130,11 @@ Her iki sürüm de aynı JustVoxel Kontrol Merkezi'ni, Management API'yi, Minecr
 
 ## ⚙️ Sistem gereksinimleri
 
-JustVoxel, yeniden değerlendirilen bilgisayarlar ve mini PC’lerden özel sunuculara ve sanal makinelere kadar çeşitli sistemlerde çalışacak şekilde tasarlanmıştır.
+JustVoxel, yeniden değerlendirilen masaüstü bilgisayarlar, dizüstü bilgisayarlar ve mini PC’lerden özel sunuculara ve sanal makinelere kadar çok çeşitli sistemlerde çalışacak şekilde tasarlanmıştır.
 
 Gerekli kaynaklar Minecraft sürümüne, dünyanın büyüklüğüne, etkin oyuncu sayısına, eklentilere, modlara, görüş mesafesine ve aynı anda çalışan Minecraft sunucularının sayısına bağlıdır.
+
+Gerekli depolama alanı dünyaların boyutuna, yüklü mod ve eklentilere, Minecraft örneklerinin sayısına, yedeklerin ne kadar süre saklandığına ve işletim sistemi güncellemelerine bağlıdır. Minecraft verileri ve yedekler için ek depolama alanı ayrı olarak yapılandırılabilir.
 
 | Bileşen | Önerilen başlangıç yapılandırması |
 | --- | --- |
@@ -140,9 +142,7 @@ Gerekli kaynaklar Minecraft sürümüne, dünyanın büyüklüğüne, etkin oyun
 | Önyükleme modu | UEFI |
 | İşlemci | 4 işlemci iş parçacığı veya vCPU |
 | RAM | Başlangıç için 8 GiB, daha fazla pay bırakmak için 12–16 GiB önerilir |
-| Sanal makine depolama alanı | 40 GiB veya üzeri |
-| Fiziksel sistem sürücüsü | 64 GB veya üzeri |
-| İşletim sistemi ve Minecraft için ortak depolama | 128 GB veya üzeri SSD/NVMe önerilir |
+| Depolama alanı (VM/HWS) | 32 GiB veya üzeri, SSD/NVMe önerilir |
 | Ağ | Kurulum ve güncellemeler için internet erişimi |
 
 Bunlar kesin asgari gereksinimler değil, genel önerilerdir. Az sayıda oyuncunun bulunduğu küçük bir Minecraft dünyası 4 GiB RAM ile çalışabilir, ancak akıcı bir oyun deneyimi garanti edilemez. Daha büyük dünyalar, çok sayıda mod kullanılan sunucular, daha fazla oyuncu ve aynı anda çalışan birden çok Minecraft örneği çok daha fazla kaynak gerektirebilir.

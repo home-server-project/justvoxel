@@ -25,8 +25,10 @@ Boot the physical machine from the prepared USB drive in UEFI mode.
 
 As a starting point, plan for four CPU threads or vCPUs and 8 GiB of RAM. We recommend 12–16 GiB for additional headroom. These are general recommendations. A small world with a few players may run with 4 GiB of RAM, though smooth gameplay cannot be guaranteed. Consider the Minecraft edition, world size, active player count, plugins, mods, view distance, and how many servers will run at the same time.
 
-- **VM** — Create an x86_64 UEFI VM with one blank virtual disk of at least 40 GiB. Attach the ISO as its boot media. You can add a separate backup disk after installation.
-- **HWS** — Back up important files and disconnect non-target disks where practical. A 64 GB or larger system drive is recommended, or a 128 GB or larger SSD/NVMe if worlds will share the system disk. Preparing the USB drive erases its contents. Boot the machine from the USB in UEFI mode.
+For both VM and HWS, the recommended starting point is 32 GiB or more of storage. SSD/NVMe storage is recommended.
+
+- **VM** — Create an x86_64 UEFI VM with one blank virtual disk. Attach the ISO as its boot media. You can add a separate backup disk after installation.
+- **HWS** — Back up important files and disconnect non-target disks where practical. Preparing the USB drive erases its contents. Boot the machine from the USB in UEFI mode.
 
 ## Run the installer
 

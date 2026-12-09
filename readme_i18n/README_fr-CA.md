@@ -130,9 +130,11 @@ Les deux éditions offrent le même centre de contrôle JustVoxel, la même API 
 
 ## ⚙️ Configuration requise
 
-JustVoxel est conçu pour fonctionner sur des ordinateurs réutilisés, des mini-PC, des serveurs dédiés et des machines virtuelles.
+JustVoxel est conçu pour fonctionner sur toutes sortes de systèmes, des ordinateurs de bureau, portables et mini-PC réutilisés aux serveurs dédiés et aux machines virtuelles.
 
 Les ressources nécessaires varient selon l’édition de Minecraft, la taille du monde, le nombre de joueurs actifs, les extensions, les mods, la distance d’affichage et le nombre de serveurs Minecraft qui fonctionnent en même temps.
+
+L’espace de stockage nécessaire dépend de la taille des mondes, des mods et extensions installés, du nombre d’instances de Minecraft, de la durée de conservation des sauvegardes et des mises à jour du système d’exploitation. Vous pouvez configurer un espace de stockage supplémentaire distinct pour les données de Minecraft et les sauvegardes.
 
 | Composant | Point de départ recommandé |
 | --- | --- |
@@ -140,9 +142,7 @@ Les ressources nécessaires varient selon l’édition de Minecraft, la taille d
 | Mode de démarrage | UEFI |
 | Processeur | 4 fils d’exécution ou processeurs virtuels (vCPU) |
 | Mémoire vive | 8 Gio pour commencer, de 12 à 16 Gio recommandés pour plus de marge |
-| Stockage de la machine virtuelle | 40 Gio ou plus |
-| Lecteur système physique | 64 Go ou plus |
-| Stockage partagé entre le système et Minecraft | Un SSD/NVMe de 128 Go ou plus est recommandé |
+| Stockage (VM/HWS) | 32 Gio ou plus, un SSD/NVMe est recommandé |
 | Réseau | Accès Internet pour l’installation et les mises à jour |
 
 Ce sont des recommandations générales, pas des exigences minimales strictes. Un petit monde Minecraft avec quelques joueurs peut fonctionner avec 4 Gio de mémoire vive, sans garantie que le jeu soit fluide. De plus grands mondes, beaucoup de mods, plus de joueurs ou plusieurs instances de Minecraft actives en même temps peuvent demander beaucoup plus de ressources.

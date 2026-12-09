@@ -130,9 +130,11 @@ Beide Editionen bieten dasselbe JustVoxel Control Center, dieselbe Management AP
 
 ## ⚙️ Systemanforderungen
 
-JustVoxel ist für den Einsatz auf weitergenutzten PCs und Mini-PCs ebenso ausgelegt wie auf dedizierten Servern und virtuellen Maschinen.
+JustVoxel ist für den Einsatz auf verschiedensten Systemen ausgelegt, von weitergenutzten PCs, Laptops und Mini-PCs bis hin zu dedizierten Servern und virtuellen Maschinen.
 
 Der tatsächliche Ressourcenbedarf hängt von der Minecraft-Edition, der Weltgröße, der Anzahl aktiver Spieler, den Plugins und Mods, der Sichtweite und der Anzahl gleichzeitig laufender Minecraft-Server ab.
+
+Der Speicherbedarf hängt von der Größe der Welten, den installierten Mods und Plugins, der Anzahl der Minecraft-Instanzen, der Aufbewahrungsdauer von Backups und den Betriebssystem-Updates ab. Für Minecraft-Daten und Backups lässt sich zusätzlicher Speicher separat einrichten.
 
 | Komponente | Empfohlener Ausgangspunkt |
 | --- | --- |
@@ -140,9 +142,7 @@ Der tatsächliche Ressourcenbedarf hängt von der Minecraft-Edition, der Weltgr�
 | Startmodus | UEFI |
 | CPU | 4 CPU-Threads oder vCPUs |
 | RAM | 8 GiB für den Einstieg, 12–16 GiB als Reserve empfohlen |
-| Speicherplatz für die VM | 40 GiB oder mehr |
-| Physisches Systemlaufwerk | 64 GB oder mehr |
-| Gemeinsamer Speicher für Betriebssystem und Minecraft | SSD/NVMe mit mindestens 128 GB empfohlen |
+| Speicherplatz (VM/HWS) | 32 GiB oder mehr, SSD/NVMe empfohlen |
 | Netzwerk | Internetzugang für Installation und Updates |
 
 Das sind allgemeine Empfehlungen, keine festen Mindestanforderungen. Eine kleine Minecraft-Welt mit wenigen Spielern kann auch mit 4 GiB RAM laufen, flüssiges Spielen ist dabei aber nicht garantiert. Größere Welten, Server mit vielen Mods, mehr Spieler und mehrere gleichzeitig laufende Minecraft-Instanzen können deutlich mehr Ressourcen benötigen.
