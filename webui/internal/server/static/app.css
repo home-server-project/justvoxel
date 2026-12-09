@@ -2089,6 +2089,7 @@ dialog.jv-popup::backdrop {
 .runtime-service-name{overflow:hidden;text-overflow:ellipsis}
 .runtime-service-size{visibility:hidden;padding-inline-start:calc(18px + .4rem)}
 .runtime-service-icon{display:inline-grid;place-items:center}
+.runtime-service-icon[src="/static/provider-icons/tailscale.svg"]{background:#fff;border-radius:4px}
 .runtime-service-menu{width:max-content;max-width:calc(100vw - 8px);max-height:336px;overscroll-behavior:contain}
 .runtime-service-menu .server-selector-option{font-size:.84rem;text-align:start;overflow-wrap:anywhere}
 .runtime-service-menu .server-selector-option:is(:hover,[aria-selected="true"]){background:#25382e;border-color:#4f8b69}

@@ -353,6 +353,23 @@ test('groups the complete inventory in display order with local service and soft
   h.close();
 });
 
+test('uses the white Tailscale icon styling in the Runtime dropdown and selected value', async () => {
+  const h = harness('netbird');
+  await h.inventory([{id: 'netbird', name: 'NetBird'}, {id: 'tailscale', name: 'Tailscale'}]);
+  const option = h.options.find(option => option.dataset.serviceId === 'tailscale');
+  h.selectService('tailscale');
+
+  const asset = '/static/provider-icons/tailscale.svg';
+  for (const icon of [option.children[0], h.byClass('runtime-service-value').children[0]]) {
+    assert.equal(icon.tag, 'img');
+    assert.equal(icon.src, asset);
+    assert.ok(icon.classList.contains('runtime-service-icon'));
+    assert.ok(icon.classList.contains('server-selector-icon'));
+  }
+  assert.ok(css.includes(`.runtime-service-icon[src="${asset}"]{background:#fff;border-radius:4px}`));
+  h.close();
+});
+
 test('suppresses empty groups and keeps missing selection and empty inventory states honest', async () => {
   const h = harness('jv-missing');
   await h.inventory([{id: 'webui', name: 'JustVoxel WebUI'}]);
