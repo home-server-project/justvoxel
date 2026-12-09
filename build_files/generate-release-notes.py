@@ -305,6 +305,23 @@ def tag_commit(tag, cwd):
     return commit
 
 
+def has_release_eligible_changes(previous, current, cwd):
+    # Treat renames as deletions and additions so both paths are considered.
+    paths = git(
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative",
+        "--no-ext-diff", "--ignore-submodules=none", previous, current, "--", cwd=cwd,
+    )
+    if paths and not paths.endswith("\0"):
+        raise ValueError("Git returned an incomplete changed path record")
+    excluded_dirs = ("docs/", "readme_i18n/", ".github/workflows/", "tests/")
+    return any(
+        not path.lower().endswith((".md", ".markdown"))
+        and not path.startswith(excluded_dirs)
+        and path != "build_files/generate-release-notes.py"
+        for path in paths.split("\0")[:-1]
+    )
+
+
 def publication_plan(metadata, current, pages, cwd):
     validate_metadata(metadata)
     if metadata["source_revision"] != current:
@@ -323,6 +340,8 @@ def publication_plan(metadata, current, pages, cwd):
     previous_tag = max(candidates, key=candidates.get)
     previous = tag_commit(previous_tag, cwd)
     validate_range(previous, current, cwd)
+    if not has_release_eligible_changes(previous, current, cwd):
+        return {"action": "skip"}
     return {"action": "publish", "previous": previous}
 
 
@@ -343,8 +362,8 @@ def main():
         if args.release_inventory:
             pages = json.loads(args.release_inventory.read_text(encoding="utf-8"))
             plan = publication_plan(metadata, args.current, pages, args.repo)
-            if plan["action"] == "existing":
-                print("existing")
+            if plan["action"] in ("existing", "skip"):
+                print(plan["action"])
                 return
             if plan["action"] == "first":
                 notes = "\n".join([

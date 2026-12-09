@@ -107,7 +107,18 @@ Development and Testing both use Home Server Base 10 stable and share the intern
 
 After source validation, image validation, and real appliance testing, open a pull request from this repository’s `testing` branch to `main`. The upstream **Protect main** ruleset requires a pull request and sets the required approval count to zero. The required `promotion` status check passes only when the promotion workflow verifies that the source is this repository’s `testing` branch. The ruleset blocks force pushes and branch deletion and has no bypass actors.
 
-A push to `main` that matches the workflow path filters, a manual dispatch on `main`, or the Saturday 08:00 UTC schedule builds from the validated `main` revision. The push filters exclude Markdown files and changes under `docs/`. Stable uses its own internal verified `ghcr.io/home-server-project/justvoxel-management-agent:stable` package, rebuilding it when inputs change. Development has no stable tag. The stable appliance repositories are
+A push to `main` that matches the workflow path filters, a manual dispatch
+on `main`, or the Saturday 08:00 UTC schedule builds from the validated
+`main` revision. The push filters exclude Markdown files and changes under
+`docs/` and `.github/workflows/`. Scheduled upstream refreshes and manual
+rebuilds continue to build and publish Stable images. Upstream package or
+security updates alone do not generate a public GitHub release. Updated
+images remain available through the existing Stable channels.
+
+Stable uses its own internal verified
+`ghcr.io/home-server-project/justvoxel-management-agent:stable` package,
+rebuilding it when inputs change. Development has no stable tag. The stable
+appliance repositories are
 
 - `ghcr.io/home-server-project/justvoxel-vm:stable`
 - `ghcr.io/home-server-project/justvoxel-hws:stable`
@@ -119,15 +130,19 @@ CI rechunks Development and both products with a target of 127 layers and enforc
 Each Stable publication computes one identifier in the form
 `stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` using the UTC publication
 date and the first seven characters of the source commit. Both VM and HWS
-use that exact image tag, and the GitHub release uses the same Git tag.
+use that exact image tag. When a GitHub release is published, it uses the
+same Git tag.
 The exact image tags are immutable. The `:stable` channel tags listed
 above move with successful publications. Historical tags are preserved.
 
 The release job runs only on `main` in `home-server-project/justvoxel`
 after both product publications succeed, both signatures verify, and both
-exact image tags resolve to their recorded digests. With an existing public
-Stable release as a baseline, the job publishes a normal GitHub release
-marked latest.
+exact image tags resolve to their recorded digests. After the first public
+Stable release, the job publishes a GitHub release marked latest only when
+the successful build has release-eligible net source changes compared with
+the last published Stable release. Markdown files at any depth, files under
+`docs/`, `readme_i18n/`, `.github/workflows/`, and `tests/`, and
+`build_files/generate-release-notes.py` are excluded from this decision.
 
 The release records the identifier, UTC publication date, full and short
 source revisions, exact VM and HWS image references and digests, the
@@ -160,8 +175,8 @@ time, resolves its Git tag to a commit and verifies ancestry. The changelog
 uses all non-merge commits in `previous_release_commit..current_build_commit`,
 including ordinary commits introduced through promotion merges. Commit
 subjects follow the [commit message conventions](../README-DEV.md#commit-message-conventions).
-When both revisions are identical, the notes identify a Stable appliance
-rebuild with no JustVoxel source changes and list the installed versions.
+Published changelogs include accumulated documentation and maintenance
+commits in that range.
 
 An API error, invalid metadata, unresolved or inconsistent Git history,
 or a conflicting tag stops release publication. Published appliance
