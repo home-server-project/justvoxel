@@ -162,6 +162,48 @@ func TestMinecraftServersInventoryOrderAndActionBar(t *testing.T) {
 
 }
 
+type runtimeWarningInventoryAPI struct {
+	*serverInventoryTestAPI
+	warnings []api.RuntimeService
+}
+
+func (f *runtimeWarningInventoryAPI) AdminRuntimeHealth(context.Context, string) ([]api.RuntimeService, error) {
+	return f.warnings, nil
+}
+
+func TestMinecraftRuntimeShortcutInitialHeaderAndAuthorization(t *testing.T) {
+	_, inventory := newServerInventoryApp(t)
+	const id = "jv-kids001"
+	client := &runtimeWarningInventoryAPI{serverInventoryTestAPI: inventory,
+		warnings: []api.RuntimeService{{InstanceID: id, State: "restart_loop"}}}
+	app, err := New(client, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.role = "administrator"
+	header := regexp.MustCompile(`(?s)<div class="minecraft-server-heading">\s*<h2>Kids Creative</h2>\s*<a [^>]*data-server-runtime-logs[^>]*>View runtime logs</a>\s*<strong class="minecraft-server-state [^"]+">[^<]+</strong>\s*</div>`)
+	response := inventoryRequest(app, http.MethodGet, "", "")
+	body := response.Body.String()
+	link := `data-server-runtime-logs href="/?workspace=system&amp;tab=logs&amp;log_group=runtime&amp;log_id=` + id + `"`
+	heading := header.FindString(body)
+	if response.Code != http.StatusOK || !strings.Contains(heading, link+`>`) ||
+		!strings.Contains(heading, `minecraft-server-state warning">Restart loop`) || strings.Count(body, link) != 1 {
+		t.Fatal("incorrect visible Runtime shortcut in server header", response.Code, heading)
+	}
+	client.warnings = nil
+	response = inventoryRequest(app, http.MethodGet, "", "")
+	if response.Code != http.StatusOK || !strings.Contains(header.FindString(response.Body.String()), link+` hidden>`) {
+		t.Fatal("cleared warning did not hide the Runtime shortcut in the header")
+	}
+	for _, role := range []string{"operator", "viewer"} {
+		client.role = role
+		response = inventoryRequest(app, http.MethodGet, "", "")
+		if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "data-server-runtime-logs") {
+			t.Fatalf("%s received Runtime shortcut: %d", role, response.Code)
+		}
+	}
+}
+
 func TestMinecraftServerCardsLiveRAMInitialValues(t *testing.T) {
 	app, _ := newServerInventoryApp(t)
 	body := inventoryRequest(app, "GET", "", "").Body.String()

@@ -9,11 +9,60 @@ const app = read('webui/internal/server/static/app.js');
 const css = read('webui/internal/server/static/app.css');
 
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.events = {}; this.attrs = {}; this.style = { setProperty() {} }; }
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.dataset = {};
+    this.events = {};
+    this.attrs = {};
+    this.style = { setProperty() {} };
+    const whitespace = /[\t\n\f\r ]/;
+    const readClasses = () => new Set(this.className.split(whitespace).filter(Boolean));
+    const validateToken = name => {
+      const token = String(name);
+      if (!token) throw new DOMException('Class token must not be empty', 'SyntaxError');
+      if (whitespace.test(token)) throw new DOMException('Class token contains whitespace', 'InvalidCharacterError');
+      return token;
+    };
+    const writeClasses = classes => {
+      if (classes.size || this.attrs.class !== undefined) this.className = [...classes].join(' ');
+    };
+    this.classList = {
+      add: (...names) => {
+        const tokens = names.map(validateToken);
+        const classes = readClasses();
+        for (const token of tokens) classes.add(token);
+        writeClasses(classes);
+      },
+      remove: (...names) => {
+        const tokens = names.map(validateToken);
+        const classes = readClasses();
+        for (const token of tokens) classes.delete(token);
+        writeClasses(classes);
+      },
+      contains: name => readClasses().has(String(name)),
+      toggle: (name, force) => {
+        const token = validateToken(name);
+        const classes = readClasses();
+        const present = classes.has(token);
+        const enabled = force === undefined ? !present : Boolean(force);
+        if (enabled === present) return enabled;
+        if (enabled) classes.add(token);
+        else classes.delete(token);
+        writeClasses(classes);
+        return enabled;
+      },
+    };
+  }
+  get className() { return this.attrs.class ?? ''; }
+  set className(value) { this.attrs.class = String(value); }
   append(...children) { this.children.push(...children); }
   appendChild(child) { this.append(child); }
   replaceChildren(...children) { this.children = children; }
-  setAttribute(name, value) { this.attrs[name] = value; }
+  setAttribute(name, value) {
+    if (name === 'class') this.className = value;
+    else this.attrs[name] = value;
+  }
   addEventListener(name, handler) { this.events[name] = handler; }
   click() { return this.events.click?.(); }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
@@ -353,11 +402,11 @@ const logGroup = (page, name) => page.content.all().find(node => node.className 
 const logEntries = page => page.content.all().filter(node => node.className === 'system-log-entry secondary');
 const logViewer = page => page.content.all().find(node => node.tag === 'pre');
 
-test('Failed units appends the exact category and lists each live unit separately', async () => {
+test('Runtime precedes Failed units and each failed unit is listed separately', async () => {
   const live = { failed_units: failedUnits, journalText: 'Current boot last 60 lines' };
   const page = await openLogs('', [migrationLog], live);
   assert.deepEqual(page.content.all().filter(node => node.className === 'system-log-group secondary').map(node => node.textContent),
-    ['Setup', 'Migration', 'Restore', 'Plugins', 'Reset', 'Network', 'Update', 'Support', 'Failed units']);
+    ['Setup', 'Migration', 'Restore', 'Plugins', 'Reset', 'Network', 'Update', 'Support', 'Runtime', 'Failed units']);
   assert.equal(logGroup(page, 'Setup').attrs['aria-pressed'], 'true');
   await logGroup(page, 'Failed units').click();
   assert.equal(logEntries(page).length, 3);

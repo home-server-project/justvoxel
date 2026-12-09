@@ -165,8 +165,14 @@ test('popup has three matching rows, compact footer and reserved errors; network
   assert.ok(session.indexOf('data-power-indicators') < session.indexOf('control-quick-actions'));
   const order = ['data-system-action="reboot"', 'data-system-action="firmware-reboot"', 'data-system-action="poweroff"', 'data-display-open'].map(text => session.indexOf(text));
   assert.ok(order.every((index, i) => index >= 0 && (i === 0 || index > order[i - 1])));
-  const network = css.split('/* Compact Minecraft Network presentation; shared Players rules stay unchanged. */')[1];
-  assert.ok(network);
+  const startMarker = '/* Compact Minecraft Network presentation; shared Players rules stay unchanged. */';
+  const endMarker = '/* End compact Minecraft Network presentation. */';
+  const start = css.indexOf(startMarker);
+  assert.ok(start >= 0, 'missing compact Minecraft Network section start');
+  const end = css.indexOf(endMarker, start + startMarker.length);
+  assert.ok(end >= 0, 'missing compact Minecraft Network section end');
+  const network = css.slice(start + startMarker.length, end);
+  assert.ok(network.trim());
   for (const rule of network.matchAll(/([^{}]+)\{/g)) {
     const selector = rule[1].trim();
     if (selector.startsWith('@media') || selector.startsWith('@container')) continue;

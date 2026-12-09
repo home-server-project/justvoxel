@@ -28,6 +28,7 @@ type minecraftServerSummary struct {
 	NativeBedrockTCPPort                                    int
 	MOTD                                                    string
 	CanStart, CanStop, CanRestart, RecoveryStop             bool
+	RuntimeLoop                                             bool
 }
 
 type minecraftInstanceInventoryAPI interface {
@@ -251,14 +252,27 @@ func (a *App) independentServerSummary(ctx context.Context, session string, inst
 	return s
 }
 
+func (s *minecraftServerSummary) showRuntimeLoop() {
+	// This is a diagnostic presentation override. Lifecycle permissions and
+	// actions still follow the existing authoritative lifecycle state.
+	s.RuntimeLoop = true
+	s.State = uiText("runtime.restart_loop")
+	s.StateClass, s.CardHealth = "warning", "warning"
+}
+
 func (a *App) minecraftServerInventory(ctx context.Context, session string) ([]minecraftServerSummary, string) {
 	servers := []minecraftServerSummary{}
 	instances, err := a.independentServerInventory(ctx, session)
 	if err != nil {
 		return servers, uiText("ui.5ce56db66e30")
 	}
+	loops := runtimeLoopInstances(a.runtimeHealthWarnings(ctx, session))
 	for _, instance := range instances {
-		servers = append(servers, a.independentServerSummary(ctx, session, instance))
+		summary := a.independentServerSummary(ctx, session, instance)
+		if loops[instance.ID] {
+			summary.showRuntimeLoop()
+		}
+		servers = append(servers, summary)
 	}
 	return servers, ""
 }

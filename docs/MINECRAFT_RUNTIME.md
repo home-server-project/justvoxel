@@ -377,6 +377,17 @@ fixed journal arguments, bounded capture, credential redaction and omission of
 private diagnostic lines. No arbitrary shell, systemctl or Podman arguments
 are accepted.
 
+Administrators can review restart diagnostics in **System → Logs → Runtime**.
+The Agent checks recent systemd automatic restart scheduling records from the
+selected immutable unit. A restart loop requires three consecutive automatic
+restart records in five minutes and no confirmed recovery. A manual restart
+does not supply an automatic restart record, and an old cumulative counter
+alone cannot establish a loop. Runtime reports container state separately from
+Minecraft readiness. Java readiness uses the existing RCON player query and
+native Bedrock uses the existing Bedrock player query. A successful recovery
+clears the current warning. The feature reads journal and runtime evidence on
+demand and leaves lifecycle and recovery policy in place.
+
 Administrator Stop/Restart holds the Phase 3A appliance locks and shared
 Minecraft maintenance lock across player checking, graceful stop, verification
 and any subsequent start request. Occupied instances remain running for the

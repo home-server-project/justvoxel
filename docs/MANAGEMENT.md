@@ -136,6 +136,41 @@ Administrators can select Setup, Migration, Restore, Reset, or Support in System
 
 First-run Setup (Recommended and Advanced) and both Factory Reset progress views offer **Live Console**, a movable, non-modal, read-only redacted execution trace of supported operations (`setup`, `minecraft_reset`, and `factory_reset`). While open, it refreshes about every 2.5 seconds. Closing it stops reads; reopening reads a fresh copy. Scrolling up pauses automatic following until you return near the bottom. Temporary read failures preserve the displayed transcript and show **Reconnecting…**. The console starts closed after a page reload. Setup completion leaves it open for inspection; Open Dashboard and successful resets close it. The Administrator-only trace is separate from System → Logs, which retains persistent forensic diagnostics and Setup Log downloads. Trace commands come only from authoritative Agent/helper execution. The Agent sanitizes and bounds inherited-FD trace records before storing them privately; secrets, stdin/request JSON, and environment contents are never exposed. Live Console has no command input and provides no shell.
 
+System → Logs → Runtime uses read-only Management API v1 endpoints with the
+System Logs administrator policy. The WebUI also checks the session and role
+before proxying requests. These endpoints are outside the external automation,
+MCP, and bot surfaces.
+
+| Route | Evidence returned |
+| --- | --- |
+| `GET /v1/admin/runtime/services` | Registered immutable Minecraft IDs and the fixed appliance service inventory |
+| `GET /v1/admin/runtime/services/{id}` | Timestamped runtime summary and a recent current-boot journal snapshot. The optional `cursor` query parameter returns entries after a previously issued cursor. |
+| `GET /v1/admin/runtime/health` | Registered Minecraft instances with current evidence of a restart loop |
+
+The Agent resolves IDs to exact native targets. It reads a fixed set of
+systemd properties and local Podman evidence. Minecraft's configured image,
+locally cached image ID, and running image ID and release are separate fields.
+Minecraft readiness uses the existing software-specific console checks. Runtime
+collects no upstream data and never starts a stopped service or pulls an image.
+On JustVoxel HWS, a configured local UPS driver is resolved through the
+installed NUT service mapping alongside the fixed monitor, server, and
+enumerator services. [NUT service mapping documentation](https://www.mankier.com/8/upsdrvsvcctl)
+
+Journal retrieval combines trusted systemd lifecycle records with conmon
+records attributed to the managed container's stable name across recreations.
+It starts with up to 60 recent entries from this boot and reads up to 60 more
+per cursor page. Each message is limited to 2 KiB, native command capture to
+2 MiB, and the sanitized journal's message and entry budget to 96 KiB per
+response before JSON encoding. A native journal read has a two-second deadline.
+The response distinguishes empty, unavailable, limited, and discontinuous
+history. An expired or rotated cursor returns a new bounded snapshot and a gap
+flag. The browser retains at most 600 entries and caps its transcript memory.
+Copy and Download serialize the retained sanitized snapshot to plain text in
+the browser. No second collection, persistent runtime report, or output path
+is involved. The Agent redacts credentials before returning metadata or journal
+messages. See the [journal cursor documentation](https://www.freedesktop.org/software/systemd/man/257/journalctl.html)
+and [conmon's journal field definitions](https://github.com/containers/conmon/blob/main/src/ctr_logging.c).
+
 System → Logs → Failed units is a live diagnostic view, separate from persistent operation logs. Refresh re-queries the current failed units. Selecting a unit reads its last 60 journal lines from the current boot; Download log retrieves the same bounded view. Only administrators can use this view, and the Management Agent verifies that the unit is still failed before reading its journal. Enumeration failures appear as unavailable rather than an empty list.
 
 The System → Date & Time tab changes the host timezone, automatic time synchronization, and (when automatic time is off) the system clock. Its administrator-only WebUI route uses CSRF protection and calls the Management Agent over the local Unix socket. The agent validates the timezone against the host database and passes fixed arguments to `timedatectl`. The city search uses the same local timezone list as First Setup. The same Administrator-only change route saves the appliance-wide 12/24-hour and date-order display profile in the existing WebUI database. An additive singleton-profile migration preserves existing installations and defaults to 12-hour time and Month first. Every authenticated WebUI role receives only the two display format values through the shared session response; changing display format does not change the host clock.

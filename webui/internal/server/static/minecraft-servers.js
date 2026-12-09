@@ -348,6 +348,8 @@
             status.textContent = jvS(row.state);
             status.className = `minecraft-server-state ${row.state_class}`;
           }
+          const diagnostics = card.querySelector('[data-server-runtime-logs]');
+          if (diagnostics) diagnostics.hidden = !(row.runtime_loop || ['failed', 'restart_pending'].includes(row.runtime_state));
           const configured = card.dataset.serverConfigured === 'true';
           const recoveryStop = configured && row.recovery_stop;
           const running = card.querySelector('[data-server-running]');
@@ -601,6 +603,11 @@
         if (globalThis.justVoxelSelectServer(id, workspace)) launcher.click();
       });
     }
+    card.querySelector('[data-server-runtime-logs]')?.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !window.JustVoxelSystem?.openRuntimeLogs) return;
+      event.preventDefault();
+      window.JustVoxelSystem.openRuntimeLogs(id);
+    });
     const menu = card.querySelector('details');
     const choices = menu?.querySelector('[popover]');
     const trigger = menu?.querySelector('summary');

@@ -391,11 +391,37 @@ return to the same Plugins popup. Re-check recovery retains maintenance exclusio
 until an exact target or restored original state can be verified.
 
 System Logs categories appear exactly in this order: **Setup, Migration,
-Restore, Plugins, Reset, Network, Update, Support, Failed units**. Plugins supports the same
+Restore, Plugins, Reset, Network, Update, Support, Runtime, Failed units**. Plugins supports the same
 list/select/read/download flow as other operation groups. Deep links accept
 `workspace=system&tab=logs&log_group=plugins&log_id=<operation UUID>` with existing
 identifier validation. Plugin startup failure evidence is bounded and sanitized;
 it does not expose the full Minecraft server log.
+
+Administrators can open **System → Logs → Runtime** and select a service to see
+its current state, restart and exit details, and recent journal entries from this
+boot. The selector shows a service or Minecraft software icon next to each
+entry. **Minecraft Servers** includes registered servers and Minecraft Network
+(Velocity). **JustVoxel Services** includes the Management Agent, WebUI, and
+File Browser. **Networking & Remote Access** includes NetworkManager and
+supported Remote Access providers. **UPS** appears on JustVoxel HWS. Stopped
+services and servers whose containers have been recreated can still have journal
+entries.
+
+Runtime refreshes about every 2.5 seconds while open. **Pause** keeps the current
+view and **Resume** catches up with available entries. **Search** highlights
+matches while the complete retained journal stays visible. Use **Previous match**
+and **Next match**, or **Shift+Enter** and **Enter** in the search field, to move
+between matches. Scroll to the bottom to follow new entries again. The
+viewer flags limited history, lost journal continuity, and entries dropped from
+the browser view. **Copy** and **Download** use the same report, including the
+selected service, capture time in UTC, runtime metadata, and the complete
+retained transcript even when a search is active. Reports are sanitized and
+stay local.
+
+A Minecraft server may show **Restart loop** after three automatic restarts
+within five minutes without evidence of recovery. Use **View runtime logs**
+in that server's card header in **Minecraft Servers**, or in the warning in
+**System → Health**, to open its Runtime journal.
 
 In **System -> Logs -> Network**, **Generate network report** creates a private, bounded and sanitized local report of NetworkManager, interfaces, routes, DNS, failed units and the four Remote Access providers. Reports open in the same Viewer and download through **Download log**. There is no automatic upload, arbitrary command/unit selection or credential/configuration dump.
 
