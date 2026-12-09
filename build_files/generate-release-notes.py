@@ -2,6 +2,7 @@
 """Generate JustVoxel Stable release notes from local Git and verified build metadata."""
 
 import argparse
+from collections import Counter
 from datetime import datetime
 import json
 from pathlib import Path
@@ -189,6 +190,26 @@ def source_changes(previous, current, cwd):
     return lines
 
 
+def render_component(vm_versions, hws_versions, *, rpm=False):
+    identical = vm_versions == hws_versions
+    versions = set(vm_versions) | set(hws_versions)
+    display = {version: version.split(":", 1)[1] if rpm else version for version in versions}
+    counts = Counter(display.values())
+
+    def render_versions(edition_versions):
+        # Keep the epoch when stripping it would make distinct RPMs look identical.
+        return ", ".join(
+            f"`{display[version] if counts[display[version]] == 1 else version}`"
+            for version in edition_versions
+        )
+
+    if identical:
+        return render_versions(vm_versions)
+    vm_display = render_versions(vm_versions)
+    hws_display = render_versions(hws_versions)
+    return f"**VM:** {vm_display}<br>**HWS:** {hws_display}"
+
+
 def render_metadata(metadata):
     vm, hws = (metadata[edition] for edition in EDITIONS)
     upstream = vm["upstream_version"]
@@ -203,15 +224,14 @@ def render_metadata(metadata):
         f'- Verified Home Server Base image: `{metadata["base_image"]}`',
         f'- [Stable workflow run]({metadata["run_url"]})',
         "", "## Installed components", "",
-        "| Component | VM | HWS |", "| --- | --- | --- |",
-        f'| WebUI | `{vm["webui_version"]}` | `{hws["webui_version"]}` |',
-        f'| Management API | `{vm["management_api"]}` | `{hws["management_api"]}` |',
+        "| Component | JustVoxel (VM/HWS) |", "| --- | --- |",
     ]
+    for name, key in (("WebUI", "webui_version"), ("Management API", "management_api")):
+        lines.append(f"| {name} | {render_component([vm[key]], [hws[key]])} |")
     for package in PACKAGES:
-        versions = [", ".join(f"`{version}`" for version in sorted(set(image["packages"][package])))
-                    for image in (vm, hws)]
+        vm_versions, hws_versions = (sorted(set(image["packages"][package])) for image in (vm, hws))
         name = "kernel (installed RPMs)" if package == "kernel" else package
-        lines.append(f"| {name} | {versions[0]} | {versions[1]} |")
+        lines.append(f"| {name} | {render_component(vm_versions, hws_versions, rpm=True)} |")
     lines.extend(["", "## Exact release images", ""])
     for edition in EDITIONS:
         image = metadata[edition]

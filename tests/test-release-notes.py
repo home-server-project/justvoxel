@@ -58,6 +58,63 @@ def release(tag, day=6, release_id=1, **fields):
     }
 
 
+class InstalledComponentTests(unittest.TestCase):
+    def test_shared_versions_are_listed_once_without_epochs(self):
+        metadata = metadata_for("a" * 40)
+        metadata["hws"]["packages"]["kernel"].reverse()
+        rows = notes.render_metadata(metadata)
+        self.assertIn("| Component | JustVoxel (VM/HWS) |", rows)
+        for row in (
+            "| WebUI | `1.2.3-rc.4` |",
+            "| Management API | `v1` |",
+            "| kernel (installed RPMs) | `6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64` |",
+            "| bootc | `1.15.0-1.el10.x86_64` |",
+            "| podman | `5.8.0-1.el10.x86_64` |",
+            "| systemd | `257-2.el10.x86_64` |",
+        ):
+            with self.subTest(row=row):
+                self.assertIn(row, rows)
+
+    def test_different_versions_are_labeled_by_edition(self):
+        metadata = metadata_for("a" * 40)
+        hws = metadata["hws"]
+        hws["webui_version"] = "1.2.3"
+        hws["management_api"] = "v2"
+        hws["packages"]["kernel"].append("0:6.12.0-19.el10.x86_64")
+        hws["packages"]["bootc"] = ["0:1.16.0-1.el10.x86_64"]
+        hws["packages"]["podman"] = ["7:6.1.4-1.el10_3.alma.1.x86_64"]
+        hws["packages"]["systemd"] = ["0:258-2.el10.x86_64"]
+        output = notes.render_metadata(metadata)
+        for component, vm, hws in (
+            ("WebUI", "`1.2.3-rc.4`", "`1.2.3`"),
+            ("Management API", "`v1`", "`v2`"),
+            ("kernel (installed RPMs)", "`6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64`",
+             "`6.12.0-11.el10.x86_64`, `6.12.0-19.el10.x86_64`, `6.12.0-9.el10.x86_64`"),
+            ("bootc", "`1.15.0-1.el10.x86_64`", "`1.16.0-1.el10.x86_64`"),
+            ("podman", "`5.8.0-1.el10.x86_64`", "`6.1.4-1.el10_3.alma.1.x86_64`"),
+            ("systemd", "`257-2.el10.x86_64`", "`258-2.el10.x86_64`"),
+        ):
+            with self.subTest(component=component):
+                self.assertIn(f"| {component} | **VM:** {vm}<br>**HWS:** {hws} |", output)
+
+    def test_epochs_are_retained_only_to_distinguish_versions(self):
+        metadata = metadata_for("a" * 40)
+        metadata["hws"]["packages"]["kernel"][0] = "1:6.12.0-11.el10.x86_64"
+        metadata["hws"]["packages"]["podman"] = ["3:5.8.0-1.el10.x86_64"]
+        original = copy.deepcopy(metadata)
+        output = notes.render_metadata(metadata)
+        self.assertIn(
+            "| kernel (installed RPMs) | **VM:** `0:6.12.0-11.el10.x86_64`, `6.12.0-9.el10.x86_64`"
+            "<br>**HWS:** `6.12.0-9.el10.x86_64`, `1:6.12.0-11.el10.x86_64` |",
+            output,
+        )
+        self.assertIn(
+            "| podman | **VM:** `2:5.8.0-1.el10.x86_64`<br>**HWS:** `3:5.8.0-1.el10.x86_64` |",
+            output,
+        )
+        self.assertEqual(metadata, original)
+
+
 class ClassificationTests(unittest.TestCase):
     def test_conventional_types_and_scopes(self):
         expected = {
@@ -163,25 +220,32 @@ class RepositoryTests(unittest.TestCase):
 
     def test_identical_source_and_metadata_format(self):
         metadata = metadata_for(self.baseline)
-        metadata["hws"]["packages"]["kernel"].append("0:6.12.0-19.el10.x86_64")
         output = notes.generate_notes(metadata, self.baseline, self.baseline, self.repo)
         self.assertIn("Stable appliance rebuild. No JustVoxel source changes since the previous release.", output)
         self.assertNotIn("/compare/", output)
         self.assertNotIn("### ", output)
-        self.assertIn(f"JustVoxel Stable 20261206 (based on AlmaLinux OS 10.7, #{self.baseline[:7]})",
-                      notes.release_title(metadata))
         for value in (
             metadata["base_image"], metadata["run_url"], metadata["release_id"],
             metadata["vm"]["image"], metadata["hws"]["image"],
             metadata["vm"]["digest"], metadata["hws"]["digest"],
-            "1.2.3-rc.4", "v1", "0:6.12.0-11.el10.x86_64", "0:6.12.0-9.el10.x86_64",
-            "0:6.12.0-19.el10.x86_64", "0:1.15.0-1.el10.x86_64",
-            "2:5.8.0-1.el10.x86_64", "0:257-2.el10.x86_64",
             f"{notes.IMAGE_PREFIX}-vm:stable", f"{notes.IMAGE_PREFIX}-hws:stable",
             f"/blob/{self.baseline}/docs/INSTALLER.md", f"/blob/{self.baseline}/docs/SYSTEM.md#os-update",
         ):
             with self.subTest(value=value):
                 self.assertIn(value, output)
+
+    def test_title_and_body_use_verified_upstream_version(self):
+        for upstream in ("10.7", "10.12"):
+            with self.subTest(upstream=upstream):
+                metadata = metadata_for(self.baseline)
+                for edition in notes.EDITIONS:
+                    metadata[edition]["upstream_version"] = upstream
+                output = notes.generate_notes(metadata, self.baseline, self.baseline, self.repo)
+                self.assertIn(f"- Upstream: AlmaLinux OS {upstream}", output.splitlines())
+                self.assertEqual(
+                    notes.release_title(metadata),
+                    f"JustVoxel Stable 20261206 (based on AlmaLinux OS {upstream}, #{self.baseline[:7]})",
+                )
 
     def test_invalid_and_inconsistent_revisions(self):
         current = self.commit("Fix notifications")
@@ -279,8 +343,9 @@ class RepositoryTests(unittest.TestCase):
         current = self.commit("fix: later")
         metadata = metadata_for(current)
         tag = metadata["release_id"]
-        with self.assertRaisesRegex(ValueError, "draft or prerelease"):
-            notes.publication_plan(metadata, current, [[release(tag, draft=True)]], self.repo)
+        for status in ("draft", "prerelease"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "draft or prerelease"):
+                notes.publication_plan(metadata, current, [[release(tag, **{status: True})]], self.repo)
         with self.assertRaisesRegex(ValueError, "Cannot resolve Git tag"):
             notes.publication_plan(metadata, current, [[release(tag)]], self.repo)
         self.git("tag", tag, self.baseline)

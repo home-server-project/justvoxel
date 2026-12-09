@@ -72,6 +72,16 @@ JustVoxel 是一套专为自托管 Minecraft 服务器设计的系统。你可�
 
 手头有闲置的笔记本或台式机？**用 JustVoxel HWS 就能把它变成 Minecraft 专用服务器，让旧硬件继续派上用场。** 在支持的笔记本上，可以关闭合盖休眠，让服务器在合盖后继续运行。也可以通过本地控制台立即关闭屏幕，或让屏幕在短暂延时后关闭。
 
+## ❤️ 为家人而做，与大家分享。
+
+**JustVoxel 免费、开源，并将一直免费。** 无需订阅，没有付费版本，也没有必须付费才能解锁的功能。
+
+JustVoxel 最初是我为了给自己的孩子搭建一台专用 Minecraft 服务器而发起的个人兴趣项目。后来，它发展成了一套完整的 Minecraft 服务器系统，我决定把它分享给大家。
+
+开发时，我会进行自动化测试和大量动手测试，也会在自己的硬件上实际使用。JustVoxel 是我在业余时间维护的个人项目。
+
+目标很简单：让家人、朋友和社区都能自行托管 Minecraft，不必应付不必要的复杂操作，也不用持续支付软件费用。
+
 ## ✨ 轻松托管 Minecraft 服务器
 
 JustVoxel 将 Minecraft 管理功能与底层操作系统整合在一起。
@@ -118,6 +128,40 @@ HWS 增加了物理机支持，包括 UPS/NUT 集成、SMART 和 NVMe 工具、�
 
 [了解 VM 与 HWS 的功能差异](../docs/VARIANTS.md)
 
+## ⚙️ 系统要求
+
+JustVoxel 适用于多种环境，从重新利用的台式电脑和迷你电脑到专用服务器和虚拟机。
+
+实际资源需求取决于 Minecraft 版本、世界大小、活跃玩家人数、插件、模组、视距，以及同时运行的 Minecraft 服务器数量。
+
+| 项目 | 建议起步配置 |
+| --- | --- |
+| 架构 | x86-64 |
+| 启动模式 | UEFI |
+| CPU | 4 个 CPU 线程或 4 个 vCPU |
+| 内存 | 8 GiB 起步，建议使用 12–16 GiB 以留出余量 |
+| 虚拟机存储 | 40 GiB 或更大 |
+| 实体系统盘 | 64 GB 或更大 |
+| 操作系统和 Minecraft 共用的存储 | 建议使用 128 GB 或更大的 SSD/NVMe |
+| 网络 | 安装和更新需要互联网连接 |
+
+这些是一般性建议，并非硬性最低要求。只有少数玩家的小型 Minecraft 世界可能在配备 4 GiB 内存的系统上运行，但无法保证游戏流畅。规模更大的世界、大量使用模组的服务器、更多玩家，以及同时运行多个 Minecraft 实例，都可能需要多得多的资源。
+
+请参阅[安装指南](../docs/INSTALLER.md)。
+
+### 🖥️ 实际部署示例
+
+我自己的专用 Minecraft 服务器也使用 JustVoxel，运行在一台重新利用的小巧 Dell Micro PC 上。
+
+硬件配置：
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 核 12 线程
+- 32 GiB 内存
+- 256 GB NVMe SSD
+
+不必购买昂贵的企业级硬件。只要资源足以应对预期负载，重新利用的电脑就可以成为一台出色的专用 Minecraft 服务器。
+
 ## 🚀 安装 JustVoxel
 
 同一个安装 ISO 支持 JustVoxel 的两个版本。
@@ -139,13 +183,15 @@ HWS 增加了物理机支持，包括 UPS/NUT 集成、SMART 和 NVMe 工具、�
 
 **公开 Minecraft 游玩。** 仅开放玩家所需的 Minecraft 游戏端口，或使用 Playit.gg 等专用游戏隧道。仅通过私有方式访问设备的管理功能。
 
-仅在需要时启用可选集成，并仅向每个用户或集成授予所需的权限。及时更新 JustVoxel 和 Minecraft 组件。将独立备份保存在单独的存储空间，并定期验证备份是否可以恢复。
+仅在需要时启用可选集成，并仅向每个用户或集成授予所需的权限。及时更新 JustVoxel 和 Minecraft 组件。
+
+为了更好地保护数据，请将 JustVoxel 的备份目标设为独立的存储设备，例如第二块硬盘、USB 存储设备或 SMB/NFS 网络共享。请定期确认备份能够恢复。
 
 请参阅[安全政策](../SECURITY.md)、[Web 界面指南](../docs/WEBUI.md)和[网络指南](../docs/NETWORKING.md)。
 
 ## 🏠 以 Minecraft 为主，也能运行其他服务
 
-JustVoxel 的设计和支持重点是 Minecraft 专用服务器。底层仍是标准的 **AlmaLinux 10 bootc 服务器，配有 Podman、Quadlet、systemd、SSH、NetworkManager 和标准 Linux 管理工具**。
+JustVoxel 的设计和支持重点是 Minecraft 专用服务器。底层仍是标准的 **AlmaLinux OS 10 bootc 服务器，配有 Podman、Quadlet、systemd、SSH、NetworkManager 和标准 Linux 管理工具**。
 
 高级用户可以把同一台机器用作多用途家用服务器，在运行 Minecraft 的同时运行其他容器。
 
@@ -386,7 +432,7 @@ JustVoxel 的网页界面不会任意执行 shell 命令。
 
 ## 🔄 分别管理系统更新和 Minecraft 更新
 
-JustVoxel 是一套通过镜像管理的专用系统，基于 Home Server Base 10 / AlmaLinux 10 构建。
+JustVoxel 是一套通过镜像管理的专用系统，基于 Home Server Base 10 / AlmaLinux OS 10 构建。
 
 操作系统更新与 Minecraft 版本、服务器软件、插件、模组和容器更新分别处理。
 

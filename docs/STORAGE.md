@@ -143,7 +143,7 @@ for the compatibility boundary and retained helper audit.
 
 Manual backups, timer backups, pre-update backups, and pre-migration backups use the same verified cold-backup helper and the same retention count. If retention is seven, publishing the eighth verified archive removes the oldest archive.
 
-A backup on another partition of the same physical disk can protect against an OS reinstall, but not against failure of that physical disk. A separate internal disk, USB device, or NAS share provides a stronger failure boundary.
+A backup on another partition of the same physical disk can protect against an OS reinstall, but not against failure of that physical disk. For better data protection, configure JustVoxel backups to use a separate storage device, such as a secondary drive, USB storage, or an SMB/NFS network share. Periodically verify that you can restore your backups.
 
 ## Local block storage in the WebUI
 

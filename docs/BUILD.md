@@ -134,8 +134,10 @@ source revisions, exact VM and HWS image references and digests, the
 verified Home Server Base digest reference used by the build, and the
 Stable workflow run URL. It reports the common AlmaLinux upstream version
 and the WebUI, Management API, kernel, bootc, Podman, and systemd versions
-from the completed VM and HWS images. Kernel entries list installed RPM
-versions. Booting a particular kernel is a separate runtime observation.
+from the completed VM and HWS images. Shared versions appear once, and
+differences are labeled by edition. RPM epochs appear only when needed to
+distinguish versions. Kernel entries list installed RPM versions. Booting
+a particular kernel is a separate runtime observation.
 
 ### First public Stable release
 

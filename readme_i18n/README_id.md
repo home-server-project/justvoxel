@@ -72,6 +72,16 @@ Anda tidak perlu memelihara kumpulan skrip atau memasang panel pengelolaan Minec
 
 Punya laptop atau PC lama? **JustVoxel HWS bisa mengubahnya menjadi perangkat khusus untuk server Minecraft agar perangkat yang masih berguna tidak teronggok begitu saja.** Pada laptop yang didukung, JustVoxel bisa mencegah laptop masuk ke mode tidur saat penutupnya ditutup, sehingga server tetap berjalan. Kontrol layar konsol lokal juga memungkinkan Anda mematikan layar seketika atau setelah jeda singkat.
 
+## ❤️ Dibuat untuk keluarga. Dibagikan untuk semua.
+
+**JustVoxel gratis, bersumber terbuka, dan akan tetap gratis.** Tidak ada langganan, edisi berbayar, atau fitur yang hanya tersedia setelah membayar.
+
+JustVoxel berawal dari proyek hobi pribadi untuk menyediakan server Minecraft khusus bagi anak saya. Proyek ini berkembang menjadi sistem server Minecraft siap pakai yang kemudian saya putuskan untuk dibagikan kepada semua orang.
+
+Pengembangannya mencakup pengujian otomatis, pengujian langsung secara menyeluruh, dan penggunaan sehari-hari pada perangkat saya sendiri. Saya merawat proyek pribadi ini di waktu luang.
+
+Tujuannya sederhana: agar keluarga, teman, dan komunitas dapat mengelola server Minecraft sendiri tanpa kerumitan yang tidak perlu atau biaya perangkat lunak berulang.
+
 ## ✨ Hosting Minecraft jadi lebih mudah
 
 JustVoxel memadukan pengelolaan Minecraft dengan sistem operasi yang menjalankannya.
@@ -118,6 +128,40 @@ Kedua edisi menggunakan Pusat Kontrol JustVoxel, Management API, alur kerja Mine
 
 [Pelajari cakupan fitur edisi VM dan HWS](../docs/VARIANTS.md)
 
+## ⚙️ Persyaratan sistem
+
+JustVoxel dirancang untuk berjalan di berbagai perangkat, mulai dari PC yang digunakan kembali dan mini PC hingga server khusus dan mesin virtual.
+
+Kebutuhan sumber daya bergantung pada edisi Minecraft, ukuran dunia, jumlah pemain aktif, plugin, mod, jarak pandang, dan jumlah server Minecraft yang berjalan bersamaan.
+
+| Komponen | Rekomendasi awal |
+| --- | --- |
+| Arsitektur | x86-64 |
+| Mode boot | UEFI |
+| CPU | 4 thread CPU atau vCPU |
+| RAM | 8 GiB untuk memulai, disarankan 12–16 GiB untuk kapasitas tambahan |
+| Penyimpanan mesin virtual | 40 GiB atau lebih |
+| Drive sistem fisik | 64 GB atau lebih |
+| Penyimpanan bersama untuk sistem operasi dan Minecraft | Disarankan SSD/NVMe 128 GB atau lebih |
+| Jaringan | Akses internet untuk instalasi dan pembaruan |
+
+Ini adalah rekomendasi umum, bukan persyaratan minimum yang mutlak. Dunia Minecraft kecil dengan sedikit pemain mungkin dapat berjalan dengan RAM 4 GiB, tetapi kelancaran permainan tidak terjamin. Dunia yang lebih besar, server dengan banyak mod, pemain yang lebih banyak, dan beberapa instans Minecraft yang berjalan bersamaan mungkin memerlukan jauh lebih banyak sumber daya.
+
+Lihat [panduan instalasi](../docs/INSTALLER.md).
+
+### 🖥️ Penggunaan pada server saya
+
+Saya juga menggunakan JustVoxel pada server Minecraft khusus milik saya sendiri yang berjalan di Dell Micro PC ringkas yang saya gunakan kembali.
+
+Perangkat keras:
+
+- Dell Micro PC
+- Intel Core i5-10400T, 6 inti dan 12 thread
+- RAM 32 GiB
+- SSD NVMe 256 GB
+
+Perangkat keras kelas perusahaan yang mahal tidak diperlukan. Komputer yang digunakan kembali dapat menjadi server Minecraft khusus yang sangat baik, asalkan sumber dayanya cukup untuk penggunaan yang direncanakan.
+
 ## 🚀 Instal JustVoxel
 
 Satu ISO penginstal mendukung kedua edisi JustVoxel.
@@ -139,13 +183,15 @@ Lihat [panduan instalasi](../docs/INSTALLER.md) untuk langkah instalasi, persiap
 
 **Akses publik ke Minecraft.** Buka hanya port permainan Minecraft yang diperlukan pemain Anda, atau gunakan terowongan khusus permainan seperti Playit.gg. Jaga agar administrasi sistem tetap privat.
 
-Biarkan integrasi opsional tetap nonaktif kecuali diperlukan, dan berikan kepada setiap pengguna atau integrasi hanya izin yang dibutuhkan. Selalu perbarui JustVoxel dan komponen Minecraft Anda. Simpan cadangan independen di penyimpanan terpisah dan periksa secara berkala apakah cadangan tersebut dapat dipulihkan.
+Biarkan integrasi opsional tetap nonaktif kecuali diperlukan, dan berikan kepada setiap pengguna atau integrasi hanya izin yang dibutuhkan. Selalu perbarui JustVoxel dan komponen Minecraft Anda.
+
+Untuk melindungi data dengan lebih baik, atur JustVoxel agar menyimpan cadangan di perangkat penyimpanan terpisah, seperti drive tambahan, penyimpanan USB, atau folder bersama SMB/NFS di jaringan. Periksa secara berkala apakah cadangan Anda dapat dipulihkan.
 
 Lihat [kebijakan keamanan](../SECURITY.md), [panduan antarmuka web](../docs/WEBUI.md), dan [panduan jaringan](../docs/NETWORKING.md).
 
 ## 🏠 Mengutamakan Minecraft, tetap bisa menjalankan layanan lain
 
-JustVoxel dibuat dan didukung terutama sebagai sistem siap pakai untuk server Minecraft. Sistem dasarnya tetap berupa **server AlmaLinux 10 bootc standar dengan Podman, Quadlet, systemd, SSH, NetworkManager, dan alat administrasi Linux standar**.
+JustVoxel dibuat dan didukung terutama sebagai sistem siap pakai untuk server Minecraft. Sistem dasarnya tetap berupa **server AlmaLinux OS 10 bootc standar dengan Podman, Quadlet, systemd, SSH, NetworkManager, dan alat administrasi Linux standar**.
 
 Pengguna tingkat lanjut dapat memanfaatkan mesin yang sama sebagai server rumahan serbaguna dan menjalankan kontainer tambahan bersama Minecraft.
 
@@ -386,7 +432,7 @@ WebUI yang diakses melalui peramban berjalan tanpa hak istimewa. Perubahan yang 
 
 ## 🔄 Pembaruan sistem terpisah dari pembaruan Minecraft
 
-JustVoxel dibangun di atas Home Server Base 10 / AlmaLinux 10 dan dikelola melalui citra sistem.
+JustVoxel dibangun di atas Home Server Base 10 / AlmaLinux OS 10 dan dikelola melalui citra sistem.
 
 Pembaruan sistem operasi ditangani secara terpisah dari perubahan versi Minecraft, perangkat lunak server, plugin, mod, dan pembaruan kontainer.
 

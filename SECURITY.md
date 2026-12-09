@@ -16,7 +16,8 @@ Use current official stable appliance images in production.
 
 - Administer JustVoxel from trusted devices on a trusted local network or an encrypted private network with restricted access. The default WebUI uses unencrypted HTTP. Never expose TCP port `8099` directly to the public Internet.
 - For public Minecraft gameplay, expose only the required game ports or use a dedicated game tunnel. Keep administration private.
-- Enable optional integrations only as needed and grant the minimum permissions required. Keep JustVoxel and Minecraft components updated. Keep independent backups on separate storage and periodically verify that they can be restored.
+- Enable optional integrations only as needed and grant the minimum permissions required. Keep JustVoxel and Minecraft components updated.
+- For better data protection, configure JustVoxel backups to use a separate storage device, such as a secondary drive, USB storage, or an SMB/NFS network share. Periodically verify that you can restore your backups.
 
 ## Report a vulnerability
 

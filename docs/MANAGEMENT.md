@@ -2,7 +2,7 @@
 
 JustVoxel is designed to be easy to operate as an appliance without hiding the underlying Linux system from administrators who want direct control.
 
-The management interfaces are layers over the same AlmaLinux 10 bootc host and Minecraft runtime. None of them turns JustVoxel into a closed control plane.
+The management interfaces are layers over the same AlmaLinux OS 10 bootc host and Minecraft runtime. None of them turns JustVoxel into a closed control plane.
 
 ## Management surfaces
 
@@ -24,7 +24,7 @@ mJust --------/
                                                          |
                               systemd / Podman / bootc / NetworkManager / firewalld
                                                          |
-                                              AlmaLinux 10 bootc host
+                                              AlmaLinux OS 10 bootc host
 ```
 
 The Management API and Agent are the authoritative appliance-management layer
