@@ -96,7 +96,8 @@ class HWSPackageComposition(unittest.TestCase):
         self.assertIn("if (busy || !snapshot?.hws || !snapshot.display_available) return", hardware)
         self.assertIn("apply.disabled = busy || !available", hardware)
         app = (static / "app.js").read_text()
-        self.assertIn("firmwareButton.disabled = !firmwareAvailable", app)
+        self.assertIn("const disabled = !firmwareAvailable;", app)
+        self.assertIn("if (firmwareButton.disabled !== disabled) firmwareButton.disabled = disabled;", app)
         backend = ROOT / "management/cmd/justvoxel-management-agent"
         self.assertIn('if variant != "justvoxel-hws"', (backend / "ups.go").read_text())
         self.assertIn("if !status.DisplayAvailable", (backend / "system_hardware.go").read_text())
