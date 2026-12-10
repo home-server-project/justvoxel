@@ -307,6 +307,36 @@ test('search changes the view only and the complete retained report is identical
   h.close();
 });
 
+test('disabled Velocity keeps a neutral badge, native details, and a copyable journal', async () => {
+  const h = harness('velocity');
+  await h.inventory([{id: 'velocity'}]);
+  assert.equal(h.requests.at(-1).url, '/api/system/workspace/runtime/velocity');
+  const unit = 'justvoxel-velocity.service';
+  const entries = [entry('a', 'Previous Velocity journal entry')];
+  await h.answer({
+    timestamp: stamp,
+    service: {
+      id: 'velocity', state: 'disabled',
+      metadata: {unit, load_state: 'not-found', active_state: 'inactive', sub_state: 'dead'},
+    },
+    journal: {entries, cursor: 'a'},
+  });
+  const badge = h.byClass('badge');
+  assert.equal(badge.textContent, 'Disabled');
+  assert.equal(badge.dataset.runtimeState, 'disabled');
+  assert.equal(badge.className, 'badge');
+  assert.doesNotMatch(css, /\[data-runtime-state=["']?disabled\b/);
+  const details = h.element('details').all().filter(node => node.tag === 'dd').map(node => node.textContent);
+  for (const value of [unit, 'not-found', 'inactive', 'dead']) assert.ok(details.includes(value), value);
+  assert.match(h.messages, /Previous Velocity journal entry/);
+  await h.button('Copy').fire('click');
+  h.button('Download').fire('click');
+  assert.equal(await h.downloads[0].text(), h.copied[0]);
+  assert.match(h.copied[0], /: Disabled\n/);
+  assert.match(h.copied[0], /not-found[\s\S]*Previous Velocity journal entry/);
+  h.close();
+});
+
 test('groups the complete inventory in display order with local service and software icons', async () => {
   const h = harness(first);
   const service = (id, name = id) => ({id, name, state: 'stopped'});
@@ -350,6 +380,23 @@ test('groups the complete inventory in display order with local service and soft
   assert.equal(h.selector.title, '123 · Fabric');
   assert.equal(h.byClass('runtime-service-value').children[0].src, '/static/server-software/fabric.svg');
   assert.equal(h.selections.minecraft, 'jv-saved01');
+  h.close();
+});
+
+test('uses the white Tailscale icon styling in the Runtime dropdown and selected value', async () => {
+  const h = harness('netbird');
+  await h.inventory([{id: 'netbird', name: 'NetBird'}, {id: 'tailscale', name: 'Tailscale'}]);
+  const option = h.options.find(option => option.dataset.serviceId === 'tailscale');
+  h.selectService('tailscale');
+
+  const asset = '/static/provider-icons/tailscale.svg';
+  for (const icon of [option.children[0], h.byClass('runtime-service-value').children[0]]) {
+    assert.equal(icon.tag, 'img');
+    assert.equal(icon.src, asset);
+    assert.ok(icon.classList.contains('runtime-service-icon'));
+    assert.ok(icon.classList.contains('server-selector-icon'));
+  }
+  assert.ok(css.includes(`.runtime-service-icon[src="${asset}"]{background:#fff;border-radius:4px}`));
   h.close();
 });
 
@@ -614,7 +661,7 @@ test('all supported catalogs contain the Runtime presentation keys', () => {
   keys.push('runtime.view_logs', 'runtime.health_warning', 'runtime.invalid_request');
   const locales = fs.readdirSync(path.join(source, 'locales'));
   assert.equal(locales.length, 21);
-  keys.push('ui.d677190e0a99', 'ui.d9d8bd931a78');
+  keys.push('ui.d677190e0a99', 'ui.d9d8bd931a78', 'ui.75081b593d15');
   for (const locale of locales) {
     const messages = catalog(locale);
     for (const key of keys) {

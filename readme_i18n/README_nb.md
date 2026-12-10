@@ -130,9 +130,11 @@ Begge utgavene bruker det samme JustVoxel-kontrollsenteret, samme Management API
 
 ## ⚙️ Systemkrav
 
-JustVoxel er laget for å kjøre på alt fra gjenbrukte PC-er og mini-PC-er til dedikerte servere og virtuelle maskiner.
+JustVoxel er laget for å kjøre på alt fra gjenbrukte stasjonære PC-er, bærbare PC-er og mini-PC-er til dedikerte servere og virtuelle maskiner.
 
 Det faktiske ressursbehovet avhenger av Minecraft-utgaven, størrelsen på verdenen, antallet aktive spillere, programtillegg, modder, synsavstand og hvor mange Minecraft-servere som kjører samtidig.
+
+Lagringsbehovet avhenger av størrelsen på verdenene, hvilke modder og programtillegg som er installert, antallet Minecraft-instanser, hvor lenge sikkerhetskopiene beholdes, og oppdateringer av operativsystemet. Ekstra lagringsplass kan settes opp separat for Minecraft-data og sikkerhetskopier.
 
 | Komponent | Anbefalt utgangspunkt |
 | --- | --- |
@@ -140,9 +142,7 @@ Det faktiske ressursbehovet avhenger av Minecraft-utgaven, størrelsen på verde
 | Oppstartsmodus | UEFI |
 | CPU | 4 CPU-tråder eller vCPU-er |
 | RAM | 8 GiB til å begynne med, 12–16 GiB anbefales for ekstra kapasitet |
-| Lagring for VM | 40 GiB eller mer |
-| Fysisk systemdisk | 64 GB eller mer |
-| Felles lagring for operativsystem og Minecraft | SSD/NVMe på minst 128 GB anbefales |
+| Lagring (VM/HWS) | 32 GiB eller mer, SSD/NVMe anbefales |
 | Nettverk | Internett-tilgang for installasjon og oppdateringer |
 
 Dette er generelle anbefalinger, ikke strenge minstekrav. En liten Minecraft-verden med få spillere kan kjøre med 4 GiB RAM, men det er ingen garanti for at spillet kjører jevnt. Større verdener, servere med mange modder, flere spillere og flere Minecraft-instanser som kjører samtidig, kan kreve betydelig mer ressurser.

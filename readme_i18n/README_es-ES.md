@@ -130,9 +130,11 @@ Ambas ediciones comparten el centro de control de JustVoxel, la API de gestión,
 
 ## ⚙️ Requisitos del sistema
 
-JustVoxel está diseñado para funcionar en ordenadores y mini PC reutilizados, servidores dedicados y máquinas virtuales.
+JustVoxel está diseñado para funcionar en todo tipo de equipos, desde ordenadores de sobremesa, portátiles y mini PC reutilizados hasta servidores dedicados y máquinas virtuales.
 
 Los recursos necesarios dependen de la edición de Minecraft, el tamaño del mundo, el número de jugadores activos, los plugins, los mods, la distancia de renderizado y cuántos servidores de Minecraft estén en marcha a la vez.
+
+El espacio de almacenamiento necesario depende del tamaño de los mundos, de los mods y plugins instalados, del número de instancias de Minecraft, del tiempo que se guardan las copias de seguridad y de las actualizaciones del sistema operativo. Se puede configurar almacenamiento adicional por separado para los datos de Minecraft y las copias de seguridad.
 
 | Componente | Configuración inicial recomendada |
 | --- | --- |
@@ -140,9 +142,7 @@ Los recursos necesarios dependen de la edición de Minecraft, el tamaño del mun
 | Modo de arranque | UEFI |
 | CPU | 4 hilos de CPU o vCPU |
 | RAM | 8 GiB para empezar, con 12–16 GiB recomendados para tener más margen |
-| Almacenamiento de la máquina virtual | 40 GiB o más |
-| Unidad física del sistema | 64 GB o más |
-| Almacenamiento compartido para el sistema operativo y Minecraft | Se recomienda una unidad SSD/NVMe de 128 GB o más |
+| Almacenamiento (VM/HWS) | 32 GiB o más, se recomienda una unidad SSD/NVMe |
 | Red | Conexión a Internet para instalar y actualizar |
 
 Son recomendaciones generales, no requisitos mínimos estrictos. Un mundo pequeño de Minecraft con unos pocos jugadores puede funcionar con 4 GiB de RAM, aunque no se puede garantizar que el juego vaya fluido. Los mundos más grandes, los servidores con muchos mods, un mayor número de jugadores y varias instancias de Minecraft en marcha a la vez pueden necesitar bastantes más recursos.

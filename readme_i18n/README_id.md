@@ -130,9 +130,11 @@ Kedua edisi menggunakan Pusat Kontrol JustVoxel, Management API, alur kerja Mine
 
 ## ⚙️ Persyaratan sistem
 
-JustVoxel dirancang untuk berjalan di berbagai perangkat, mulai dari PC yang digunakan kembali dan mini PC hingga server khusus dan mesin virtual.
+JustVoxel dirancang untuk berjalan di berbagai sistem, mulai dari PC, laptop, dan mini PC yang dimanfaatkan kembali hingga server khusus dan mesin virtual.
 
 Kebutuhan sumber daya bergantung pada edisi Minecraft, ukuran dunia, jumlah pemain aktif, plugin, mod, jarak pandang, dan jumlah server Minecraft yang berjalan bersamaan.
+
+Kebutuhan ruang penyimpanan bergantung pada ukuran dunia, mod dan plugin yang terpasang, jumlah instans Minecraft, lama penyimpanan cadangan, serta pembaruan sistem operasi. Penyimpanan tambahan dapat dikonfigurasi secara terpisah untuk data Minecraft dan cadangan.
 
 | Komponen | Rekomendasi awal |
 | --- | --- |
@@ -140,9 +142,7 @@ Kebutuhan sumber daya bergantung pada edisi Minecraft, ukuran dunia, jumlah pema
 | Mode boot | UEFI |
 | CPU | 4 thread CPU atau vCPU |
 | RAM | 8 GiB untuk memulai, disarankan 12–16 GiB untuk kapasitas tambahan |
-| Penyimpanan mesin virtual | 40 GiB atau lebih |
-| Drive sistem fisik | 64 GB atau lebih |
-| Penyimpanan bersama untuk sistem operasi dan Minecraft | Disarankan SSD/NVMe 128 GB atau lebih |
+| Penyimpanan (VM/HWS) | 32 GiB atau lebih, disarankan menggunakan SSD/NVMe |
 | Jaringan | Akses internet untuk instalasi dan pembaruan |
 
 Ini adalah rekomendasi umum, bukan persyaratan minimum yang mutlak. Dunia Minecraft kecil dengan sedikit pemain mungkin dapat berjalan dengan RAM 4 GiB, tetapi kelancaran permainan tidak terjamin. Dunia yang lebih besar, server dengan banyak mod, pemain yang lebih banyak, dan beberapa instans Minecraft yang berjalan bersamaan mungkin memerlukan jauh lebih banyak sumber daya.

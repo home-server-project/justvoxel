@@ -42,9 +42,20 @@ function page(hardware, ups, {systemActions = false, development = false, interc
   }
   node('[data-system-actions-csrf]').value = 'csrf-token';
   const requests = [];
+  const timers = new Map();
+  const redirects = [];
+  let nextTimer = 0;
   const context = vm.createContext({
-    URLSearchParams, controlCenter: node('[data-control-center]'),
-    window: {location: {assign() {}}},
+    AbortController, URLSearchParams, controlCenter: node('[data-control-center]'),
+    window: {
+      location: {assign(path) { redirects.push(path); }},
+      setTimeout(callback, delay) {
+        const id = ++nextTimer;
+        timers.set(id, {callback, delay});
+        return id;
+      },
+      clearTimeout(id) { timers.delete(id); },
+    },
     document: {querySelector: selector => selector === "[data-development-profile]" && !development ? null : node(selector), createElement: () => new Element(), addEventListener() {}},
     fetch: async (url, options = {}) => {
       requests.push({url, options});
@@ -61,7 +72,14 @@ function page(hardware, ups, {systemActions = false, development = false, interc
   if (systemActions) vm.runInContext(powerSource, context);
   vm.runInContext(source, context);
   return {
-    node, requests,
+    node, requests, timers, redirects,
+    async runRetry() {
+      assert.deepEqual([...timers.values()].map(timer => timer.delay), [5000]);
+      const [id, {callback}] = timers.entries().next().value;
+      timers.delete(id);
+      callback();
+      await settle();
+    },
     setHardware(value) { currentHardware = value; },
     posts() { return requests.filter(r => r.options.method === 'POST').map(r => new URLSearchParams(r.options.body)); },
     actions() { return this.posts().map(body => body.get('action')); },
@@ -314,6 +332,8 @@ const assertPowerAvailable = p => {
   }
 };
 const capabilityRequests = p => p.requests.filter(r => ['/api/system-actions', '/api/system-hardware', '/api/ups'].includes(r.url)).map(r => r.url);
+const powerRequests = p => p.requests.filter(r => r.url === '/api/system-actions' && r.options.method === 'GET');
+const hardwareRequests = p => capabilityRequests(p).filter(url => url !== '/api/system-actions');
 const repeatMenu = async p => {
   for (let i = 0; i < 3; i++) { await p.open(); await p.close(); }
   await p.open();
@@ -333,7 +353,7 @@ test('template starts with available power actions and hidden dynamic controls w
   assert.doesNotMatch(css, /\.control-power-actions[^{}]*\{[^}]*visibility\s*:\s*hidden/);
 });
 
-test('initial discovery keeps power available in either completion order, including failures, without menu retries', async () => {
+test('initial discovery keeps power available in either completion order, including failures, without overlapping requests', async () => {
   for (const first of ['/api/system-actions', '/api/system-hardware']) {
     for (const failed of [null, '/api/system-actions', '/api/system-hardware']) {
       const pending = {'/api/system-actions': deferred(), '/api/system-hardware': deferred()};
@@ -354,6 +374,7 @@ test('initial discovery keeps power available in either completion order, includ
       assertPowerAvailable(p);
       const display = p.node('[data-display-open]');
       const firmware = p.node('[data-system-action="firmware-reboot"]');
+      const warning = p.node('[data-system-action-error]');
       assert.equal(display.hidden, failed === '/api/system-hardware');
       assert.equal(firmware.hidden, failed === '/api/system-actions');
       assert.equal(firmware.disabled, failed === '/api/system-actions');
@@ -363,12 +384,13 @@ test('initial discovery keeps power available in either completion order, includ
         ? ['/api/system-actions', '/api/system-hardware']
         : ['/api/system-actions', '/api/system-hardware', '/api/ups']);
       // Detect even a temporary hide/reveal or disable/enable on menu toggle.
-      for (const [element, property] of [[firmware, 'hidden'], [firmware, 'disabled'], [display, 'hidden']]) {
+      for (const [element, property] of [[firmware, 'hidden'], [firmware, 'disabled'], [display, 'hidden'], [warning, 'hidden']]) {
         const value = element[property];
         Object.defineProperty(element, property, {get: () => value, set: () => assert.fail(`menu changed ${property}`)});
       }
+      await p.close();
       await repeatMenu(p);
-      assert.deepEqual(capabilityRequests(p), requests);
+      assert.deepEqual(capabilityRequests(p), requests.concat(Array(4).fill('/api/system-actions')));
       assertPowerAvailable(p);
     }
   }
@@ -383,10 +405,151 @@ test('VM and unsupported capabilities remain hidden after initial discovery and 
     const requests = capabilityRequests(p);
     assert.deepEqual(requests, hardware.hws ? ['/api/system-actions', '/api/system-hardware', '/api/ups'] : ['/api/system-actions', '/api/system-hardware']);
     await repeatMenu(p);
-    assert.deepEqual(capabilityRequests(p), requests);
+    assert.deepEqual(capabilityRequests(p), requests.concat(Array(4).fill('/api/system-actions')));
     assert.equal(p.node('[data-display-open]').hidden, true);
     assert.equal(p.node('[data-system-action="firmware-reboot"]').hidden, true);
     assertPowerAvailable(p);
+  }
+});
+
+test('opening refreshes a startup failure and retries every five seconds until recovery', async () => {
+  let pending = deferred();
+  const p = page(hws, null, {systemActions: true, intercept: url => url === '/api/system-actions' ? pending.promise : undefined});
+  const warning = p.node('[data-system-action-error]');
+  assert.equal(powerRequests(p).length, 1);
+  pending.reject(new Error('unavailable'));
+  await settle();
+  assert.equal(warning.hidden, false);
+  assert.equal(p.timers.size, 0);
+
+  pending = deferred();
+  await p.open();
+  assert.equal(powerRequests(p).length, 2);
+  assert.equal(warning.hidden, false);
+  assertPowerAvailable(p);
+  pending.resolve({ok: false, status: 502});
+  await settle();
+  await p.node('[data-control-center]').emit('toggle');
+  assert.equal(powerRequests(p).length, 2);
+
+  pending = deferred();
+  await p.runRetry();
+  assert.equal(powerRequests(p).length, 3);
+  assert.equal(warning.hidden, false);
+  assert.equal(p.timers.size, 0);
+  await p.node('[data-control-center]').emit('toggle');
+  assert.equal(powerRequests(p).length, 3);
+  pending.reject(new Error('unavailable'));
+  await settle();
+
+  pending = deferred();
+  await p.runRetry();
+  assert.equal(powerRequests(p).length, 4);
+  pending.resolve({ok: true, json: async () => ({variant: 'hws', firmware: {available: true}})});
+  await settle();
+  assert.equal(warning.hidden, true);
+  assert.equal(p.node('[data-system-action="firmware-reboot"]').hidden, false);
+  assert.equal(p.timers.size, 0);
+  assertPowerAvailable(p);
+});
+
+test('closing cancels the scheduled retry and reopening fetches immediately', async () => {
+  let fail = false;
+  const p = page(hws, null, {
+    systemActions: true,
+    intercept: url => url === '/api/system-actions' && fail ? Promise.resolve({ok: false, status: 502}) : undefined,
+  });
+  await settle();
+  fail = true;
+  await p.open();
+  assert.deepEqual([...p.timers.values()].map(timer => timer.delay), [5000]);
+  await p.close();
+  assert.equal(p.timers.size, 0);
+  assert.equal(powerRequests(p).length, 2);
+  fail = false;
+  await p.open();
+  assert.equal(powerRequests(p).length, 3);
+  assert.equal(p.node('[data-system-action-error]').hidden, true);
+  assert.equal(p.timers.size, 0);
+});
+
+test('reopening during cancellation waits for the old request and ignores its stale body', async () => {
+  const oldBody = deferred();
+  const fresh = deferred();
+  let interceptPower;
+  const p = page(hws, null, {
+    systemActions: true,
+    intercept: url => url === '/api/system-actions' ? interceptPower : undefined,
+  });
+  await settle();
+  interceptPower = Promise.resolve({ok: true, json: () => oldBody.promise});
+  await p.open();
+  const firmware = p.node('[data-system-action="firmware-reboot"]');
+  const [, refresh] = powerRequests(p);
+  assert.equal(firmware.hidden, false);
+
+  await p.close();
+  assert.equal(refresh.options.signal.aborted, true);
+  interceptPower = fresh.promise;
+  await p.open();
+  assert.equal(powerRequests(p).length, 2);
+  oldBody.resolve({variant: 'vm'});
+  await settle();
+  assert.equal(powerRequests(p).length, 3);
+  assert.equal(firmware.hidden, false);
+  assert.equal(firmware.disabled, false);
+  await p.node('[data-control-center]').emit('toggle');
+  assert.equal(powerRequests(p).length, 3);
+  fresh.resolve({ok: true, json: async () => ({variant: 'vm'})});
+  await settle();
+  assert.equal(firmware.hidden, true);
+  assert.equal(firmware.disabled, true);
+});
+
+test('a failed refresh keeps the last firmware state including Development visibility', async () => {
+  for (const development of [false, true]) {
+    let interceptPower;
+    const p = page(hws, null, {
+      systemActions: true, development,
+      intercept: url => url === '/api/system-actions' ? interceptPower : undefined,
+    });
+    await settle();
+    const firmware = p.node('[data-system-action="firmware-reboot"]');
+    interceptPower = Promise.resolve({ok: false, status: 502});
+    await p.open();
+    assert.equal(firmware.hidden, false);
+    assert.equal(firmware.disabled, false);
+    assertPowerAvailable(p);
+
+    const pending = deferred();
+    interceptPower = pending.promise;
+    await p.runRetry();
+    assert.equal(firmware.hidden, false);
+    assert.equal(firmware.disabled, false);
+    pending.resolve({ok: true, json: async () => ({variant: 'hws', firmware: {available: false}})});
+    await settle();
+    assert.equal(firmware.hidden, !development);
+    assert.equal(firmware.disabled, true);
+    assert.equal(p.node('[data-system-action-error]').hidden, true);
+  }
+});
+
+test('authorization responses retain redirect and close behavior without scheduling retries', async () => {
+  for (const status of [401, 403]) {
+    let response;
+    const p = page(hws, null, {
+      systemActions: true,
+      intercept: url => url === '/api/system-actions' ? response : undefined,
+    });
+    await settle();
+    response = Promise.resolve({ok: false, status: 502});
+    await p.open();
+    response = Promise.resolve({ok: false, status});
+    await p.runRetry();
+    assert.equal(p.node('[data-control-center]').open, status === 401);
+    assert.deepEqual(p.redirects, status === 401 ? ['/login'] : []);
+    assert.equal(p.timers.size, 0);
+    assert.equal(powerRequests(p).length, 3);
   }
 });
 
@@ -407,7 +570,7 @@ test('initial battery and UPS indicators survive menu toggles without clearing o
     indicators.append = () => assert.fail('menu rebuilt indicators');
     await repeatMenu(p);
     children.forEach((child, i) => assert.equal(indicators.children[i], child));
-    assert.deepEqual(capabilityRequests(p), ['/api/system-actions', '/api/system-hardware', '/api/ups']);
+    assert.deepEqual(hardwareRequests(p), ['/api/system-hardware', '/api/ups']);
     assertPowerAvailable(p);
   }
 });
@@ -416,7 +579,7 @@ test('Display popup performs a fresh authoritative hardware read each time', asy
   const p = page(hws, null, {systemActions:true});
   await settle();
   await repeatMenu(p);
-  assert.deepEqual(capabilityRequests(p), ['/api/system-actions', '/api/system-hardware', '/api/ups']);
+  assert.deepEqual(hardwareRequests(p), ['/api/system-hardware', '/api/ups']);
   p.setHardware({...hws, lid_ignored:true});
   await p.popup();
   assert.equal(p.node('[data-lid-ignore]').checked, true);
@@ -424,6 +587,6 @@ test('Display popup performs a fresh authoritative hardware read each time', asy
   p.setHardware({...hws, lid_ignored:false});
   await p.popup();
   assert.equal(p.node('[data-lid-ignore]').checked, false);
-  assert.deepEqual(capabilityRequests(p), ['/api/system-actions', '/api/system-hardware', '/api/ups', '/api/system-hardware', '/api/system-hardware']);
+  assert.deepEqual(hardwareRequests(p), ['/api/system-hardware', '/api/ups', '/api/system-hardware', '/api/system-hardware']);
   assert.deepEqual(p.actions(), []);
 });

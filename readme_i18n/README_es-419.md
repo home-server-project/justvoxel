@@ -130,9 +130,11 @@ Ambas ediciones comparten el centro de control de JustVoxel, la API de administr
 
 ## ⚙️ Requisitos del sistema
 
-JustVoxel está diseñado para funcionar en todo tipo de equipos, desde computadoras reutilizadas y mini PC hasta servidores dedicados y máquinas virtuales.
+JustVoxel está diseñado para funcionar en todo tipo de equipos, desde computadoras de escritorio, laptops y mini PC reutilizadas hasta servidores dedicados y máquinas virtuales.
 
 Los recursos necesarios dependen de la edición de Minecraft, el tamaño del mundo, la cantidad de jugadores activos, los plugins, los mods, la distancia de renderizado y cuántos servidores de Minecraft estén activos al mismo tiempo.
+
+El espacio de almacenamiento necesario depende del tamaño de los mundos, de los mods y plugins instalados, de la cantidad de instancias de Minecraft, de cuánto tiempo se conservan las copias de seguridad y de las actualizaciones del sistema operativo. Se puede configurar almacenamiento adicional por separado para los datos de Minecraft y las copias de seguridad.
 
 | Componente | Punto de partida recomendado |
 | --- | --- |
@@ -140,9 +142,7 @@ Los recursos necesarios dependen de la edición de Minecraft, el tamaño del mun
 | Modo de arranque | UEFI |
 | CPU | 4 hilos de CPU o vCPU |
 | RAM | 8 GiB para empezar, con 12–16 GiB recomendados para contar con más margen |
-| Almacenamiento de la VM | 40 GiB o más |
-| Unidad física del sistema | 64 GB o más |
-| Almacenamiento compartido para el sistema operativo y Minecraft | Se recomienda una unidad SSD/NVMe de 128 GB o más |
+| Almacenamiento (VM/HWS) | 32 GiB o más, se recomienda una unidad SSD/NVMe |
 | Red | Acceso a Internet para instalar y actualizar |
 
 Son recomendaciones generales, no requisitos mínimos estrictos. Un mundo pequeño de Minecraft con pocos jugadores puede funcionar con 4 GiB de RAM, aunque no se puede garantizar que el juego sea fluido. Los mundos más grandes, los servidores con muchos mods, una mayor cantidad de jugadores y varias instancias de Minecraft activas al mismo tiempo pueden requerir muchos más recursos.
