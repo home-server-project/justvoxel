@@ -18,18 +18,18 @@ See [Issue classification and triage](README-DEV.md#issue-classification-and-tri
 ## Submit a change
 
 Open pull requests to upstream JustVoxel against the upstream `testing` branch.
-Official upstream stable promotion follows the existing protected branch and
-release process. Independent forks set their own branch and release policies.
-See [stable promotion](README-DEV.md#stable-promotion).
+Independent forks can choose their own development and release workflows.
+See the [upstream development workflow](README-DEV.md#upstream-development-workflow)
+for how maintainers integrate and validate changes.
 
-Prefer descriptive commit subjects using the lightweight
-[commit message conventions](README-DEV.md#commit-message-conventions) in the
-[developer guide](README-DEV.md). Existing descriptive subjects remain supported.
+Keep each commit focused on one purpose. Prefer descriptive subjects using the
+lightweight [commit message conventions](README-DEV.md#commit-message-conventions).
+Existing descriptive subjects remain supported.
 
 Run the automated tests relevant to your change. For changes that affect
 appliance runtime, have a human validate the behavior on a development or
-testing image using a VM or physical appliance. Documentation-only changes do
-not require appliance runtime testing.
+testing image using a VM or physical appliance. Documentation-only changes can
+skip appliance runtime testing and image builds.
 
 ## Project guidance
 

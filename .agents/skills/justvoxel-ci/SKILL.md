@@ -21,18 +21,20 @@ Make CI truthful, minimal, deterministic, and easy to diagnose.
 - Preserve established image signing and verification.
 - Reuse existing build logic when that reduces real duplication; do not create a parallel validation framework.
 - Keep PR/source checks, testing image builds, stable image builds, and human runtime acceptance conceptually separate.
-- When stable CI is implemented or changed, prefer promotion of reviewed testing source plus a scheduled rebuild of the current stable source rather than fake commits.
+- Preserve Stable builds on applicable pushes to `main`, manual dispatch, and automatic dispatch from successful Home Server Base 10 Stable builds. Do not introduce a separate JustVoxel schedule or fake commits to trigger rebuilds.
 - Do not use release/promotion workflows as a place to patch product code.
 
 ## Promotion Protection
 
 - Use `testing -> pull request -> main` as the production/stable promotion path.
 - Require the pull request to originate from this repository's `testing` branch.
-- Require the `promotion` status check to pass before `main` can update.
+- Require the `promotion` status check to pass before `main` can update. This check validates the source branch, not image or runtime acceptance.
+- Verify successful Testing VM/HWS builds and applicable human runtime acceptance before promoting runtime-affecting changes.
+- Use a merge commit for `testing` to `main` promotion to preserve ancestry for the existing synchronization workflow.
 - Preserve the repository ruleset `Protect main`.
 - Never bypass, disable, weaken, or rewrite that protection while troubleshooting CI.
 - Require explicit human approval for any repository-protection settings change.
-- Repair CI failures on `testing` or another explicitly approved development branch, never by directly patching `main`.
+- Repair isolated, low-risk CI failures on `testing`. Major CI reworks require an explicitly approved temporary development branch and a reviewed PR to `testing`. Never patch `main` directly.
 
 ## Avoid Duplicate Validation
 

@@ -130,9 +130,12 @@ Investigate an AVC and prove its relevance before proposing policy or labeling c
 
 ## Branch and release model
 
-Active integration development happens on `testing`.
-
-Short-lived development branches are allowed when the human explicitly selects or creates them for a task. Do not silently switch branches or create a branch on your own.
+Keep `testing` usable as the shared integration branch. Routine maintenance can
+land as reviewed direct commits or through an optional PR to `testing`, with
+relevant verification and human approval. Major development requires a
+temporary branch based on current `testing` and a validated PR back to
+`testing`. Choose the branch by regression risk. If uncertain, propose a
+separate branch. See the [upstream development workflow](README-DEV.md#upstream-development-workflow) for scope and validation.
 
 Before editing, inspect:
 
@@ -140,17 +143,22 @@ Before editing, inspect:
 - `git branch --show-current`
 - `git log -1 --oneline --decorate`
 
-Normal Codex scope is `testing` or an explicitly selected development branch.
+The human approves the scope and explicitly authorizes branch creation and
+switching. Work on `testing` or the development branch selected for the task.
 
 `main` is a protected promotion branch. Normal Codex and source work never modifies it directly.
-The only normal source promotion is `testing` -> PR -> `main` within this repository.
+The only source promotion path is `testing` -> PR -> `main` within this repository.
+Use a merge commit to preserve the ancestry required by `sync-testing-after-main`.
 The **Protect main** ruleset requires a pull request and a passing `promotion` check.
 Direct pushes, force pushes, branch deletion, and promotion PRs from other branches or forks are invalid.
 Weakening or bypassing these protections requires explicit human approval.
 
-Promotion is human-controlled. The intended release flow is development branch ->
-PR to `testing` -> testing image -> human runtime/VM acceptance -> PR from
-`testing` to `main` -> stable image from the validated `main` revision. The stable workflow builds both products on main pushes, manual main dispatch, and Saturdays at 08:00 UTC. It builds the common layer locally and prepares the verified stable Management Agent package.
+Promotion is human-controlled. Verify the revision using the
+[stable promotion criteria](README-DEV.md#stable-promotion). Stable builds both
+products from validated `main` after applicable pushes following protected
+promotion, manual dispatch on `main`, or automatic dispatch from a successful
+Home Server Base 10 Stable build. It builds the common layer locally and
+prepares the verified stable Management Agent package.
 
 Codex must not merge, promote, tag, publish a release, or modify a stable branch unless the human explicitly authorizes that exact action.
 

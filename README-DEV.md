@@ -1,6 +1,6 @@
 # JustVoxel developer guide
 
-This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Upstream development takes place on `testing`. Reviewed changes reach `main` after appliance validation.
+This repository contains the shared appliance source, build definitions, documentation, and final JustVoxel VM and HWS images. Upstream development integrates on `testing`. Reviewed changes reach `main` through [protected promotion](#stable-promotion).
 
 For installation and a product overview, see the [JustVoxel README](README.md).
 
@@ -170,20 +170,11 @@ All contributions, whether developed manually or with AI assistance, are subject
 
 ### JustVoxel development workflow
 
-The following diagram illustrates how JustVoxel is actively developed and maintained. It is not a mandatory development methodology for external contributors.
-
-```mermaid
-flowchart TB
-    research["Research & propose<br/>Understand the existing implementation"]
-    approval["Human approval<br/>Define the permitted scope"]
-    implementation["Implementation<br/>Human developer or AI coding agent"]
-    verification["Independent verification<br/>Review changes and run relevant tests"]
-    submit["Commit & push<br/>Submit reviewed changes"]
-    build["Build<br/>Local infrastructure or GitHub Actions"]
-    runtime["Real appliance testing<br/>Validate actual runtime behavior"]
-
-    research --> approval --> implementation --> verification --> submit --> build --> runtime
-```
+Research the change, get human approval for its scope, and have the
+implementation independently reviewed and verified. Follow the
+[upstream development workflow](#upstream-development-workflow) for branch
+selection and integration. External contributors can choose how they work
+before [submitting a change](CONTRIBUTING.md#submit-a-change).
 
 ## Image composition
 
@@ -292,9 +283,35 @@ Local development can include source testing, building appliance images, and tes
 
 Developers can use GitHub forks, branches, and GitHub Actions for their own development, builds, and testing. The existing workflows can be adapted to individual projects and environments.
 
-Contributions to upstream JustVoxel should be submitted through pull requests targeting the upstream testing branch. Applicable source changes trigger source checks and Development image validation in GitHub Actions without publishing images.
+External contributors submit pull requests targeting upstream `testing`.
+Applicable PRs to `testing` run existing source checks and Development image
+validation in GitHub Actions without publishing images.
 
 Documentation-only changes covered by the workflow path filters do not trigger an automatic Development image build.
+
+### Upstream development workflow
+
+Keep `testing` usable as the shared integration branch. Choose the branch based
+on regression risk regardless of diff size. If uncertain, propose a separate
+branch.
+
+- **Routine maintenance** includes small, contained, low-risk fixes and
+  improvements, plus documentation and translation corrections. Maintainers
+  can use reviewed direct commits to `testing` or an optional PR to `testing`.
+  Both paths require relevant verification and human approval.
+- **Major development** includes substantial new features, major reworks of
+  existing working functionality, architectural changes, and high-risk changes
+  involving persistent state, storage, backup, restore, recovery,
+  authentication, or security boundaries. Start a temporary branch from current
+  `testing` with a descriptive name such as `feat/name` or `rework/name`. Run
+  relevant source tests, local or CI image builds, and applicable runtime
+  validation before merging a PR to `testing`. Incorporate intervening `testing`
+  changes and revalidate affected functionality before merging. Delete the
+  temporary branch after successful integration with human approval.
+
+Scope approval, branch creation and switching, commits, pushes, merges, and
+promotion remain human-controlled. The existing requirements for protected
+functionality and security apply to both paths.
 
 ### Official upstream build channels
 
@@ -302,7 +319,12 @@ Documentation-only changes covered by the workflow path filters do not trigger a
 | --- | --- | --- | --- |
 | Development | Full WebUI showcase and development integration testing | Manual dispatch from `testing` for publication | `justvoxel-dev:testing` |
 | Testing | Final VM and HWS appliance testing | Manual dispatch from `testing` | `justvoxel-vm:testing`, `justvoxel-hws:testing` |
-| Stable | Official VM and HWS appliance releases | Validated `main` revision | `justvoxel-vm:stable`, `justvoxel-hws:stable` |
+| Stable | Official VM and HWS appliance releases | Validated `main` revision after an applicable promotion push, manual dispatch on `main`, or dispatch from a successful Home Server Base 10 Stable build | `justvoxel-vm:stable`, `justvoxel-hws:stable` |
+
+Home Server Base 10 owns the schedule. After a successful Stable build on
+`main`, its `trigger-justvoxel` job dispatches the JustVoxel Stable workflow on
+`main` to rebuild the existing validated source.
+[Home Server Base 10 dispatch job](https://github.com/home-server-project/home-server-base-10/blob/b985645df22c997830ffe0189fd958bae5c81f78/.github/workflows/build-stable.yml#L376-L386)
 
 Development and Testing use Home Server Base 10 stable and share the verified testing-channel Management Agent package. Stable uses its separate verified stable Management Agent package. Official publishing signs and verifies image digests with Cosign.
 
@@ -310,7 +332,20 @@ Development and Testing use Home Server Base 10 stable and share the verified te
 
 These branch protections and release policies govern official upstream JustVoxel releases. Independent forks can choose their own development and release policies.
 
-`testing` is the upstream integration branch. `main` is reserved for stable promotion. After source validation, image validation, and real appliance testing, promote through a pull request from the upstream `testing` branch to `main`. The required `promotion` check rejects promotion from contributor branches and forks. The **Protect main** ruleset requires a pull request and a passing `promotion` check, blocks force pushes and branch deletion, and has no bypass actors.
+Both development paths converge on `testing`. For runtime-affecting changes,
+verify relevant source checks, successful Testing VM and HWS builds for the
+`testing` revision being promoted, and human runtime acceptance in the relevant
+environment. If `testing` advances, revalidate affected changes before
+promotion. Documentation-only changes can skip appliance runtime testing and
+unnecessary image builds.
+
+Promote exclusively through `testing` -> PR -> `main` within this repository.
+Use a merge commit so `sync-testing-after-main` can fast-forward `testing`
+using the preserved ancestry. The **Protect main** ruleset requires a pull
+request and a passing `promotion` check, blocks force pushes and branch
+deletion, and has no bypass actors. The `promotion` check verifies the PR's
+source branch and repository. Image and runtime acceptance require their own
+evidence.
 
 The official Stable workflow publishes and verifies both images under a shared
 `stable-YYYYMMDD-SHORTSHA-RUN_ID-RUN_ATTEMPT` tag and updates the moving
