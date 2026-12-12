@@ -30,6 +30,8 @@ Host health depends on failed system services, system state, basic network/defau
 
 Storage shows the host system/container filesystem reported by `/v1/status`. It does not infer global Minecraft data or backup locations from one server.
 
+If a storage query fails, status reports `Attention needed` and continues showing the available host information. The API returns `null` for unavailable fields in `extended.storage.system`, and `mjust status` displays unavailable capacity as `Unavailable`.
+
 ## Administrator detail
 
 `mjust status --details` prints the same friendly dashboard first, then bounded host details for failed services, system storage, interfaces, routes and resolver state. Additional per-server details include timezone, backup retention, last backup attempt, backup stage and restart requirement, using the public responses already obtained. It does not inspect a fixed Minecraft service or container or expose private instance paths, credentials or image repositories.

@@ -6,9 +6,47 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestMinecraftInstanceRuntimesRequestsIDsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want []string
+	}{
+		{"ordered identities", http.StatusOK, `{"instances":[{"id":"jv-a1b2c3"},{"id":"jv-unconfig"}]}`, []string{"jv-a1b2c3", "jv-unconfig"}},
+		{"empty inventory", http.StatusOK, `{"instances":[]}`, []string{}},
+		{"registry error", http.StatusConflict, `{"error":"Instance runtime operation could not be completed."}`, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{http: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/minecraft/instances/runtime?ids_only=true" ||
+					r.Header.Get("Authorization") != "Bearer session-token" {
+					t.Fatalf("unexpected inventory request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header)}, nil
+			})}}
+			ids, err := client.MinecraftInstanceRuntimes(context.Background(), "session-token")
+			if !reflect.DeepEqual(ids, tc.want) {
+				t.Fatalf("identities = %v, want %v", ids, tc.want)
+			}
+			if tc.code == http.StatusOK {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var responseErr *ResponseError
+				if !errors.As(err, &responseErr) || responseErr.StatusCode != tc.code {
+					t.Fatalf("registry error lost: %v", err)
+				}
+			}
+		})
+	}
+}
 
 func TestIndependentInstanceCreateClientPreservesPartialIdentity(t *testing.T) {
 	for _, partial := range []bool{false, true} {

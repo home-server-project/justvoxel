@@ -20,7 +20,7 @@
 <main class="setup-shell">
 {{end}}
 {{define "minecraft_servers.html"}}
-  {{if .Error}}<p class="notice error workspace-notification" data-notification="error" role="alert">{{ts .Error}}</p>{{end}}
+  {{if .Error}}<p class="notice error workspace-notification" data-notification="error" data-minecraft-inventory-error role="alert">{{ts .Error}}</p>{{end}}
   {{if .Message}}<p class="notice success" role="status">{{ts .Message}}</p>{{end}}
   <section class="minecraft-server-inventory" data-server-csrf="{{.CSRF}}">
   <nav class="minecraft-workspace-tabs minecraft-server-arrange-toolbar" aria-label="{{t "ui.1544743d0f68"}}">

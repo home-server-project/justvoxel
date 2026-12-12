@@ -260,11 +260,11 @@ func (s *minecraftServerSummary) showRuntimeLoop() {
 	s.StateClass, s.CardHealth = "warning", "warning"
 }
 
-func (a *App) minecraftServerInventory(ctx context.Context, session string) ([]minecraftServerSummary, string) {
+func (a *App) minecraftServerInventory(ctx context.Context, session string) ([]minecraftServerSummary, error) {
 	servers := []minecraftServerSummary{}
 	instances, err := a.independentServerInventory(ctx, session)
 	if err != nil {
-		return servers, uiText("ui.5ce56db66e30")
+		return servers, err
 	}
 	loops := runtimeLoopInstances(a.runtimeHealthWarnings(ctx, session))
 	for _, instance := range instances {
@@ -274,7 +274,7 @@ func (a *App) minecraftServerInventory(ctx context.Context, session string) ([]m
 		}
 		servers = append(servers, summary)
 	}
-	return servers, ""
+	return servers, nil
 }
 
 func (a *App) selectedServerSummary(w http.ResponseWriter, r *http.Request, session string) (minecraftServerSummary, bool) {

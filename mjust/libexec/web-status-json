@@ -1,15 +1,54 @@
 #!/usr/bin/bash
 set -euo pipefail
+# The Agent forwards only the collector's fixed diagnostics to the journal.
+exec 3>&2 2>/dev/null
 source /usr/libexec/justvoxel/mjust/common.sh
 source /usr/libexec/justvoxel/mjust/status-lib.sh
 
 metadata=/usr/lib/justvoxel/webui-release.json
 
+storage_diagnostic() {
+    printf 'status host storage %s: %s\n' "$1" "$2" >&3
+}
+
+host_storage_query() {
+    local operation="$1" output rc
+    shift
+    # Mount-only nsenter execs the query in place. Foreground timeout signals
+    # that process directly, keeping both in the Agent's process group.
+    # Four queries at most, with 0.9 seconds each including escalation.
+    if output="$(LC_ALL=C timeout --foreground --kill-after=0.15s 0.75s \
+        nsenter --mount=/proc/1/ns/mnt -- "$@" 3>&- 2>&1)"; then
+        if [[ -n ${output} ]]; then
+            printf '%s' "${output}"
+            return 0
+        fi
+        storage_diagnostic "${operation}" 'invalid output (empty)'
+        return 1
+    else
+        rc=$?
+    fi
+    case "${rc}" in
+        124|137) storage_diagnostic "${operation}" 'query timed out or was killed' ;;
+        *)
+            case "${output}" in
+                'nsenter: reassociate to namespace '*|'nsenter: cannot open '*)
+                    storage_diagnostic "${operation}" 'could not enter PID 1 mount namespace' ;;
+                *) storage_diagnostic "${operation}" "query failed (exit ${rc})" ;;
+            esac ;;
+    esac
+    return 1
+}
+
 # GET /v1/status collects host/appliance facts only.
 web_status() {
     local details="${1:-}" variant ipv4 failed_count system_state health hostname_value
     local host_uptime_s mem_kib network_interface gateway dns_servers default_route
-    local system_source system_mount system_available_kib system_used
+    local system_mount='null' system_available_kib='null' system_used='null'
+    local mount_output df_output df_header df_row mount_details df_details
+    local df_basic_pattern='^[[:blank:]]*(0|[1-9][0-9]*)[[:blank:]]+([0-9]+%)$'
+    local mount_detail_pattern='^/[^[:blank:]]*[[:blank:]]+[^[:blank:]]+[[:blank:]]+[^[:blank:]]+[[:blank:]]+[^[:blank:]]'
+    local df_detail_pattern='^.+[[:blank:]]+[0-9.]+[KMGTPEZYRQ]?[[:blank:]]+[0-9.]+[KMGTPEZYRQ]?[[:blank:]]+-?[0-9.]+[KMGTPEZYRQ]?[[:blank:]]+[0-9]+%[[:blank:]]+/.*$'
     local network_state=healthy storage_state=healthy
     local details_failed='' details_storage='' details_network=''
     local tailscale_value netbird_value webui_version api_version justvoxel_version failed_units_json
@@ -49,14 +88,27 @@ web_status() {
     tailscale_value="$(/usr/libexec/justvoxel/remote-access-status tailscale 2>/dev/null || printf '%s' 'Unavailable')"
     netbird_value="$(/usr/libexec/justvoxel/remote-access-status netbird 2>/dev/null || printf '%s' 'Unavailable')"
 
-    system_source="$(findmnt -n -o SOURCE --target /var 2>/dev/null | head -n1 || true)"
-    system_mount="$(findmnt -n -o TARGET --target /var 2>/dev/null | head -n1 || true)"
-    system_available_kib="$(df -Pk -- /var 2>/dev/null | awk 'NR==2 {print $4}' || true)"
-    system_used="$(df -Pk -- /var 2>/dev/null | awk 'NR==2 {print $5}' || true)"
-    if [[ ! ${system_available_kib} =~ ^[0-9]+$ ]]; then system_available_kib=0; storage_state=problem; fi
-    [[ -n ${system_source} && -n ${system_used} ]] || storage_state=problem
-
-    health="$(jv_status_overall "${failed_count}" "${system_state}" "${network_state}" "${storage_state}")"
+    if mount_output="$(host_storage_query findmnt findmnt --json --list --first-only --output SOURCE,TARGET --target /var)"; then
+        if ! system_mount="$(jq -ces '
+            select(length == 1) | .[0].filesystems | select(type == "array" and length == 1)
+            | .[0] | select((.source | type == "string" and test("\\S"))
+                and (.target | type == "string" and startswith("/")))
+            | {source, mount: .target}' <<<"${mount_output}")"; then
+            storage_diagnostic findmnt 'invalid output'
+            system_mount=null
+        fi
+    fi
+    if df_output="$(host_storage_query df df -k --output=avail,pcent -- /var)"; then
+        df_header=${df_output%%$'\n'*}
+        df_row=${df_output#*$'\n'}
+        if [[ ${df_header} =~ ^[[:blank:]]*Avail[[:blank:]]+Use%$ && ${df_row} =~ ${df_basic_pattern} ]]; then
+            system_available_kib=${BASH_REMATCH[1]}
+            system_used=${BASH_REMATCH[2]}
+        else
+            storage_diagnostic df 'invalid output'
+        fi
+    fi
+    if [[ ${system_mount} == null || ${system_available_kib} == null ]]; then storage_state=problem; fi
 
     webui_version='Unknown'
     api_version='v1'
@@ -75,12 +127,35 @@ web_status() {
 
     if [[ ${details} == --details ]]; then
         details_failed="$(systemctl --failed --type=service --no-pager --full 2>&1 | head -c 16384 || true)"
-        details_storage="$(findmnt --target /var 2>&1 | head -c 8192 || true)"
-        details_storage+=$'\n'"$(df -h /var 2>&1 | head -c 8192 || true)"
+        # Keep the existing human-readable tables. Skip a second read from
+        # a command whose basic query already failed.
+        mount_details=Unavailable
+        df_details=Unavailable
+        if [[ ${system_mount} != null ]] && mount_output="$(host_storage_query findmnt-details findmnt --target /var)"; then
+            if [[ ${mount_output} == 'TARGET '*$'\n/'* && ${mount_output#*$'\n'} != *$'\n'* &&
+                ${mount_output#*$'\n'} =~ ${mount_detail_pattern} ]]; then
+                mount_details=${mount_output:0:8192}
+            else
+                storage_diagnostic findmnt-details 'invalid output'
+            fi
+        fi
+        if [[ ${system_available_kib} != null ]] && df_output="$(host_storage_query df-details df -h /var)"; then
+            df_header=${df_output%%$'\n'*}
+            df_row=${df_output#*$'\n'}
+            if [[ ${df_header} == 'Filesystem '* && ${df_row} != *$'\n'* && ${df_row} =~ ${df_detail_pattern} ]]; then
+                df_details=${df_output:0:8192}
+            else
+                storage_diagnostic df-details 'invalid output'
+            fi
+        fi
+        if [[ ${mount_details} == Unavailable || ${df_details} == Unavailable ]]; then storage_state=problem; fi
+        details_storage="${mount_details}"$'\n'"${df_details}"
         details_network="$(ip -brief address 2>&1 | head -c 8192 || true)"
         details_network+=$'\n'"$(ip route 2>&1 | head -c 8192 || true)"
         details_network+=$'\n'"$(resolvectl status 2>&1 | head -c 16384 || true)"
     fi
+
+    health="$(jv_status_overall "${failed_count}" "${system_state}" "${network_state}" "${storage_state}")"
 
     jq -n \
         --arg variant "${variant}" \
@@ -97,8 +172,7 @@ web_status() {
         --arg interface "${network_interface}" \
         --arg gateway "${gateway}" \
         --arg dns "${dns_servers}" \
-        --arg system_source "${system_source}" \
-        --arg system_mount "${system_mount}" \
+        --argjson system_mount "${system_mount}" \
         --argjson system_available_kib "${system_available_kib}" \
         --arg system_used "${system_used}" \
         --arg justvoxel_version "${justvoxel_version}" \
@@ -113,7 +187,8 @@ web_status() {
           extended:{
             system:{hostname:$hostname,state:$system_state,uptime_seconds:$uptime_seconds,physical_ram_kib:$physical_ram_kib,failed_count:$failed_count,failed_services:$failed_services},
             network:{interface:$interface,ipv4:$ipv4,gateway:$gateway,dns:$dns},
-            storage:{system:{source:$system_source,mount:$system_mount,available_kib:$system_available_kib,used:$system_used}},
+            storage:{system:{source:$system_mount.source,mount:$system_mount.mount,available_kib:$system_available_kib,
+                used:(if $system_available_kib == null then null else $system_used end)}},
             details:{failed_services:$details_failed,storage:$details_storage,network:$details_network}
           }
         }'
@@ -126,6 +201,6 @@ elif [[ $1 == status && $# == 1 ]]; then
 elif [[ $1 == status && $# == 2 && $2 == --details ]]; then
     web_status --details
 else
-    echo 'Usage: web-status-json [status [--details]]' >&2
+    echo 'Usage: web-status-json [status [--details]]' >&3
     exit 4
 fi

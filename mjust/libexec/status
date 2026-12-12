@@ -222,10 +222,14 @@ row 'DNS' "$(jq -r '.extended.network.dns // "Unknown"' <<<"${response}")"
 section 'Storage'
 system_source="$(jq -r '.extended.storage.system.source // "Unknown"' <<<"${response}")"
 system_mount="$(jq -r '.extended.storage.system.mount // "Unknown"' <<<"${response}")"
-system_available="$(format_kib "$(jq -r '.extended.storage.system.available_kib // 0' <<<"${response}")")"
+system_available_kib="$(jq -r '.extended.storage.system.available_kib // empty' <<<"${response}")"
 system_used="$(jq -r '.extended.storage.system.used // "Unknown"' <<<"${response}")"
 row 'System/container' "${system_source} at ${system_mount}"
-row 'Available' "${system_available} (${system_used} used)"
+if [[ -n ${system_available_kib} ]]; then
+    row 'Available' "$(format_kib "${system_available_kib}") (${system_used} used)"
+else
+    row 'Available' 'Unavailable'
+fi
 
 if [[ ${details} == yes ]]; then
     section 'Advanced details'
