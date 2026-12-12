@@ -408,6 +408,10 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) status(w http.ResponseWriter, r *http.Request) {
+	s.serveStatus(w, r, statusHelper)
+}
+
+func (s *server) serveStatus(w http.ResponseWriter, r *http.Request, helper string) {
 	_, sess, ok := s.authorize(r, false)
 	if !ok {
 		if sess.MustChange {
@@ -417,19 +421,49 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	// Leave time for subprocess cleanup and the response within the WebUI's
+	// 10-second HTTP timeout.
+	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
 	defer cancel()
 	args := []string{"status"}
 	if r.URL.Query().Get("details") == "1" {
 		args = append(args, "--details")
 	}
-	cmd := exec.CommandContext(ctx, statusHelper, args...)
+	cmd := exec.CommandContext(ctx, helper, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = sync.OnceValue(func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != syscall.ESRCH {
+			return err
+		}
+		return os.ErrProcessDone
+	})
+	cmd.WaitDelay = 500 * time.Millisecond
+	cmd.Stderr = os.Stderr // web-status-json emits only fixed diagnostics on stderr.
 	output, err := cmd.Output()
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
+		if cmd.Process != nil {
+			// WaitDelay can expire after the leader exits with children still
+			// holding output pipes. Clean up the group in that case too.
+			_ = cmd.Cancel()
+		}
+		var exitErr *exec.ExitError
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			log.Print("status collector: execution deadline exceeded")
+		case errors.Is(ctx.Err(), context.Canceled):
+			log.Print("status collector: request canceled")
+		case errors.Is(err, exec.ErrWaitDelay):
+			log.Print("status collector: subprocess output pipe remained open")
+		case errors.As(err, &exitErr):
+			log.Printf("status collector: %s", exitErr.ProcessState)
+		default:
+			log.Print("status collector: could not execute or read collector")
+		}
 		writeError(w, http.StatusServiceUnavailable, "status collection failed")
 		return
 	}
 	if !json.Valid(output) {
+		log.Print("status collector: invalid JSON output")
 		writeError(w, http.StatusInternalServerError, "status collector returned invalid data")
 		return
 	}
