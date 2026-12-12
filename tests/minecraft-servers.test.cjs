@@ -676,46 +676,277 @@ test('Inventory action lane is between workspace header and body, without tab ro
   assert.ok(template.indexOf('<section class="minecraft-server-inventory"') < template.indexOf(actions));
 });
 
-test('Workspace Refresh moves the current actions into the slot once and replaces old actions', async () => {
+function inventoryWorkspace({ restore = false, pendingAuth = false, deferClose = false } = {}) {
   const app = readFileSync(`${root}static/app.js`, 'utf8');
   const start = app.indexOf('  const content = minecraftServersDialog.querySelector');
-  const end = app.indexOf('  const workspaceWindow =', start);
+  const end = app.indexOf('\n}\n\n// Both Minecraft Network', start);
   class Node {
-    constructor() { this.children = []; }
+    constructor(selector) {
+      this.selector = selector;
+      this.children = [];
+      this.writes = 0;
+    }
     replaceChildren(...nodes) {
+      this.writes++;
       this.children.forEach(node => { node.parent = null; });
       this.children = [];
-      for (const node of nodes) {
+      for (const node of nodes.flatMap(node => node.fragment ? [...node.children] : [node])) {
         if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
         this.children.push(node); node.parent = this;
       }
     }
-    querySelector(selector) { return this.children.find(node => node.selector === selector) || null; }
+    querySelector(selector) {
+      return this.children.find(node => node.selector === selector) || null;
+    }
+    addEventListener(type, callback) {
+      assert.equal(type, 'click');
+      this.click = callback;
+    }
   }
-  const content = new Node(), slot = new Node(), state = {};
-  const fragments = [], initializations = [];
+  const toolbar = '.minecraft-server-arrange-toolbar';
+  const marker = '[data-minecraft-inventory-error]';
+  const card = '[data-minecraft-server-card]';
+  const content = new Node(), slot = new Node(), state = {}, launcher = new Node(), refresh = new Node(), close = new Node();
+  const requests = [], initializations = [], notifications = [];
+  const timers = new Map();
+  let time = 0, nextTimer = 0, authObserver, notifyClosed;
+  let role = pendingAuth ? 'role-pending' : 'role-administrator';
+  const dialog = {open: false, querySelector: selector => ({
+    '[data-minecraft-servers-content]': content, '[data-minecraft-servers-state]': state,
+    '[data-minecraft-servers-actions]': slot, '[data-minecraft-servers-close]': close,
+    '[data-minecraft-servers-refresh]': refresh,
+  })[selector]};
   const context = vm.createContext({
-    URLSearchParams, window: {location: {search: ''}},
-    minecraftServersDialog: {querySelector: selector => ({'[data-minecraft-servers-content]': content, '[data-minecraft-servers-state]': state, '[data-minecraft-servers-actions]': slot})[selector]},
-    document: {createRange: () => ({selectNodeContents() {}, createContextualFragment() {
-      const fragment = new Node();
-      fragment.selector = '.minecraft-server-arrange-toolbar';
-      fragments.push(fragment); return fragment;
-    }})},
-    fetch: async () => ({ok: true, redirected: false, text: async () => 'inventory'}),
-    justVoxelMinecraftServers: root => { initializations.push(root.querySelector('.minecraft-server-arrange-toolbar')); },
+    URLSearchParams, AbortController,
+    window: {
+      location: {search: '?created=yes'},
+      setTimeout(callback, delay) {
+        assert.equal(delay, 5000);
+        timers.set(++nextTimer, {callback, at: time + delay});
+        return nextTimer;
+      },
+      clearTimeout: id => timers.delete(id),
+    },
+    minecraftServersDialog: dialog, minecraftServersOpen: launcher, controlCenter: null,
+    setupWorkspaceWindow: (element, {onOpen, onClose}) => ({
+      open() { element.open = true; return onOpen(); },
+      close() {
+        element.open = false;
+        if (deferClose) notifyClosed = onClose;
+        else onClose();
+      },
+    }),
+    readWorkspaceWindowState: () => ({open: restore}),
+    MutationObserver: class {
+      constructor(callback) { authObserver = callback; }
+      observe() {}
+      disconnect() { authObserver = null; }
+    },
+    document: {body: {classList: {contains: name => name === role}}, createRange: () => ({
+      selectNodeContents() {},
+      createContextualFragment(html) {
+        const fragment = new Node();
+        fragment.fragment = true;
+        fragment.replaceChildren(new Node(toolbar), ...html.map(selector => new Node(selector)));
+        return fragment;
+      },
+    })},
+    fetch: (url, options) => new Promise((resolve, reject) => {
+      assert.equal(url, '/workspace/minecraft-servers?created=yes');
+      assert.equal(options.redirect, 'manual');
+      requests.push({resolve, reject, signal: options.signal});
+    }),
+    jvNotify: (element, kind = '', message = '') => {
+      element.textContent = message;
+      notifications.push(kind);
+    },
+    justVoxelMinecraftServers: root => { initializations.push(root.querySelector(toolbar)); },
   });
-  vm.runInContext(app.slice(start, end) + '\nglobalThis.loadInventory = load;', context);
-  await context.loadInventory();
+  vm.runInContext(app.slice(start, end), context);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return {
+    content, slot, state, requests, initializations, notifications, timers, marker, card,
+    open: () => launcher.click(),
+    close: () => close.click(),
+    deliverClose: () => notifyClosed(),
+    refresh: () => refresh.click(),
+    authenticate() { role = 'role-administrator'; authObserver(); },
+    async advance(ms) {
+      time += ms;
+      for (const [id, timer] of timers) {
+        if (timer.at > time) continue;
+        timers.delete(id);
+        await timer.callback();
+      }
+    },
+    async respond(request, html = [], options = {}) {
+      requests[request].resolve({ok: true, status: 200, text: async () => html, ...options});
+      await settle();
+    },
+    async reject(request) {
+      requests[request].reject(new Error('offline'));
+      await settle();
+    },
+  };
+}
+
+test('Workspace Refresh moves the current actions into the slot once and replaces old actions', async () => {
+  const f = inventoryWorkspace();
+  const {content, slot, state, initializations} = f;
+  f.open();
+  await f.respond(0, [f.card]);
   assert.equal(slot.children.length, 1);
-  assert.equal(slot.children[0], fragments[0]);
+  const first = slot.children[0];
   assert.equal(content.querySelector('.minecraft-server-arrange-toolbar'), null);
-  await context.loadInventory();
+  f.refresh();
+  await f.respond(1, [f.card]);
   assert.equal(slot.children.length, 1);
-  assert.equal(slot.children[0], fragments[1]);
-  assert.equal(fragments[0].parent, null);
-  assert.deepEqual(initializations, fragments);
+  assert.notEqual(slot.children[0], first);
+  assert.equal(first.parent, null);
+  assert.deepEqual(initializations, [first, slot.children[0]]);
   assert.equal(state.textContent, '');
+  assert.equal(f.timers.size, 0);
+});
+
+test('Refresh after a card action waits for the in-flight request before loading current state', async () => {
+  const f = inventoryWorkspace();
+  f.open();
+  await f.respond(0, [f.card]);
+  f.refresh();
+  const refreshed = f.content.justVoxelRefreshServers();
+  assert.equal(f.requests.length, 2);
+  await f.respond(1, [f.card]);
+  assert.equal(f.requests.length, 3);
+  await f.respond(2, [f.card]);
+  await refreshed;
+});
+
+test('Authenticated restoration retries a marked inventory failure after five seconds without flickering', async () => {
+  const f = inventoryWorkspace({restore: true, pendingAuth: true});
+  assert.equal(f.requests.length, 0);
+  f.authenticate();
+  await f.respond(0, [f.marker]);
+  const warning = f.content.querySelector(f.marker);
+  const toolbar = f.slot.children[0];
+  const writes = f.content.writes;
+  const notifications = f.notifications.length;
+  assert.ok(warning);
+  assert.equal(f.initializations.length, 0);
+  assert.equal(f.timers.size, 1);
+  await f.advance(4999);
+  assert.equal(f.requests.length, 1);
+  const retry = f.advance(1);
+  assert.equal(f.requests.length, 2);
+  f.refresh();
+  assert.equal(f.requests.length, 2);
+  await f.respond(1, [f.marker]);
+  await retry;
+  assert.equal(f.content.writes, writes);
+  assert.equal(f.notifications.length, notifications);
+  assert.equal(f.content.querySelector(f.marker), warning);
+  assert.equal(f.slot.children[0], toolbar);
+  assert.equal(f.timers.size, 1);
+
+  f.refresh();
+  f.refresh();
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.timers.size, 0);
+  await f.respond(2, [f.card, '[data-server-configuration-warning]']);
+  assert.ok(f.content.querySelector(f.card));
+  assert.equal(f.content.querySelector(f.marker), null);
+  assert.notEqual(f.slot.children[0], toolbar);
+  await f.advance(10000);
+  assert.equal(f.requests.length, 3);
+});
+
+test('HTTP and network failures remove stale controls, preserve the warning, and recover to empty inventory', async () => {
+  const f = inventoryWorkspace();
+  f.open();
+  await f.respond(0, [f.card]);
+  f.refresh();
+  await f.respond(1, [], {ok: false, status: 503});
+  assert.equal(f.content.querySelector(f.card), null);
+  assert.equal(f.slot.children.length, 0);
+  const warning = f.state.textContent;
+  const writes = f.content.writes;
+  assert.ok(warning);
+  const retry = f.advance(5000);
+  await f.reject(2);
+  await retry;
+  assert.equal(f.state.textContent, warning);
+  assert.equal(f.content.writes, writes);
+  const recovery = f.advance(5000);
+  await f.respond(3);
+  await recovery;
+  assert.equal(f.state.textContent, '');
+  assert.equal(f.content.querySelector(f.card), null);
+  assert.equal(f.slot.children.length, 1);
+  assert.equal(f.timers.size, 0);
+});
+
+test('Closure cancels retries and discards outdated responses after reopening', async () => {
+  const f = inventoryWorkspace();
+  f.open();
+  await f.respond(0, [f.marker]);
+  f.close();
+  assert.equal(f.timers.size, 0);
+  await f.advance(5000);
+  assert.equal(f.requests.length, 1);
+
+  f.open();
+  let finishBody;
+  await f.respond(1, [], {text: () => new Promise(resolve => { finishBody = resolve; })});
+  f.close();
+  assert.equal(f.requests[1].signal.aborted, true);
+  f.open();
+  await f.respond(2, [f.card]);
+  const writes = f.content.writes;
+  finishBody([f.marker]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.content.writes, writes);
+  assert.ok(f.content.querySelector(f.card));
+  assert.equal(f.timers.size, 0);
+
+  f.refresh();
+  f.close();
+  const closedWrites = f.content.writes;
+  await f.respond(3, [f.card]);
+  assert.equal(f.content.writes, closedWrites);
+  assert.equal(f.timers.size, 0);
+});
+
+test('A queued native close event does not clear a reopened workspace or abort its request', async () => {
+  const f = inventoryWorkspace({deferClose: true});
+  f.open();
+  f.close();
+  f.open();
+  f.deliverClose();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].signal.aborted, true);
+  assert.equal(f.requests[1].signal.aborted, false);
+  await f.respond(0, [f.marker]);
+  await f.respond(1, [f.card]);
+  assert.ok(f.content.querySelector(f.card));
+  assert.equal(f.timers.size, 0);
+});
+
+test('Authorization refusals and login redirects stop recovery without scheduling another request', async () => {
+  for (const response of [
+    {ok: false, status: 401},
+    {ok: false, status: 403},
+    {ok: false, status: 0, type: 'opaqueredirect'},
+    {ok: true, status: 200, redirected: true, url: 'https://example.test/login'},
+  ]) {
+    const f = inventoryWorkspace();
+    f.open();
+    await f.respond(0, [f.marker]);
+    const retry = f.advance(5000);
+    await f.respond(1, [], response);
+    await retry;
+    assert.equal(f.timers.size, 0);
+    await f.advance(5000);
+    assert.equal(f.requests.length, 2);
+  }
 });
 
 test('Plugins capacity uses actual geometry up to 24 and retains resize pagination reset', () => {

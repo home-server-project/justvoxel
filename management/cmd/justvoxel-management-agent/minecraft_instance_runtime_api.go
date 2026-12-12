@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -423,24 +424,42 @@ func (s *server) instanceRuntimeList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireReadAccess(w, r); !ok {
 		return
 	}
-	// Include registered-but-unconfigured identities, not just active runtimes.
-	instances, err := instanceRuntimes.identities().listInstances(minecraftLegacyNameSoftware(r))
+	idsOnly := r.URL.Query().Get("ids_only") == "true"
+	legacySoftware := ""
+	if !idsOnly {
+		// Only presentation names depend on legacy configuration discovery.
+		legacySoftware = minecraftLegacyNameSoftware(r)
+	}
+	// Include registered-but-unconfigured identities.
+	store := instanceRuntimes.identities()
+	instances, err := store.listInstances(legacySoftware)
 	if err != nil {
 		instanceRuntimeError(w, err, "")
 		return
 	}
-	legacy, err := instanceRuntimes.identities().read()
+	legacy, err := store.read()
 	if err != nil {
 		instanceRuntimeError(w, err, "")
+		return
+	}
+	instances = slices.DeleteFunc(instances, func(i minecraftRegisteredInstance) bool {
+		return i.ID == legacy.ID
+	})
+	if idsOnly {
+		type instanceID struct {
+			ID string `json:"id"`
+		}
+		ids := make([]instanceID, 0, len(instances))
+		for _, i := range instances {
+			ids = append(ids, instanceID{ID: i.ID})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"instances": ids})
 		return
 	}
 	states := []instanceRuntimeStatus{}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	for _, i := range instances {
-		if i.ID == legacy.ID {
-			continue
-		} // Legacy APIs and evidence retain their contracts.
 		state, err := instanceRuntimes.observe(ctx, i.ID)
 		if err != nil {
 			state.Message = "Instance configuration, storage, or runtime evidence is unavailable."

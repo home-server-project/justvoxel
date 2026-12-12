@@ -9670,44 +9670,105 @@ if (minecraftServersDialog && minecraftServersOpen) {
   const content = minecraftServersDialog.querySelector("[data-minecraft-servers-content]");
   const state = minecraftServersDialog.querySelector("[data-minecraft-servers-state]");
   const actionsSlot = minecraftServersDialog.querySelector("[data-minecraft-servers-actions]");
-  let sequence = 0;
-  const load = async () => {
-    const current = ++sequence;
+  let pending = null;
+  let retryTimer = null;
+  let inventoryFailed = false;
+  const clearRetry = () => {
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    retryTimer = null;
+  };
+  const retrieve = async (request) => {
+    const isCurrent = () => minecraftServersDialog.open && pending === request;
     const query = new URLSearchParams();
     const destination = new URLSearchParams(window.location.search);
     for (const key of ["created", "deleted"]) if (destination.get(key) === "yes") query.set(key, "yes");
-    actionsSlot.replaceChildren();
-    jvNotify(state, "busy", jvT("ui.70cede2476a8"));
+    if (!inventoryFailed) {
+      actionsSlot.replaceChildren();
+      jvNotify(state, "busy", jvT("ui.70cede2476a8"));
+    }
+    let retry = true;
     try {
-      const response = await fetch("/workspace/minecraft-servers?" + query, {credentials:"same-origin", cache:"no-store"});
-      if (!response.ok || response.redirected) throw new Error(jvT("ui.c3ba26d72a06"));
+      const response = await fetch("/workspace/minecraft-servers?" + query, {
+        credentials: "same-origin", cache: "no-store", redirect: "manual", signal: request.controller.signal,
+      });
+      const redirected = response.redirected || response.type === "opaqueredirect";
+      if (!response.ok || redirected) {
+        retry = !redirected && (response.status === 408 || response.status === 429 || (response.status >= 500 && response.status < 600));
+        throw new Error(jvT("ui.c3ba26d72a06"));
+      }
       const html = await response.text();
-      if (current !== sequence) return;
+      if (!isCurrent()) return;
+      retry = false;
       const range = document.createRange();
       range.selectNodeContents(content);
       const fragment = range.createContextualFragment(html);
+      retry = Boolean(fragment.querySelector("[data-minecraft-inventory-error]"));
+      if (retry && inventoryFailed) return;
       content.replaceChildren(fragment);
-      content.justVoxelRefreshServers = load;
-      globalThis.justVoxelMinecraftServers(content);
+      content.justVoxelRefreshServers = refreshAfterAction;
+      if (!retry) globalThis.justVoxelMinecraftServers(content);
       const actions = content.querySelector(".minecraft-server-arrange-toolbar");
-      if (actions) actionsSlot.replaceChildren(actions);
+      actionsSlot.replaceChildren(...(actions ? [actions] : []));
       jvNotify(state);
+      inventoryFailed = retry;
     } catch (error) {
-      if (current !== sequence) return;
+      if (!isCurrent() || inventoryFailed) return;
       content.replaceChildren();
+      actionsSlot.replaceChildren();
       jvNotify(state, "error", error.message);
+      inventoryFailed = true;
+    } finally {
+      if (isCurrent() && retry) retryTimer = window.setTimeout(load, 5000);
+      if (pending === request) pending = null;
     }
   };
-  const workspaceWindow = setupWorkspaceWindow(minecraftServersDialog, {onOpen: load});
+  const load = () => {
+    if (!minecraftServersDialog.open) return;
+    if (pending) return pending.done;
+    clearRetry();
+    const request = {controller: new AbortController()};
+    pending = request;
+    request.done = retrieve(request);
+    return request.done;
+  };
+  const refreshAfterAction = async () => {
+    // The in-flight snapshot may predate the completed card action.
+    const inFlight = pending;
+    if (inFlight) {
+      await inFlight.done;
+      if (inFlight.controller.signal.aborted || inventoryFailed) return;
+    }
+    return load();
+  };
+  const resetInventory = () => {
+    clearRetry();
+    pending?.controller.abort();
+    pending = null;
+    inventoryFailed = false;
+    content.replaceChildren();
+    actionsSlot.replaceChildren();
+    jvNotify(state);
+  };
+  const workspaceWindow = setupWorkspaceWindow(minecraftServersDialog, {
+    onOpen: load,
+    onClose: () => {
+      if (!minecraftServersDialog.open) resetInventory();
+    },
+  });
+  const openWorkspace = () => {
+    // A dialog's close event can arrive after it has already reopened.
+    if (!minecraftServersDialog.open && (pending || retryTimer !== null || inventoryFailed)) resetInventory();
+    workspaceWindow?.open();
+  };
   minecraftServersOpen.addEventListener("click", () => {
     if (controlCenter) controlCenter.open = false;
-    workspaceWindow?.open();
+    openWorkspace();
   });
   minecraftServersDialog.querySelector("[data-minecraft-servers-close]").addEventListener("click", () => workspaceWindow?.close());
   minecraftServersDialog.querySelector("[data-minecraft-servers-refresh]").addEventListener("click", load);
   const restore = () => {
     if (document.body.classList.contains("role-pending")) return false;
-    if (document.body.classList.contains("role-administrator") && readWorkspaceWindowState("minecraft-servers").open) workspaceWindow?.open();
+    if (document.body.classList.contains("role-administrator") && readWorkspaceWindowState("minecraft-servers").open) openWorkspace();
     return true;
   };
   if (!restore()) {

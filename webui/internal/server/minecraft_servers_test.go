@@ -376,7 +376,8 @@ func TestMinecraftServerUnavailableDoesNotHideOtherCards(t *testing.T) {
 		f.configurationErrors["jv-family1"] = configuration
 		response := inventoryRequest(app, "GET", "", "")
 		body := response.Body.String()
-		if response.Code != 200 || !strings.Contains(body, "Status unavailable") || !strings.Contains(body, "Kids Creative") {
+		if response.Code != 200 || !strings.Contains(body, "Status unavailable") || !strings.Contains(body, "Kids Creative") ||
+			strings.Contains(body, "data-minecraft-inventory-error") {
 			t.Fatal(body)
 		}
 		if configuration && !strings.Contains(body, "Server configuration could not be checked.") {
@@ -387,10 +388,69 @@ func TestMinecraftServerUnavailableDoesNotHideOtherCards(t *testing.T) {
 	app, f := newServerInventoryApp(t)
 	f.inventoryError = errors.New("private /host/registry secret")
 	response := inventoryRequest(app, "GET", "", "")
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "Minecraft instances could not be checked") || strings.Contains(response.Body.String(), "Original server") {
-		t.Fatal(response.Body.String())
+	body := response.Body.String()
+	if response.Code != 200 || !strings.Contains(body, "Minecraft instances could not be checked") ||
+		!strings.Contains(body, `data-minecraft-inventory-error role="alert"`) ||
+		strings.Contains(body, "data-minecraft-server-card") || len(f.reads) != 0 {
+		t.Fatal(body)
 	}
-	requireNoPrivateServerContent(t, response.Body.String())
+	requireNoPrivateServerContent(t, body)
+	f.inventoryError = nil
+	recovered := inventoryRequest(app, "GET", "", "")
+	if recovered.Code != 200 || strings.Contains(recovered.Body.String(), "data-minecraft-inventory-error") ||
+		!strings.Contains(recovered.Body.String(), "Kids Creative") {
+		t.Fatal(recovered.Body.String())
+	}
+}
+
+func TestMinecraftServersWorkspaceInventoryAccessFailureRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		location string
+	}{
+		{api.ErrUnauthorized, "/login"},
+		{api.ErrPasswordChangeRequired, "/password"},
+	} {
+		app, f := newServerInventoryApp(t)
+		f.inventoryError = tc.err
+		response := inventoryRequest(app, http.MethodGet, "", "")
+		if response.Code != http.StatusSeeOther || response.Header().Get("Location") != tc.location ||
+			strings.Contains(response.Body.String(), "data-minecraft-inventory-error") {
+			t.Fatalf("access failure: %d %v %s", response.Code, response.Header(), response.Body)
+		}
+	}
+}
+
+func TestMinecraftServersWorkspaceRequiresAdministrator(t *testing.T) {
+	app, f := newServerInventoryApp(t)
+	f.role = "viewer"
+	response := inventoryRequest(app, http.MethodGet, "", "")
+	if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "data-minecraft-inventory-error") ||
+		len(f.reads) != 0 {
+		t.Fatalf("viewer inventory response: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestMinecraftServersWorkspaceIncludesPendingDeletion(t *testing.T) {
+	_, inventory := newServerInventoryApp(t)
+	const pendingID = "jv-pending1"
+	client := &phase7API{serverInventoryTestAPI: inventory, deletions: []api.RegisteredMinecraftInstance{
+		{ID: pendingID, DisplayName: "Awaiting deletion"},
+		{ID: "jv-family1", DisplayName: "Duplicate deletion record"},
+	}}
+	inventory.configurationErrors[pendingID] = true
+	inventory.states[pendingID] = api.MinecraftInstanceStatus{ID: pendingID, State: "recovery_required"}
+	app, err := New(client, Config{Version: "test", ManagementAPI: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := inventoryRequest(app, http.MethodGet, "", "")
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "Awaiting deletion") ||
+		strings.Contains(body, "Duplicate deletion record") || strings.Contains(body, "data-minecraft-inventory-error") ||
+		strings.Index(body, "Awaiting deletion") >= strings.Index(body, "family Survival") {
+		t.Fatalf("pending deletion inventory: %d %s", response.Code, body)
+	}
 }
 func TestMinecraftSelectedServerIsolationAndReadOnly(t *testing.T) {
 	app, f := newServerInventoryApp(t)
@@ -420,7 +480,8 @@ func TestMinecraftZeroServerInventoryHasNoSyntheticServer(t *testing.T) {
 	f.instances = nil
 	f.runtimes = map[string]api.InstanceRuntimeSettings{}
 	response := inventoryRequest(app, "GET", "", "")
-	if response.Code != 200 || strings.Contains(response.Body.String(), "Original server") || strings.Contains(response.Body.String(), "Open Server") {
+	if response.Code != 200 || strings.Contains(response.Body.String(), "Original server") || strings.Contains(response.Body.String(), "Open Server") ||
+		strings.Contains(response.Body.String(), "data-minecraft-inventory-error") {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	if len(f.reads) != 0 || len(f.actions) != 0 {
@@ -514,9 +575,9 @@ func TestMinecraftOneServerInventoryContainsExactlyActualIdentity(t *testing.T) 
 	app, f := newServerInventoryApp(t)
 	f.instances = []api.RegisteredMinecraftInstance{{ID: "jv-family1", DisplayName: "Family"}}
 	delete(f.runtimes, "jv-kids001")
-	servers, message := app.minecraftServerInventory(context.Background(), "session-token")
-	if message != "" || len(servers) != 1 || servers[0].ContextID != "jv-family1" || servers[0].Name != "Family" {
-		t.Fatal(servers, message)
+	servers, err := app.minecraftServerInventory(context.Background(), "session-token")
+	if err != nil || len(servers) != 1 || servers[0].ContextID != "jv-family1" || servers[0].Name != "Family" {
+		t.Fatal(servers, err)
 	}
 }
 

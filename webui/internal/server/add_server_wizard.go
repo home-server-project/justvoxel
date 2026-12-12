@@ -138,7 +138,14 @@ func (a *App) minecraftServersWorkspace(w http.ResponseWriter, r *http.Request) 
 		message = ui(w, "ui.df6478b86f23")
 	}
 	data := minecraftServersPageData{Title: ui(w, "ui.d9d8bd931a78"), Version: a.config.Version, ManagementAPI: a.config.ManagementAPI, CSRF: csrfFromRequest(r), Identity: identity, Message: message, Configured: configuration.Configured}
-	data.Servers, data.Error = a.minecraftServerInventory(r.Context(), session)
+	data.Servers, err = a.minecraftServerInventory(r.Context(), session)
+	if errors.Is(err, api.ErrUnauthorized) || errors.Is(err, api.ErrPasswordChangeRequired) {
+		a.handleAdminDiscoveryError(w, r, err)
+		return
+	}
+	if err != nil {
+		data.Error = uiText("ui.5ce56db66e30")
+	}
 	a.renderAdminDiscovery(w, "minecraft_servers.html", data)
 }
 

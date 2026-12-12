@@ -249,6 +249,7 @@ interrupted mkdir/chown; missing or invalid evidence fails closed.
 | --- | --- |
 | `POST /v1/minecraft/instances` | Administrator; register, configure, provision, validate, activate; return the immutable ID |
 | `GET /v1/minecraft/instances/runtime` | Authenticated read; list new logical instances and their independent runtime states |
+| `GET /v1/minecraft/instances/runtime?ids_only=true` | Same read permission; return `{"instances":[{"id":"…"}]}` for independent registered instances, including unconfigured instances, without runtime checks |
 | `GET /v1/minecraft/instances/{id}/configuration` | Authenticated read; public runtime settings only |
 | `PUT /v1/minecraft/instances/{id}/configuration` | Administrator; full `{"runtime":{…}}` settings apply |
 | `POST /v1/minecraft/instances/{id}/activate` | Administrator; retry activation of the persisted configuration; body `{}` |
@@ -786,11 +787,12 @@ unchanged for Phase 8.
 
 ## Server inventory and overview (Phase 6)
 
-The administrator-only `/minecraft/servers` workspace keeps the compact Add
-Minecraft Server entry first, followed by the original server and independent
-servers sorted by friendly name without regard to case. Independent inventory
-joins the registry with the existing runtime inventory, which excludes the
-legacy identity and includes registered servers whose runtime is unavailable.
+The administrator-only `/minecraft/servers` workspace shows independent servers
+sorted by friendly name without regard to case. Inventory joins the registry
+with the ID-only runtime list, which excludes the legacy identity and includes
+registered servers whose runtime is unavailable. While the workspace is open,
+it keeps the inventory warning visible and retries temporary inventory failures
+after five seconds. Refresh can request an immediate retry.
 Cards and selected overviews use public configuration and status reads. Failed
 reads retain unavailable or attention states rather than implying a stopped
 server. Player counts are omitted.

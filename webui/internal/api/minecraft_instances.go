@@ -133,7 +133,7 @@ func (c *Client) MinecraftInstanceRuntimes(ctx context.Context, session string) 
 			ID string `json:"id"`
 		} `json:"instances"`
 	}
-	err := c.do(ctx, http.MethodGet, "/v1/minecraft/instances/runtime", session, nil, &out)
+	err := c.do(ctx, http.MethodGet, "/v1/minecraft/instances/runtime?ids_only=true", session, nil, &out)
 	ids := make([]string, 0, len(out.Instances))
 	for _, instance := range out.Instances {
 		ids = append(ids, instance.ID)

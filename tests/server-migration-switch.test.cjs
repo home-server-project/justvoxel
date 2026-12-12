@@ -143,6 +143,8 @@ function fixture(operation, readPlan = plan, apply, recover, setupNavigation, ma
 
 function nativeNavigation(context) {
   const otherID = 'jv-other01';
+  const windowTimers = new Map();
+  let nextWindowTimer = 0;
   const nav = {
     servers: [sourceID, otherID, cloneID],
     requests: [],
@@ -166,7 +168,7 @@ function nativeNavigation(context) {
   };
   dialog.querySelector = selector => slots[selector];
   content.querySelector = () => null;
-  content.replaceChildren = (fragment = []) => { content.children = fragment; };
+  content.replaceChildren = fragment => { content.children = fragment ? [...fragment.children] : []; };
   plugins.addEventListener('click', () => { nav.pluginsOpened++; });
 
   let address = new URL(`https://justvoxel.example/?workspace=migration&tab=switch&server=${sourceID}`);
@@ -190,16 +192,22 @@ function nativeNavigation(context) {
     querySelectorAll: () => [],
     createRange: () => ({
       selectNodeContents: node => assert.equal(node, content),
-      createContextualFragment: ids => ids.map(id => {
-        const card = new Element('article');
-        card.dataset.serverId = id;
-        return card;
+      createContextualFragment: ids => ({
+        children: ids.map(id => {
+          const card = new Element('article');
+          card.dataset.serverId = id;
+          return card;
+        }),
+        querySelector(selector) {
+          assert.equal(selector, '[data-minecraft-inventory-error]');
+          return this.children.find(node => Object.hasOwn(node.dataset, 'minecraftInventoryError')) ?? null;
+        },
       }),
     }),
   });
   const switchFetch = context.fetch;
   Object.assign(context, {
-    URL, location, controlCenter: { open: false },
+    URL, AbortController, location, controlCenter: { open: false },
     ResizeObserver: class { observe() {} },
     CustomEvent: class { constructor(type, {detail}) { this.type = type; this.detail = detail; } },
     justVoxelMinecraftServers: root => assert.equal(root, content),
@@ -207,18 +215,24 @@ function nativeNavigation(context) {
       if (url === '/api/minecraft/workspace/selection?selection=none') {
         nav.requests.push('selection inventory');
         const servers = nav.readInventory ? await nav.readInventory() : nav.servers;
-        return { ok: true, json: async () => ({ servers: servers.map(id => ({id})) }) };
+        return { ok: true, status: 200, json: async () => ({ servers: servers.map(id => ({id})) }) };
       }
       if (url === '/workspace/minecraft-servers?') {
         nav.requests.push('workspace list');
-        if (nav.listUnavailable) return { ok: false };
-        return { ok: true, text: async () => nav.servers };
+        if (nav.listUnavailable) return { ok: false, status: 503 };
+        return { ok: true, status: 200, text: async () => nav.servers };
       }
       return switchFetch(url, options);
     },
   });
   Object.assign(context.window, {
     location, history: { replaceState(_state, _unused, target) { address = new URL(target, address); } },
+    setTimeout(callback, delay) {
+      const id = ++nextWindowTimer;
+      windowTimers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout: id => windowTimers.delete(id),
     matchMedia: () => ({ matches: true }),
     open() { assert.fail('Switch must not open a new browser tab'); },
     dispatchEvent: event => nav.selectionEvents.push(event.detail),
@@ -232,7 +246,7 @@ function nativeNavigation(context) {
   address = new URL(`https://justvoxel.example/?workspace=migration&tab=switch&server=${sourceID}`);
   nav.selectionEvents.length = 0;
   return Object.assign(nav, {
-    launcher, dialog, content, state, location,
+    launcher, dialog, content, state, location, windowTimers,
     inventory: refresh => context.justVoxelLoadServerSelections(refresh),
     selections: () => Object.fromEntries(Object.keys(selections).map(workspace => [
       workspace, new URL(context.justVoxelSelectedURL('/api/read', workspace), address).searchParams.get('server'),
@@ -606,9 +620,11 @@ test('missing clone and failed inventory refresh preserve the successful result 
   assert.equal(nav.dialog.open, true);
   assert.equal(nav.state.textContent, english['ui.c3ba26d72a06']);
   assert.deepEqual(f.progress.children, [status, actions]);
+  assert.deepEqual([...nav.windowTimers.values()].map(timer => timer.delay), [5000]);
   nav.listUnavailable = false;
   await open.click();
   await flush();
+  assert.equal(nav.windowTimers.size, 0);
   assert.equal(nav.state.textContent, '');
   assert.ok(nav.content.children.some(card => card.dataset.serverId === cloneID));
   assert.deepEqual(f.progress.children, [status, actions]);
