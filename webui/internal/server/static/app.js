@@ -4447,14 +4447,14 @@ if (minecraftOpen && minecraftDialog) {
         <div class="section-heading"><div><p class="eyebrow">${jvH("ui.aef7de28d529")}</p><h2>${jvH("ui.31bcb8940fff")}</h2></div></div>
         <div class="minecraft-native-grid">
           <label>${jvH("ui.e1f268f4f175")}<input name="max_players" type="number" min="1" step="1" required></label>
-          <input name="motd" type="hidden">
           <label>${jvH("ui.ede76ceab6f1")}<select name="game_mode" required>
             <option value="survival">${jvH("ui.8302496de0ac")}</option>
             <option value="creative">${jvH("ui.2c7e63313045")}</option>
             <option value="adventure">${jvH("ui.9a3c16424750")}</option>
             <option value="spectator">${jvH("ui.5ccda7f08fd1")}</option>
           </select></label>
-        </div>`;
+        </div>
+        <input name="motd" type="hidden">`;
       section.querySelector('[name="max_players"]').value = String(minecraft.max_players || 10);
       section.querySelector('[name="motd"]').value = minecraft.motd || "";
       section.querySelector('[name="game_mode"]').value = minecraft.game_mode || "survival";
@@ -4482,8 +4482,8 @@ if (minecraftOpen && minecraftDialog) {
         toggle.disabled = !status.managed_crossplay_available;
         if (!status.managed_crossplay_available) { node.textContent = jvT("ui.e01b053efa2e"); return; }
         const shortcut = document.createElement("span");
-        shortcut.className = "minecraft-crossplay-status";
-        shortcut.innerHTML = `<span class="muted">· open</span><button type="button" class="secondary" data-open-version>${jvH("ui.dd167905de0d")}</button>`;
+        shortcut.className = "minecraft-crossplay-shortcut";
+        shortcut.innerHTML = `<span class="muted">· ${jvH("ui.ed077f3d8125")}</span><button type="button" class="secondary" data-open-version>${jvH("ui.dd167905de0d")}</button>`;
         shortcut.querySelector('[data-open-version]').addEventListener("click", () => document.querySelector("[data-version-open]")?.click());
         node.parentElement.appendChild(shortcut);
         if (!status.crossplay_enabled) node.textContent = jvT("ui.02c54115f1e0", {v0: (installed)});
@@ -8395,6 +8395,7 @@ const pluginsDialog = document.querySelector("[data-plugins-workspace-dialog]");
 const pluginsOpen = document.querySelector("[data-plugins-open]");
 if (pluginsDialog && pluginsOpen) {
   const form = pluginsDialog.querySelector("[data-plugins-search]");
+  const workspaceBody = pluginsDialog.querySelector("[data-plugins-body]");
   const results = pluginsDialog.querySelector("[data-plugins-results]");
   const state = pluginsDialog.querySelector("[data-plugins-state]");
   globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]")).catch(error => { if (state) jvNotify(state, "error", error.message); });
@@ -8409,8 +8410,22 @@ if (pluginsDialog && pluginsOpen) {
   let pageLimit = 8, capacityTimer = null;
   const firstCursor = () => ({ modrinth_offset: 0, hangar_offset: 0, curseforge_offset: 0, provider_turn: 0, hangar_first: false });
   let pageCursors = [firstCursor()], pageIndex = 0;
-  const resetCursors = () => { pageCursors = [firstCursor()]; pageIndex = 0; cursor = firstCursor(); nextCursor = null; totalPages = 1; pageLabel.textContent = jvT("ui.d6e19ce6ca28"); };
+  let displayedDiscoverKey = null, refreshRevision = 0;
+  const resetCursors = () => {
+    pageCursors = [firstCursor()];
+    pageIndex = 0;
+    cursor = firstCursor();
+    nextCursor = null;
+    totalPages = 1;
+    if (displayedDiscoverKey === null) pageLabel.textContent = jvT("ui.d6e19ce6ca28");
+  };
   let tab = "discover", cursor = firstCursor(), nextCursor = null, generation = 0, controller = null;
+  const clearDiscoverPage = () => {
+    displayedDiscoverKey = null;
+    results.replaceChildren();
+    pageLabel.textContent = jvT("ui.d6e19ce6ca28");
+    previous.disabled = next.disabled = true;
+  };
   const text = (tag, value, className = "") => {
     const node = document.createElement(tag);
     node.textContent = value;
@@ -8810,6 +8825,7 @@ if (pluginsDialog && pluginsOpen) {
   const refreshCurseForgeStatus = async () => {
     const revision = ++curseForgeRevision;
     const visible = tab === "curseforge-api";
+    const wasConfigured = curseForgeConfigured;
     if (visible) jvNotify(curseForgeFeedback, "busy", jvT("ui.ec963ffc911b"));
     curseForgeSwitch.disabled = true;
     pluginsDialog.querySelector("[data-curseforge-mask]").hidden = true;
@@ -8830,6 +8846,14 @@ if (pluginsDialog && pluginsOpen) {
       pluginsDialog.querySelector("[data-curseforge-status]").textContent = jvT("ui.0f2a38aac6eb");
       if (visible && tab === "curseforge-api") jvNotify(curseForgeFeedback, "error", jvT("ui.0f2a38aac6eb"));
     }
+    return revision === curseForgeRevision && wasConfigured !== curseForgeConfigured;
+  };
+  const reloadDiscoverAfterCurseForgeChange = () => {
+    if (!pluginsDialog.open || tab !== "discover") return;
+    clearSearchTimer();
+    clearDiscoverPage();
+    resetCursors();
+    load();
   };
   curseForgeSwitch.addEventListener("change", () => {
     if (curseForgeSwitch.checked && !curseForgeConfigured) {
@@ -8843,7 +8867,7 @@ if (pluginsDialog && pluginsOpen) {
       curseForgeNoticeTimer = setTimeout(dismissCurseForgeNotice, 15000);
     } else dismissCurseForgeNotice();
     syncCurseForgeInfo();
-    clearTimeout(searchTimer); resetCursors(); load();
+    clearSearchTimer(); resetCursors(); load();
   });
   pluginsDialog.querySelector("[data-curseforge-notice-dismiss]").addEventListener("click", dismissCurseForgeNotice);
   pluginsDialog.addEventListener("keydown", (event) => {
@@ -8865,6 +8889,7 @@ if (pluginsDialog && pluginsOpen) {
     jvNotify(curseForgeFeedback, "busy", jvT("ui.23e39291d613"));
     try {
       applyCurseForgeStatus(await request);
+      reloadDiscoverAfterCurseForgeChange();
       jvNotify(curseForgeFeedback);
     } catch {
       jvNotify(curseForgeFeedback, "error", jvT("ui.bca0219e87f0"));
@@ -8887,6 +8912,7 @@ if (pluginsDialog && pluginsOpen) {
       jvNotify(error, "busy", jvT("ui.3329a9bb48b9"));
       try {
         applyCurseForgeStatus(await curseForgeRequest("DELETE"));
+        reloadDiscoverAfterCurseForgeChange();
         curseForgeKey.value = "";
         jvNotify(curseForgeFeedback);
         dismissCurseForgeNotice(); delete panel.dataset.curseforgeBusy; closePanel();
@@ -9362,7 +9388,10 @@ if (pluginsDialog && pluginsOpen) {
     }
     inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
   };
-  const discoverQuery = (position) => new URLSearchParams({ q: form.elements.q.value, compatible_only: String(form.elements.compatible_only.checked), release_only: String(form.elements.release_only.checked), modrinth: String(providerServerKey !== null && form.elements.modrinth.checked), hangar: String(providerServerKey !== null && form.elements.hangar.checked), curseforge: String(providerServerKey !== null && curseForgeConfigured && curseForgeSwitch.checked), modrinth_offset: String(position.modrinth_offset), hangar_offset: String(position.hangar_offset), curseforge_offset: String(position.curseforge_offset), provider_turn: String(position.provider_turn), hangar_first: String(position.hangar_first), limit: String(pageLimit) });
+  const discoverQuery = () => new URLSearchParams({ q: form.elements.q.value, compatible_only: String(form.elements.compatible_only.checked), release_only: String(form.elements.release_only.checked), modrinth: String(providerServerKey !== null && form.elements.modrinth.checked), hangar: String(providerServerKey !== null && form.elements.hangar.checked), curseforge: String(providerServerKey !== null && curseForgeConfigured && curseForgeSwitch.checked) });
+  const discoverURL = () => globalThis.justVoxelSelectedURL("/api/plugins/workspace/discover?" + discoverQuery(), "plugins");
+  const discoverKey = (url) => JSON.stringify([url, providerServerKey, curseForgeConfigured]);
+  const cursorQuery = (position) => new URLSearchParams({ modrinth_offset: String(position.modrinth_offset), hangar_offset: String(position.hangar_offset), curseforge_offset: String(position.curseforge_offset), provider_turn: String(position.provider_turn), hangar_first: String(position.hangar_first) });
   // Compare authoritative context before accepting cursor history from any response.
   const acceptDiscoverContext = (server) => {
     const key = JSON.stringify([server.instance_id, server.server_type, server.minecraft_version, server.content_kind, server.providers]);
@@ -9381,6 +9410,82 @@ if (pluginsDialog && pluginsOpen) {
     providerServerKey = key;
     if (initialize) resetCursors();
     return !initialize;
+  };
+  const loadDiscover = async (current, signal) => {
+    const url = discoverURL();
+    const key = discoverKey(url);
+    if (displayedDiscoverKey !== null && displayedDiscoverKey !== key) clearDiscoverPage();
+    const index = pageIndex, capacity = pageLimit;
+    let start = cursor, position = start, accepted = null, continuation = null, count = 0, published = false;
+    const seen = new Set(pageCursors.slice(0, index).map((start) => cursorQuery(start).toString()));
+    const isCurrent = () => current === generation && pluginsDialog.open && key === discoverKey(discoverURL());
+    const publish = (cards) => {
+      if (published) results.append(...cards);
+      else results.replaceChildren(...cards);
+      published = true;
+      displayedDiscoverKey = key;
+      cursor = start;
+      nextCursor = continuation;
+      pageCursors[index] = start;
+      pageCursors.length = index + 1;
+      if (nextCursor) pageCursors.push(nextCursor);
+      totalPages = Math.max(1, Math.ceil(accepted.total / capacity));
+      pageLabel.textContent = jvT("ui.477c22095a63", {v0: (index + 1), v1: (totalPages)});
+    };
+    try {
+      // Eight bounded batches cover a full 4K workspace and limit sparse catalog scans.
+      for (let batch = 0; batch < 8 && count < capacity; batch++) {
+        const limit = Math.min(24, capacity - count);
+        const query = cursorQuery(position);
+        seen.add(query.toString());
+        query.set("limit", String(limit));
+        const response = await fetch(url + "&" + query, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
+        const payload = await response.json();
+        if (!isCurrent()) return;
+        if (response.status === 401) { window.location.assign("/login"); return; }
+        if (response.status === 403 && String(jvC(payload.error || "")).toLowerCase().includes("password")) { window.location.assign("/password"); return; }
+        if (!response.ok) throw new Error(payload.error || jvT("ui.3e588ca3f342"));
+        const server = payload.server;
+        form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
+        const contextReady = acceptDiscoverContext(server);
+        if (!server.supported || !contextReady) {
+          clearDiscoverPage();
+          resetCursors();
+          if (!server.supported) { jvNotify(state, "", server.message); return; }
+          return load();
+        }
+        const cards = payload.projects.map((item) => renderProject(item, server));
+        if (!accepted) start = payload.cursor;
+        accepted = payload;
+        count += cards.length;
+        continuation = payload.next_cursor;
+        const stuck = continuation && (seen.has(cursorQuery(continuation).toString()) ||
+          continuation.modrinth_offset === position.modrinth_offset &&
+          continuation.hangar_offset === position.hangar_offset &&
+          continuation.curseforge_offset === position.curseforge_offset);
+        if (stuck) continuation = null;
+        if (cards.length || published) publish(cards);
+        if (stuck) throw new Error(jvT("ui.3e588ca3f342"));
+        if (!continuation) break;
+        position = continuation;
+      }
+      if (!published) publish([]);
+      jvNotify(state, "", !accepted.modrinth && !accepted.hangar && !accepted.curseforge ? jvT("ui.8298decb59a3", {v0: (contentPlural())}) : accepted.server.message || (count ? "" : jvT("ui.6f1468c7d9be", {v0: (contentPlural())})));
+      return true;
+    } catch (error) {
+      if (!isCurrent() || error.staleSelection || error.name === "AbortError") return;
+      if (!published && accepted) publish([]);
+      if (!published) {
+        clearDiscoverPage();
+        pageLabel.textContent = "";
+      }
+      jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));
+    } finally {
+      if (isCurrent()) {
+        previous.disabled = index === 0;
+        next.disabled = !nextCursor;
+      }
+    }
   };
 
   const addonRequest = async (route, kind, file, plan = null, confirmPlayers = false) => {
@@ -9486,96 +9591,78 @@ if (pluginsDialog && pluginsOpen) {
     card.append(choose, review);
     return card;
   };
-  const load = async () => {
+  const load = async (measureCapacity = false) => {
+    if (!pluginsDialog.open || !document.body.classList.contains("role-administrator")) return;
+    const current = ++generation;
+    clearInventoryTimer();
+    controller?.abort();
     curseForgeSection.hidden = tab !== "curseforge-api";
     results.hidden = tab === "curseforge-api";
     syncCurseForgeInfo();
     if (tab === "curseforge-api") {
-      clearInventoryTimer(); ++generation; controller?.abort();
       jvNotify(state); form.hidden = true; pagination.hidden = true;
       return;
     }
-    if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
-    if (tab === "curseforge-api") return;
-    if (!document.body.classList.contains("role-administrator")) return;
-    clearInventoryTimer();
-    const current = ++generation;
-    controller?.abort();
     controller = new AbortController();
+    const signal = controller.signal;
     jvNotify(state, "busy", jvT("ui.e1d147ffcc21", {v0: (contentPlural())}));
-    results.replaceChildren();
+    if (tab === "discover") {
+      nextCursor = null;
+      if (displayedDiscoverKey !== discoverKey(discoverURL())) clearDiscoverPage();
+    } else results.replaceChildren();
     results.classList.toggle("plugins-addon-results", tab === "addons");
     pagination.hidden = tab !== "discover";
     previous.disabled = true;
     next.disabled = true;
     form.hidden = tab !== "discover";
-    const query = discoverQuery(cursor);
+    if (measureCapacity) updateCapacity(false);
     try {
-      if (tab !== "discover") {
-        const installation = await pluginRequest("operation", null, controller.signal);
-        if (current !== generation) return;
-        if (!pluginInventorySafe(installation.operation)) {
-          resumeActiveOperation(installation.operation, installGeneration);
-          jvNotify(state, "", jvT("ui.59c503a7dc50"));
-          inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
-          return;
-        }
+      if (globalThis.justVoxelSelectionReady) await globalThis.justVoxelSelectionReady;
+      if (current !== generation || !pluginsDialog.open) return;
+      if (tab === "discover") return loadDiscover(current, signal);
+      const installation = await pluginRequest("operation", null, signal);
+      if (current !== generation || !pluginsDialog.open) return;
+      if (!pluginInventorySafe(installation.operation)) {
+        resumeActiveOperation(installation.operation, installGeneration);
+        jvNotify(state, "", jvT("ui.59c503a7dc50"));
+        inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
+        return;
       }
-      const response = await fetch(globalThis.justVoxelSelectedURL(`/api/plugins/workspace/${tab}${tab === "discover" ? "?" + query : ""}`, "plugins"), { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
+      const response = await fetch(globalThis.justVoxelSelectedURL(`/api/plugins/workspace/${tab}`, "plugins"), { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
       const payload = await response.json();
-      if (current !== generation) return;
+      if (current !== generation || !pluginsDialog.open) return;
       if (response.status === 401) { window.location.assign("/login"); return; }
       if (response.status === 403 && String(jvC(payload.error || "")).toLowerCase().includes("password")) { window.location.assign("/password"); return; }
       if (!response.ok) throw new Error(payload.error || jvT("ui.3e588ca3f342"));
       const server = payload.server;
-      const contextReady = acceptDiscoverContext(server);
       form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
-      if (!server.supported) { jvNotify(state, "", server.message); return; }
       acceptDiscoverContext(server);
-      if (tab === "discover" && !contextReady) { load(); return; }
+      if (!server.supported) { jvNotify(state, "", server.message); return; }
       if (tab === "addons") {
         if (server.content_kind !== "plugins") { jvNotify(state, "", jvT("ui.75db37c5b1a1")); return true; }
         payload.sections.forEach((section) => results.append(renderAddonSection(section)));
         jvNotify(state, "", jvT("ui.5c6bda48718f"));
         return true;
       }
-      const items = tab === "discover" ? payload.projects : payload.plugins;
-      items.forEach((item) => results.append(tab === "discover" ? renderProject(item, server) : renderInstalled(item)));
-      jvNotify(state, "", tab === "discover" && !payload.modrinth && !payload.hangar && !payload.curseforge ? jvT("ui.8298decb59a3", {v0: (contentPlural())}) : server.message || (items.length ? "" : tab === "discover" ? jvT("ui.6f1468c7d9be", {v0: (contentPlural())}) : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
-      if (tab === "discover") {
-        cursor = payload.cursor;
-        nextCursor = payload.next_cursor;
-        pagination.hidden = false;
-        previous.disabled = pageIndex === 0;
-        const currentPage = pageIndex + 1;
-        totalPages = Math.max(1, Math.ceil(payload.total / pageLimit));
-        pageCursors[pageIndex] = cursor;
-        if (nextCursor) pageCursors[pageIndex + 1] = nextCursor;
-        else pageCursors.length = pageIndex + 1;
-        next.disabled = !nextCursor;
-        pageLabel.textContent = jvT("ui.477c22095a63", {v0: (currentPage), v1: (totalPages)});
-      }
+      payload.plugins.forEach((item) => results.append(renderInstalled(item)));
+      jvNotify(state, "", server.message || (payload.plugins.length ? "" : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
       return true;
     } catch (error) { if (error.staleSelection) return;
-      if (current === generation && error.name !== "AbortError") jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));
-    } finally {
-      if (current === generation) {
-        if (tab === "discover") {
-          previous.disabled = pageIndex === 0;
-          next.disabled = !nextCursor;
-        }
-      }
+      if (current === generation && pluginsDialog.open && error.name !== "AbortError") jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));
     }
   };
   const discoverCapacity = () => {
-    const geometry = results.getBoundingClientRect();
-    if (geometry.width <= 0 || geometry.height <= 0) return pageLimit;
+    if (!workspaceBody.clientWidth || !workspaceBody.clientHeight || results.hidden || form.hidden || pagination.hidden) return pageLimit;
     const style = getComputedStyle(results);
     const columns = style.gridTemplateColumns.split(" ").filter(Boolean).length;
-    const cardHeight = parseFloat(style.getPropertyValue("--plugins-card-height"));
+    const cardHeight = parseFloat(style.gridAutoRows);
     const gap = parseFloat(style.rowGap) || 0;
-    const rows = Math.max(1, Math.floor((results.clientHeight + gap) / (cardHeight + gap)));
-    return Math.max(1, Math.min(24, columns * rows));
+    const bodyStyle = getComputedStyle(workspaceBody);
+    // Budget the grid as if the transient status line were absent.
+    const height = workspaceBody.clientHeight - parseFloat(bodyStyle.paddingTop) - parseFloat(bodyStyle.paddingBottom)
+      - form.getBoundingClientRect().height - pagination.getBoundingClientRect().height - 2 * parseFloat(bodyStyle.rowGap);
+    const rows = Math.max(1, Math.floor((height + gap) / (cardHeight + gap)));
+    return Math.max(1, columns * rows);
   };
   const updateCapacity = (reload = true) => {
     if (!pluginsDialog.open || tab !== "discover") return;
@@ -9583,17 +9670,19 @@ if (pluginsDialog && pluginsOpen) {
     if (newLimit === pageLimit) return;
     pageLimit = newLimit;
     resetCursors();
-    if (reload) load();
+    if (reload && searchTimer === null) load();
   };
   const capacityObserver = new ResizeObserver(() => {
+    if (!pluginsDialog.open || tab !== "discover") return;
     clearTimeout(capacityTimer);
     capacityTimer = setTimeout(() => updateCapacity(), 200);
   });
-  capacityObserver.observe(results);
+  capacityObserver.observe(workspaceBody);
+  const clearSearchTimer = () => { clearTimeout(searchTimer); searchTimer = null; };
   window.addEventListener("justvoxel:server-selection-changed", (event) => {
     if (event.detail?.workspace !== "plugins") return;
     clearTimeout(capacityTimer);
-    clearTimeout(searchTimer);
+    clearSearchTimer();
     clearInventoryTimer();
     ++generation;
     controller?.abort();
@@ -9601,20 +9690,41 @@ if (pluginsDialog && pluginsOpen) {
     installController = null;
     closePanel(false);
     operationIdentity = null;
+    clearDiscoverPage();
     resetCursors();
     discoverServerKey = null;
     providerServerKey = null; acceptedServer = null;
     for (const name of ["modrinth", "hangar", "curseforge"]) { form.elements[name].checked = false; form.elements[name].disabled = true; }
-    results.replaceChildren();
-    if (pluginsDialog.open) { load(); resumePluginInstall(); }
+    if (pluginsDialog.open) { load(true); resumePluginInstall(); }
   });
-  const refreshWorkspace = () => {
+  const refreshWorkspace = async () => {
+    const revision = ++refreshRevision;
+    if (tab === "discover") {
+      clearSearchTimer();
+      ++generation;
+      controller?.abort();
+      previous.disabled = next.disabled = true;
+    }
+    const current = generation;
     jvNotify(state, "busy", jvT("ui.ba3bbbe10d8b"));
-    return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
-      .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });
+    try {
+      await globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true);
+      if (revision !== refreshRevision || !pluginsDialog.open) return;
+      const configurationChanged = await refreshCurseForgeStatus();
+      if (revision !== refreshRevision || !pluginsDialog.open) return;
+      if (configurationChanged && tab === "discover") reloadDiscoverAfterCurseForgeChange();
+      else if (current === generation) { resetCursors(); load(); }
+    } catch (error) {
+      if (revision !== refreshRevision || current !== generation || !pluginsDialog.open) return;
+      if (tab === "discover") {
+        previous.disabled = pageIndex === 0;
+        next.disabled = !nextCursor;
+      }
+      jvNotify(state, "error", error.message);
+    }
   };
   systemWorkspaceDialog?.addEventListener("close", resumePluginDiagnostic);
-  const workspaceWindow = setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }, onClose: () => { providerServerKey = null; acceptedServer = null; curseForgeKey.value = ""; dismissCurseForgeNotice(); curseForgeSwitch.checked = false; syncCurseForgeInfo(); clearTimeout(capacityTimer); clearTimeout(searchTimer); clearInventoryTimer(); ++generation; controller?.abort(); resetCursors(); closePanel(); } });
+  const workspaceWindow = setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }, onClose: () => { ++refreshRevision; ++curseForgeRevision; providerServerKey = null; acceptedServer = null; curseForgeKey.value = ""; dismissCurseForgeNotice(); curseForgeSwitch.checked = false; syncCurseForgeInfo(); clearTimeout(capacityTimer); clearSearchTimer(); clearInventoryTimer(); ++generation; controller?.abort(); clearDiscoverPage(); resetCursors(); closePanel(); } });
   pluginsOpen.addEventListener("click", () => {
     if (!document.body.classList.contains("role-administrator")) return;
     const controlCenter = document.querySelector("[data-control-center]");
@@ -9624,29 +9734,30 @@ if (pluginsDialog && pluginsOpen) {
   pluginsDialog.querySelector("[data-plugins-close]").addEventListener("click", () => workspaceWindow?.close());
   pluginsDialog.querySelector("[data-plugins-refresh]").addEventListener("click", refreshWorkspace);
   pluginsDialog.querySelectorAll("[data-plugins-tab]").forEach((button) => button.addEventListener("click", () => {
-    clearTimeout(searchTimer);
+    clearTimeout(capacityTimer);
+    clearSearchTimer();
     clearInventoryTimer();
+    if (tab === "discover" && button.dataset.pluginsTab !== "discover") clearDiscoverPage();
     tab = button.dataset.pluginsTab;
     dismissCurseForgeNotice();
     resetCursors();
     pluginsDialog.querySelectorAll("[data-plugins-tab]").forEach((node) => node.setAttribute("aria-selected", String(node === button)));
-    updateCapacity(false);
-    load();
+    load(true);
   }));
   form.elements.q.addEventListener("input", () => {
-    clearTimeout(searchTimer);
+    clearSearchTimer();
     ++generation;
     controller?.abort();
+    clearDiscoverPage();
     resetCursors();
-    previous.disabled = true;
-    next.disabled = true;
-    searchTimer = setTimeout(() => load(), 250);
+    jvNotify(state, "busy", jvT("ui.e1d147ffcc21", {v0: (contentPlural())}));
+    searchTimer = setTimeout(() => { searchTimer = null; load(); }, 250);
   });
-  form.addEventListener("submit", (event) => { event.preventDefault(); clearTimeout(searchTimer); resetCursors(); load(); });
-  form.querySelectorAll('input[name="compatible_only"],input[name="release_only"],input[name="modrinth"],input[name="hangar"]').forEach((control) => control.addEventListener("change", () => { clearTimeout(searchTimer); resetCursors(); load(); }));
-  previous.addEventListener("click", () => { if (pageIndex > 0) { cursor = pageCursors[--pageIndex]; load(); } });
+  form.addEventListener("submit", (event) => { event.preventDefault(); clearSearchTimer(); resetCursors(); load(); });
+  form.querySelectorAll('input[name="compatible_only"],input[name="release_only"],input[name="modrinth"],input[name="hangar"]').forEach((control) => control.addEventListener("change", () => { clearSearchTimer(); resetCursors(); load(); }));
+  previous.addEventListener("click", () => { if (!previous.disabled && pageIndex > 0) { cursor = pageCursors[--pageIndex]; load(); } });
   next.addEventListener("click", () => {
-    if (!nextCursor) return;
+    if (next.disabled || !nextCursor) return;
     pageCursors[pageIndex + 1] = nextCursor;
     cursor = pageCursors[++pageIndex];
     load();
