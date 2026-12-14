@@ -84,8 +84,9 @@ install-plan are suppressed even if the catalog release differs. Manual JARs
 are not matched by name, and JustVoxel-managed projects retain their special treatment.
 
 Pagination displays **Page X of Y** with **Previous** and **Next** navigation
-using authoritative composite Modrinth/Hangar cursors. Next uses the returned
-next cursor; Previous uses an already-known cursor and freshly fetches that page.
+using authoritative composite provider cursors. Next uses the continuation after
+the last accepted batch. Previous starts a fresh request at the saved start
+cursor for that logical page.
 Only cursors are kept temporarily in memory; catalog payloads and cards are never
 cached. Refresh, search changes/submission, source/filter changes, authoritative
 server-context changes, capacity changes and workspace close/reopen clear cursor
@@ -237,8 +238,12 @@ Responses contain enabled-source booleans, `cursor` and nullable `next_cursor`,
 each cursor carrying both offsets and `hangar_first`, plus projects and raw total.
 Previous/Next use the actual in-memory composite history. Search/filter/source
 changes, Refresh, authoritative server-context changes and workspace close/reopen
-reset it. Capacity changes also discard history and restart both provider cursors
-at page 1.
+reset it. Capacity changes also discard history and restart the provider cursors
+at page 1. Each backend request still accepts at most 24 results. Discover can
+combine up to eight requests into one display page. Each batch requests up to
+the remaining visible capacity and uses the previous batch's continuation.
+Results appear as batches arrive. A later request failure leaves accepted
+results visible alongside the error.
 
 Live search retains its 250 ms debounce, stale-request cancellation and immediate
 Enter submission. Compatible only and Release only start enabled and apply to
@@ -314,9 +319,12 @@ Compatibility means publisher Minecraft/loader compatibility, never verified
 third-party runtime compatibility. With Compatible only OFF, other Paper versions
 can be browsed without claiming compatibility. Unknown active Minecraft versions
 require that filter OFF. Upstream failures are reported as unavailable, not as
-proven incompatibility. Discover measures grid columns and available height for
-1–12 cards per page; a capacity change resets both provider cursors and history
-to page 1. Installed has no catalog pagination.
+proven incompatibility. Discover sizes the display page from the workspace's
+available width and height, with space for the search toolbar and pagination.
+A settled resize reloads only when the number of visible cards changes. Showing
+or hiding the loading notice leaves capacity unchanged, and refreshing the
+same catalog view keeps its cards visible until the replacement page arrives.
+Installed has no catalog pagination.
 
 Installed reads regular JARs under the configured data directory's `plugins`
 folder. It refuses a symlinked plugin folder and skips symlinked JARs and unrelated

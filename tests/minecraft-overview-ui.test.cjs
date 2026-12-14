@@ -62,7 +62,7 @@ test('Overview uses the setup-style toggle, combined framed Save and compact del
 test('Cross-play reuses Version opener inline and diagnostic reports share a scoped gap', () => {
   const crossplay = between('    } else if (tab === "crossplay")', '    const actions = document.createElement("div");');
   assert.ok(crossplay.indexOf('if (!status.managed_crossplay_available)') < crossplay.indexOf('shortcut.innerHTML'));
-  assert.match(crossplay, /shortcut.innerHTML = .*· open.*data-open-version>Version</);
+  assert.match(crossplay, /shortcut.innerHTML = .*· Open.*data-open-version>Version</);
   assert.ok(source.includes('node.textContent = `Cross-play enabled · Minecraft ${installed} · Geyser/Floodgate compatible with ${status.geyser_supported_version}`;'));
   assert.match(source, /querySelector\('\[data-open-version\]'\).*document.querySelector\("\[data-version-open\]"\)\?\.click\(\)/);
   assert.match(css, /\.minecraft-crossplay-status\{[^}]*flex-wrap:wrap/);

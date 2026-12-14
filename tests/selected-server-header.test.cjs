@@ -219,6 +219,8 @@ for (const [workspace, refresh, ticket] of [
       ...(workspace === 'plugins' ? {
         form:{elements:Object.fromEntries(['modrinth', 'hangar', 'curseforge'].map(name => [name, {checked:true,disabled:false}]))},
         providerServerKey:'old',acceptedServer:{instance_id:'jv-first01'},
+        clearSearchTimer() {},
+        clearDiscoverPage() { content.replaceChildren(); },
       } : {}),
       ...(ticket ? {[ticket]:0} : {}),
       currentTab:'export', tabURLs:{export:'/workspace/migration/export'},
@@ -470,9 +472,18 @@ for (const workspace of workspaces) {
           location:{search:''},
           addEventListener: (_, callback) => { changeSelection = callback; },
         }, state:{}, [dialogName]:dialog, refreshButton:button,
+        ...(workspace === 'version' ? {
+          sequence:0, content:new Element('div'), operationKinds:new Map(),
+          updateOperation:'', completedOperation:null, containerCompleted:null, containerSubmitted:null,
+          containerOperation:'', showContainerProgress:undefined, maintenanceRequest:null,
+          justVoxelSelectionGeneration:p.context.justVoxelSelectionGeneration,
+        } : {}),
         ...(workspace === 'plugins' ? {
           systemWorkspaceDialog:new Element('dialog'),
           resumePluginDiagnostic() {},
+          tab:'discover', generation:0, refreshRevision:0, controller:null,
+          previous:{}, next:{},
+          clearSearchTimer() {},
         } : {}),
         ...(workspace === 'migration' ? {
           ...migrationPresentation(dialog),
@@ -486,6 +497,10 @@ for (const workspace of workspaces) {
         loadCurrentTab:load,loadBackups:load,loadMigration:load,loadMigrationEntry:load,render:load,load,
         refreshCurseForgeStatus() {},resetCursors() {},updateCapacity() {},resumePluginInstall() {},
       });
+      if (workspace === 'version') {
+        vm.runInContext(selectionHandler(script, 'const versionLauncher'), ctx);
+        p.context.window.dispatchEvent = event => changeSelection(event);
+      }
       if (workspace === 'migration') {
         const handler = selectionHandler(script, 'if (migrationOpen && migrationDialog)');
         vm.runInContext(migrationBusySource + '\n' + handler, ctx);

@@ -1200,6 +1200,8 @@ button.quick-look-backup-action{padding:0;border:0;border-radius:0;background:tr
 .minecraft-native-grid{gap:0 var(--jv-space-md)}
 .minecraft-native-grid>label{min-width:0}
 .minecraft-native-grid>label:nth-child(3):last-child{grid-column:1 / -1}
+[data-minecraft-settings-tab="gameplay"] .minecraft-native-grid>label{display:flex;flex-direction:column;justify-content:flex-end;overflow-wrap:anywhere}
+[data-minecraft-settings-tab="gameplay"] .minecraft-native-grid :is(input,select){display:block;min-width:0;height:2.5rem}
 .minecraft-native-help{margin-top:.2rem;line-height:1.35}
 .minecraft-native-presets{margin:var(--jv-space-sm) 0 0;gap:var(--jv-space-sm)}
 .minecraft-native-memory-status{margin-top:var(--jv-space-sm);padding:.55rem .7rem}
@@ -1594,6 +1596,8 @@ label.server-software-card>input[type=radio]{position:absolute;width:1px;min-wid
 .plugins-pagination-support{flex:1 1 30rem;min-width:0;color:var(--jv-muted,#aeb8c0);line-height:1.4}
 .plugins-pagination-support a{color:var(--jv-accent,#68bd8e);text-decoration:underline;text-underline-offset:2px}
 .plugins-pagination-controls{display:flex;flex:none;align-items:center;gap:.6rem;margin-left:auto;white-space:nowrap}
+.plugins-workspace-body:has(>.plugins-search:not([hidden])) > :is(.plugins-search,.plugins-results,.plugins-pagination){max-width:none}
+.plugins-workspace-body:has(>.plugins-search:not([hidden]))>.plugins-results{grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr));scrollbar-gutter:stable}
 @container(max-width:680px){.plugins-search{flex-wrap:wrap}.plugins-search-field{flex-basis:160px}}
 .plugins-workspace-dialog [hidden]{display:none!important}
 @media(max-width:700px){.plugins-workspace-dialog{position:fixed;inset:var(--jv-workspace-top-inset) .25rem .25rem .25rem!important;width:auto!important;height:calc(100dvh - var(--jv-workspace-top-inset) - .25rem)!important;min-width:0;min-height:0;max-width:none;max-height:calc(100dvh - var(--jv-workspace-top-inset) - .25rem);resize:none}.plugins-workspace-header{cursor:default;touch-action:auto}}
@@ -1806,6 +1810,7 @@ label.server-software-card>input[type=radio]{position:absolute;width:1px;min-wid
 .minecraft-overview-delete h3{margin:0;color:var(--jv-error);font-weight:800;overflow-wrap:anywhere}
 .minecraft-crossplay-status{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;margin-top:.8rem;min-width:0}
 .minecraft-crossplay-status [data-crossplay-compatibility]{min-width:0;overflow-wrap:anywhere}
+.minecraft-crossplay-shortcut{display:inline-flex;align-items:center;gap:.4rem;white-space:nowrap}
 .system-logs-list.system-diagnostic-report-files{margin-top:.8rem}
 
 /* Recent logs follows the System Health flex-height chain. */

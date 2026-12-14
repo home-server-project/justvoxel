@@ -4,20 +4,7 @@ This roadmap lists features that JustVoxel still plans to build. Working feature
 
 ## Active development
 
-### Server cloning and controlled software conversion
-
-Multiple independent Minecraft instances are implemented and can run concurrently.
-Each current instance has its own immutable identity, configuration, container,
-ports, storage, backups, lifecycle, and status.
-
-The remaining project is safe cloning and broader software conversion:
-
-- Clone an existing server into a separate instance while leaving the source unchanged.
-- Discover the source software, Minecraft version, plugins, mods, and loader requirements before offering a conversion.
-- Allow a reviewed conversion only when the destination software and retained content are compatible.
-- When compatibility is incomplete or unknown, offer a normal clone without conversion instead of risking the source.
-- Identify incompatible plugins or mods clearly so the administrator can remove them and review the conversion again.
-- Keep existing supported Paper/Purpur changes working while the broader compatibility design is developed.
+---
 
 ## Planned features
 
