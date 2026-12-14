@@ -771,7 +771,10 @@ another backup or restart. A CurseForge release that needs a manual JAR upload
 is skipped and can be installed through the individual upload workflow.
 
 Batch outcomes are `completed_successfully`, `completed_with_errors` (including
-skipped projects), `halted`, and `interrupted`. An unverified child installation
+skipped projects), `halted`, and `interrupted`. A startup failure confirmed
+during runtime verification is reported against the current project. The Agent
+continues with the next project after verifying rollback and restoration of the
+original running or stopped state. An unverified child installation
 keeps the existing Plugins recovery actions available and stops the queue.
 After an Agent restart, the batch report retains durable outcomes and the queue
 ends. If saving a finished batch's parent report fails temporarily, the Agent

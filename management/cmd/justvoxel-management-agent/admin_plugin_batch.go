@@ -472,6 +472,9 @@ func (s *server) checkPluginBatchBoundary(ctx context.Context, j operationJourna
 		return "", "unknown", err
 	}
 	status, err := instanceRuntimes.observe(ctx, j.InstanceID)
+	if status.inactiveFailure {
+		status.State = "stopped"
+	}
 	if err != nil || (status.State != "running" && status.State != "stopped") {
 		return "", "unknown", errors.New("Current Minecraft runtime state could not be verified")
 	}

@@ -21,7 +21,12 @@ import (
 
 func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixture, pluginServerContext) {
 	t.Helper()
-	f := newPluginInstallFixtureFor(t, loader, "1.21.8")
+	return curseForgeCatalogFixtureFor(t, loader, "1.21.8", 20)
+}
+
+func curseForgeCatalogFixtureFor(t *testing.T, loader, gameVersion string, fileID int64) (*pluginInstallFixture, pluginServerContext) {
+	t.Helper()
+	f := newPluginInstallFixtureFor(t, loader, gameVersion)
 	oldDir, oldClient := curseForgeDirectory, curseForgeClient
 	curseForgeDirectory = curseForgeTestDirectory(t)
 	t.Cleanup(func() { curseForgeDirectory = oldDir; curseForgeClient = oldClient })
@@ -37,10 +42,10 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 	c := pluginContentContext(loader)
 	c.InstanceID = "jv-a1b2c3"
 	c.Configured = true
-	c.MinecraftVersion = "1.21.8"
+	c.MinecraftVersion = gameVersion
 	raw := f.jars["root.jar"]
 	class := int64(5)
-	versions := []string{"1.21.8", "Bukkit"}
+	versions := []string{gameVersion, "Bukkit"}
 	if c.ContentKind == "mods" {
 		if err := os.Mkdir(filepath.Join(f.data, "mods"), 0700); err != nil {
 			t.Fatal(err)
@@ -48,10 +53,10 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 		raw = resetModJar(t, loader)
 		class = 6
 		_, name := curseForgeLoader(c)
-		versions = []string{"1.21.8", name, "Server"}
+		versions = []string{gameVersion, name, "Server"}
 	}
 	sum := sha1.Sum(raw)
-	file := curseForgeFile{ID: 20, ModID: 10, Game: 1, Available: true, Filename: "root.jar", DisplayName: "1", Size: int64(len(raw)), URL: "https://edge.forgecdn.net/files/1234/567/root.jar", GameVersions: versions, Release: 1, Status: 4, Published: "2026-01-01T00:00:00Z", Dependencies: []curseForgeDependency{}}
+	file := curseForgeFile{ID: fileID, ModID: 10, Game: 1, Available: true, Filename: "root.jar", DisplayName: "1", Size: int64(len(raw)), URL: "https://edge.forgecdn.net/files/1234/567/root.jar", GameVersions: versions, Release: 1, Status: 4, Published: "2026-01-01T00:00:00Z", Dependencies: []curseForgeDependency{}}
 	file.Hashes = append(file.Hashes, struct {
 		Value string `json:"value"`
 		Algo  int    `json:"algo"`
@@ -77,7 +82,7 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 			payload = map[string]any{"data": []any{map[string]any{"id": 5, "gameId": 1, "slug": "bukkit-plugins", "isClass": true}, map[string]any{"id": 6, "gameId": 1, "slug": "mc-mods", "isClass": true}}}
 		case "/v1/mods/10":
 			payload = map[string]any{"data": projectJSON}
-		case "/v1/mods/10/files/20":
+		case "/v1/mods/10/files/" + strconv.FormatInt(fileID, 10):
 			payload = map[string]any{"data": file}
 		case "/v1/mods/10/files":
 			payload = map[string]any{"data": []curseForgeFile{file}, "pagination": curseForgePagination{0, 25, 1, 1}}
