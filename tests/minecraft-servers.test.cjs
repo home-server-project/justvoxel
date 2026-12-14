@@ -949,29 +949,37 @@ test('Authorization refusals and login redirects stop recovery without schedulin
   }
 });
 
-test('Plugins capacity uses actual geometry up to 24 and retains resize pagination reset', () => {
+test('Discover capacity uses workspace geometry and retains resize pagination reset', () => {
   const app = readFileSync(`${root}static/app.js`, 'utf8');
   const start = app.indexOf('  const discoverCapacity =');
   const end = app.indexOf('  const updateCapacity =', start);
-  for (const [columns, rows, expected] of [[1, 2, 2], [2, 3, 6], [4, 4, 16], [5, 4, 20], [5, 6, 24]]) {
+  for (const [columns, rows, expected] of [[1, 2, 2], [2, 3, 6], [4, 4, 16], [5, 4, 20], [5, 6, 30], [12, 12, 144]]) {
+    const results = {};
+    const workspaceBody = {clientWidth: columns * 300, clientHeight: rows * 144 + (rows - 1) * 8 + 16 + 40 + 44 + 16};
     const context = vm.createContext({
-      results: {clientHeight: rows * 144, getBoundingClientRect: () => ({width: columns * 300, height: rows * 144})},
-      pageLimit: 8, getComputedStyle: () => ({gridTemplateColumns: Array(columns).fill('300px').join(' '), rowGap: '0px', getPropertyValue: () => '144px'}),
+      results, workspaceBody, pageLimit: 8,
+      form: {getBoundingClientRect: () => ({height: 40})},
+      pagination: {getBoundingClientRect: () => ({height: 44})},
+      getComputedStyle: node => node === results
+        ? {gridTemplateColumns: Array(columns).fill('300px').join(' '), gridAutoRows: '144px', rowGap: '8px'}
+        : {paddingTop: '8px', paddingBottom: '8px', rowGap: '8px'},
     });
     vm.runInContext(app.slice(start, end) + '\nglobalThis.capacity = discoverCapacity;', context);
     assert.equal(context.capacity(), expected);
   }
-  const capacity = app.slice(start, app.indexOf('  capacityObserver.observe(results);', end));
-  assert.match(capacity, /Math\.min\(24, columns \* rows\)/);
+  const observer = '  capacityObserver.observe(workspaceBody);';
+  const capacity = app.slice(start, app.indexOf(observer, end) + observer.length);
+  assert.ok(capacity.includes(observer));
   assert.match(capacity, /new ResizeObserver/);
   assert.match(capacity, /if \(newLimit === pageLimit\) return;/);
-  assert.match(capacity, /pageLimit = newLimit;\s*resetCursors\(\);\s*if \(reload\) load\(\)/);
+  assert.match(capacity, /pageLimit = newLimit;\s*resetCursors\(\);\s*if \(reload && searchTimer === null\) load\(\)/);
   const css = readFileSync(`${root}static/app.css`, 'utf8');
   for (const selector of ['.plugins-search', '.plugins-results', '.plugins-pagination']) {
     const start = css.indexOf(selector + '{');
     assert.doesNotMatch(css.slice(start, css.indexOf('}', start)), /1080px/);
   }
   for (const columns of [4, 5]) assert.ok(css.includes(`.plugins-results{grid-template-columns:repeat(${columns},minmax(0,1fr))}`));
+  assert.match(css, /\.plugins-results\{grid-template-columns:repeat\(auto-fill,/);
 });
 
 for (const workspace of ['minecraft', 'backups', 'version', 'plugins']) {

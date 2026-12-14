@@ -158,10 +158,10 @@ func TestCurseForgeInlineFormAndNoticeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	script, _ := englishPresentationAsset("static/app.js")
-	js := string(script)
-	start := strings.Index(js, "  const curseForgeSwitch =")
-	end := strings.Index(js[start:], "  const returnToInstalled =") + start
+	js := pluginWorkspaceScript(t)
+	cursors := pluginScriptSection(t, js, "  const firstCursor =", "  const text =")
+	searchTimer := pluginScriptSection(t, js, "  const clearSearchTimer =", "  window.addEventListener(\"justvoxel:server-selection-changed\"")
+	curseForge := pluginScriptSection(t, js, "  const curseForgeSwitch =", "  const returnToInstalled =")
 	harness := `
  (async () => {
  const assert = require("node:assert/strict");
@@ -170,17 +170,38 @@ func TestCurseForgeInlineFormAndNoticeLifecycle(t *testing.T) {
  const clearTimeout=id=>{cleared.push(id);timers.delete(id);};
  const make=()=>({hidden:true,checked:false,disabled:false,value:"",focus(){this.focused=true;},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},setAttribute(){},append(){},dataset:{},style:{},getBoundingClientRect(){return {left:100,right:600,width:250};},parentElement:{getBoundingClientRect(){return {left:100};}},classList:{add(){}},click(){this.listeners.click?.();}});
  const get=key=>{if(!nodes.has(key))nodes.set(key,make());return nodes.get(key);};
- const pluginsDialog={getBoundingClientRect(){return {left:0,right:800};},querySelector:get,addEventListener(type,fn){this[type]=fn;}};
+ const pluginsDialog={open:true,getBoundingClientRect(){return {left:0,right:800};},querySelector:get,addEventListener(type,fn){this[type]=fn;}};
  const document={querySelector(){return {value:"csrf-token"};},createElement:make};
  const panel=make(),panelBody=make();
  const text=()=>make(),panelAction=(label,action)=>{const n=make();n.label=label;n.listeners.click=action;return n;};
  const panelDismiss=(label)=>panelAction(label,closePanel);
  let opened=0, confirmRemove; const showPanel=()=>{opened++;},closePanel=()=>{},overlayActions=(cancel,remove)=>{confirmRemove=remove.listeners.click;};
- let tab="discover";const acceptedServer={providers:{curseforge:true}};let providerServerKey="paper",searchTimer=null,loads=0;const resetCursors=()=>{},load=()=>loads++;
+ const acceptedServer={providers:{curseforge:true}},providerServerKey="paper";
+ const previous=make(),next=make(),pageLabel=make();
+ const results={cards:[],replaceChildren(){this.cards=[];}};
+ let searchTimer=null,totalPages=1,loads=0;
+ const load=()=>{loads++;};
  let respond=async()=>({ok:true,status:200,json:async()=>({configured:true})});
  const fetch=async (url,options)=>{requests.push({url,options});return respond(options);};
  const queueMicrotask=()=>{};
- ` + js[start:end] + `
+ ` + cursors + searchTimer + curseForge + `
+ const dirtyDiscover=()=>{
+   const continuation={...firstCursor(),modrinth_offset:24,curseforge_offset:12,provider_turn:2};
+   displayedDiscoverKey="prior configuration";
+   results.cards=["prior catalog result"];
+   pageCursors=[firstCursor(),continuation];pageIndex=1;cursor=continuation;nextCursor=continuation;
+   previous.disabled=next.disabled=false;
+   searchTimer=setTimeout(()=>assert.fail("obsolete search fired"),250);
+   return {timer:searchTimer,loads};
+ };
+ const invalidated=before=>{
+   assert.equal(loads,before.loads+1);
+   assert.equal(searchTimer,null);assert.equal(timers.has(before.timer),false);
+   assert.equal(displayedDiscoverKey,null);assert.deepEqual(results.cards,[]);
+   assert.equal(pageIndex,0);assert.deepEqual(cursor,firstCursor());
+   assert.deepEqual(pageCursors,[firstCursor()]);assert.equal(nextCursor,null);
+   assert.equal(previous.disabled,true);assert.equal(next.disabled,true);
+ };
  applyCurseForgeStatus({configured:false});
  curseForgeSwitch.checked=true;curseForgeSwitch.listeners.change();
  assert.equal(curseForgeSwitch.checked,false);assert.equal(curseForgeNotice.hidden,false);assert.equal(requests.length,0);
@@ -215,15 +236,20 @@ func TestCurseForgeInlineFormAndNoticeLifecycle(t *testing.T) {
  available();assert.equal(curseForgeSwitch.disabled,true);assert.equal(curseForgeSwitch.checked,false);
  assert.equal(mask.hidden,true);assert.equal(curseForgeRemove.hidden,true);assert.equal(curseForgeSave.textContent,"Save API key");
  let finishPUT;respond=()=>new Promise(resolve=>{finishPUT=resolve;});
+ const beforeSave=dirtyDiscover();
  curseForgeKey.value="replacement-private-key";const saving=submit();
  assert.equal(curseForgeKey.value,"");assert.equal(curseForgeKey.disabled,false);assert.equal(curseForgeSave.disabled,true);
  const put=requests.at(-1);assert.equal(put.url,"/api/plugins/workspace/curseforge-api");assert.equal(put.options.method,"PUT");
  assert.equal(put.options.body.get("csrf"),"csrf-token");assert.equal(put.options.body.get("key"),"replacement-private-key");
  finishPUT({ok:true,status:200,json:async()=>({configured:true})});await saving;configured();assert.equal(curseForgeFeedback.textContent,"");
+ invalidated(beforeSave);
  // Failed PUT clears the field and restores submission without echoing the key or server error.
  respond=async()=>{throw new Error("replacement-private-key");};
+ const beforeFailedSave=dirtyDiscover();
  curseForgeKey.value="replacement-private-key";await submit();available();assert.equal(curseForgeKey.value,"");
  assert.equal(curseForgeFeedback.textContent,"API key could not be saved. Enter the complete key and retry.");
+ assert.equal(loads,beforeFailedSave.loads);assert.equal(searchTimer,beforeFailedSave.timer);
+ assert.deepEqual(results.cards,["prior catalog result"]);
  const beforeInvalid=requests.length;
  for(const invalid of ["   ","key\nline","key\u0001","key\u2028"]){curseForgeKey.value=invalid;await submit();}
  assert.equal(requests.length,beforeInvalid);available();
@@ -231,13 +257,18 @@ func TestCurseForgeInlineFormAndNoticeLifecycle(t *testing.T) {
  let failStale;respond=()=>new Promise((resolve,reject)=>{failStale=reject;});const stale=refreshCurseForgeStatus();
  respond=async()=>({ok:true,status:200,json:async()=>({configured:true})});curseForgeKey.value="new-private-key";await submit();
  failStale(new Error("offline"));await stale;configured();
+ invalidated(beforeFailedSave);
  // Keep the existing confirmation and secure DELETE path.
  curseForgeRemove.click();assert.equal(opened,1);assert.equal(typeof confirmRemove,"function");
+ const beforeDelete=dirtyDiscover();
  respond=async()=>({ok:false,status:500,json:async()=>({})});await confirmRemove();configured();
+ assert.equal(loads,beforeDelete.loads);assert.equal(searchTimer,beforeDelete.timer);
+ assert.deepEqual(results.cards,["prior catalog result"]);
  respond=async()=>({ok:true,status:200,json:async()=>({configured:false})});
  curseForgeSwitch.checked=true;curseForgeKey.value="unsaved-private-key";await confirmRemove();unconfigured();
  assert.equal(curseForgeKey.value,"");assert.equal(curseForgeSwitch.checked,false);
  assert.equal(requests.at(-1).options.method,"DELETE");assert.equal(requests.at(-1).options.body.get("csrf"),"csrf-token");assert.equal(requests.at(-1).options.body.has("key"),false);
+ invalidated(beforeDelete);
  })().catch(error=>{console.error(error);process.exitCode=1;});
  `
 	if out, err := nodeTestCommand("-e", harness).CombinedOutput(); err != nil {

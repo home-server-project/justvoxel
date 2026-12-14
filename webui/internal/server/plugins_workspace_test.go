@@ -944,7 +944,7 @@ func TestPluginsWorkspaceToolbarCapacityAndPagination(t *testing.T) {
 			t.Fatal("visible toolbar text remains", forbidden)
 		}
 	}
-	for _, want := range []string{`limit: String(pageLimit)`, `results.getBoundingClientRect()`, `style.gridTemplateColumns`, `results.clientHeight`, `style.getPropertyValue("--plugins-card-height")`, `columns * rows`, `Math.min(24`, `new ResizeObserver`, `setTimeout(() => updateCapacity(), 200)`, `resetCursors();`, `pageIndex = 0`, `const currentPage = pageIndex + 1`, `totalPages = Math.max(1, Math.ceil(payload.total / pageLimit))`, "pageLabel.textContent = `Page ${currentPage} of ${totalPages}`", `cursor = pageCursors[--pageIndex]`, `pageCursors[pageIndex + 1] = nextCursor`, `event.preventDefault()`} {
+	for _, want := range []string{`query.set("limit", String(limit))`, `capacityObserver.observe(workspaceBody)`, `style.gridTemplateColumns`, `workspaceBody.clientHeight`, `style.gridAutoRows`, `columns * rows`, `Math.min(24`, `new ResizeObserver`, `setTimeout(() => updateCapacity(), 200)`, `resetCursors();`, `pageIndex = 0`, `totalPages = Math.max(1, Math.ceil(accepted.total / capacity))`, "pageLabel.textContent = `Page ${index + 1} of ${totalPages}`", `cursor = pageCursors[--pageIndex]`, `pageCursors[pageIndex + 1] = nextCursor`, `event.preventDefault()`} {
 		if !strings.Contains(js, want) {
 			t.Fatal("dynamic catalog behavior missing", want)
 		}
@@ -1038,7 +1038,7 @@ func TestPluginCorrectionReviewAndCursorStructure(t *testing.T) {
 			t.Fatal("rejected behavior remains", forbidden)
 		}
 	}
-	for _, want := range []string{`pageCursors = [firstCursor()]`, `previous.disabled = pageIndex === 0`, `next.disabled = !nextCursor`, `nextCursor = payload.next_cursor`, `pageCursors[pageIndex + 1] = nextCursor`, `cursor = pageCursors[--pageIndex]`, `const currentPage = pageIndex + 1`, `resetCursors();`, `form.elements.q.addEventListener("input"`, `readOnlyReview("The publisher lists Paper support, but this JAR is not a direct Paper/Bukkit plugin. It may require an external loader or a different installation path, so JustVoxel will not place it in the plugins directory.")`, `renderInfo();`, `"Supported platforms"`, `"Supported versions"`, `versions.join(" / ")`, `"plugins-publisher-dependency-row"`, `values.join(" / ")`, `text("li", artifact.filename, "plugins-file-row")`, `readableSize(artifact.size)`, `overlayActions(panelDismiss("Done"))`, `overlayActions(panelDismiss())`} {
+	for _, want := range []string{`pageCursors = [firstCursor()]`, `previous.disabled = index === 0`, `next.disabled = !nextCursor`, `continuation = payload.next_cursor`, `pageCursors[pageIndex + 1] = nextCursor`, `cursor = pageCursors[--pageIndex]`, `resetCursors();`, `form.elements.q.addEventListener("input"`, `readOnlyReview("The publisher lists Paper support, but this JAR is not a direct Paper/Bukkit plugin. It may require an external loader or a different installation path, so JustVoxel will not place it in the plugins directory.")`, `renderInfo();`, `"Supported platforms"`, `"Supported versions"`, `versions.join(" / ")`, `"plugins-publisher-dependency-row"`, `values.join(" / ")`, `text("li", artifact.filename, "plugins-file-row")`, `readableSize(artifact.size)`, `overlayActions(panelDismiss("Done"))`, `overlayActions(panelDismiss())`} {
 		if !strings.Contains(script, want) {
 			t.Fatal("correction missing", want)
 		}
@@ -1150,20 +1150,19 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
 		t.Fatal("inventory loader boundary missing")
 	}
 	loader := script[start : start+end]
-	gate := `      if (tab !== "discover") {
-        const installation = await pluginRequest("operation", null, controller.signal);
-        if (current !== generation) return;
-        if (!pluginInventorySafe(installation.operation)) {
-          resumeActiveOperation(installation.operation, installGeneration);
-          jvNotify(state, "", "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.");
-          inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
-          return;
-        }
+	gate := `      if (tab === "discover") return loadDiscover(current, signal);
+      const installation = await pluginRequest("operation", null, signal);
+      if (current !== generation || !pluginsDialog.open) return;
+      if (!pluginInventorySafe(installation.operation)) {
+        resumeActiveOperation(installation.operation, installGeneration);
+        jvNotify(state, "", "Managed content operation is still being verified or recovered. Installed inventory will be available after the operation reaches a verified final state.");
+        inventoryTimer = setTimeout(() => recheckBlockedInventory(current), 1500);
+        return;
       }`
 	check := strings.Index(loader, gate)
 	clear := strings.Index(loader, "results.replaceChildren();")
 	fetch := strings.Index(loader, "const response = await fetch(globalThis.justVoxelSelectedURL(`/api/plugins/workspace/${tab}")
-	render := strings.Index(loader, `items.forEach((item) => results.append(tab === "discover" ? renderProject(item, server) : renderInstalled(item)))`)
+	render := strings.Index(loader, `payload.plugins.forEach((item) => results.append(renderInstalled(item)))`)
 	if clear < 0 || check <= clear || fetch <= check+len(gate) || render <= fetch {
 		t.Fatal("Installed/Updates must clear stale cards and check operation before inventory fetch/render; Discover must bypass the check")
 	}
@@ -1177,8 +1176,9 @@ func TestPluginsWorkspaceInventoryGatePrecedesFetchAndRendering(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`return globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)
-      .then(async () => { await refreshCurseForgeStatus(); resetCursors(); load(); }).catch(error => { if (state) jvNotify(state, "error", error.message); });`,
+		`await globalThis.justVoxelServerSelection(pluginsDialog.querySelector("[data-server-selector-slot]"), true)`,
+		`await refreshCurseForgeStatus()`,
+		`else if (current === generation) { resetCursors(); load(); }`,
 		`pluginsDialog.querySelector("[data-plugins-refresh]").addEventListener("click", refreshWorkspace)`,
 		`pluginsDialog.querySelectorAll("[data-plugins-tab]").forEach((button) => button.addEventListener("click"`,
 		`setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }`,
@@ -1422,21 +1422,21 @@ func TestPluginsWorkspaceApprovedLiveSearchAndSharedTabs(t *testing.T) {
 	}
 	script := pluginWorkspaceScript(t)
 	input := pluginScriptSection(t, script, `  form.elements.q.addEventListener("input"`, `  form.addEventListener("submit"`)
-	for _, want := range []string{`clearTimeout(searchTimer)`, `++generation`, `controller?.abort()`, `resetCursors()`, `searchTimer = setTimeout(() => load(), 250)`} {
+	for _, want := range []string{`clearSearchTimer()`, `++generation`, `controller?.abort()`, `resetCursors()`, `searchTimer = setTimeout(() => { searchTimer = null; load(); }, 250)`} {
 		if !strings.Contains(input, want) {
 			t.Fatal("live debounced search missing", want)
 		}
 	}
 	submit := pluginScriptSection(t, script, `  form.addEventListener("submit"`, `  previous.addEventListener`)
-	if !strings.Contains(submit, `event.preventDefault(); clearTimeout(searchTimer); resetCursors(); load();`) {
+	if !strings.Contains(submit, `event.preventDefault(); clearSearchTimer(); resetCursors(); load();`) {
 		t.Fatal("form submit/Enter must load immediately")
 	}
-	if !strings.Contains(submit, `"change", () => { clearTimeout(searchTimer); resetCursors(); load(); }`) {
+	if !strings.Contains(submit, `"change", () => { clearSearchTimer(); resetCursors(); load(); }`) {
 		t.Fatal("filters must reload immediately")
 	}
 	workspace := pluginScriptSection(t, script, "  const workspaceWindow = setupWorkspaceWindow(pluginsDialog,", `  pluginsOpen.addEventListener`)
 	close := pluginScriptSection(t, workspace, `onClose: () => {`, `} });`)
-	for _, want := range []string{`dismissCurseForgeNotice()`, `curseForgeSwitch.checked = false`, `syncCurseForgeInfo()`, `clearTimeout(capacityTimer)`, `clearTimeout(searchTimer)`, `clearInventoryTimer()`, `++generation`, `controller?.abort()`, `resetCursors()`, `closePanel()`} {
+	for _, want := range []string{`dismissCurseForgeNotice()`, `curseForgeSwitch.checked = false`, `syncCurseForgeInfo()`, `clearTimeout(capacityTimer)`, `clearSearchTimer()`, `clearInventoryTimer()`, `++generation`, `controller?.abort()`, `resetCursors()`, `closePanel()`} {
 		if !strings.Contains(close, want) {
 			t.Fatal("workspace close cleanup missing", want)
 		}
@@ -1636,6 +1636,8 @@ let generation = 0, aborts = 0, resets = 0, loads = 0, searchTimer = null, timer
 const controller = {abort:() => aborts++}, previous = {}, next = {}, pageLabel = {};
 const pluginsDialog = {querySelector:() => pageLabel}, resetCursors = () => resets++, load = () => loads++;
 const timers = new Map(), setTimeout = (fn,delay) => { timers.set(++timerID,{fn,delay}); return timerID; }, clearTimeout = (id) => timers.delete(id);
+const clearSearchTimer = () => { clearTimeout(searchTimer); searchTimer = null; };
+const state = {}, clearDiscoverPage = () => {};
 ` + events + `
 events.input(); events.input(); events.input();
 assert.equal(aborts,3); assert.equal(generation,3); assert.equal(resets,3); assert.equal(loads,0); assert.equal(timers.size,1);
@@ -2219,7 +2221,7 @@ const controls=[{name:"compatible_only"},{name:"release_only"},{name:"modrinth"}
 const form={querySelectorAll:(selector)=>{for(const c of controls)assert(selector.includes('input[name="'+c.name+'"]'));return controls.map(c=>({addEventListener:(event,fn)=>c.change=fn}));}};
 const previous={addEventListener:(event,fn)=>previous.click=fn},next={addEventListener:(event,fn)=>next.click=fn};
 let searchTimer=null,loads=0;
-const clearTimeout=()=>{},load=()=>{loads++};
+const clearSearchTimer=()=>{searchTimer=null},load=()=>{loads++};
 let totalPages=1;const pageLabel={};
 ` + cursors + navigation + filters + `
 const original=firstCursor();
@@ -2248,8 +2250,9 @@ const requests=[];let resets=0,providerServerKey=null,acceptedServer=null,discov
 const elements={q:{value:"query",setAttribute(){}},compatible_only:{checked:true},release_only:{checked:true},modrinth:{checked:false},hangar:{checked:false},curseforge:{checked:false}};
 const form={elements,querySelectorAll:()=>Object.values(elements)};
 const state={},context={},pagination={},previous={},next={},pageLabel={};
-let pageCursors=[],totalPages=1;const resetCursors=()=>{resets++};
-const document={body:{classList:{contains:()=>true}}};const pluginsDialog={};
+let pageCursors=[],totalPages=1,displayedDiscoverKey=null;const resetCursors=()=>{resets++};
+const clearDiscoverPage=()=>{displayedDiscoverKey=null;results.replaceChildren()};
+const document={body:{classList:{contains:()=>true}}};const pluginsDialog={open:true};
 const curseForgeSection={},curseForgeSwitch=elements.curseforge,curseForgeNotice={contains:()=>false},syncCurseForgeInfo=()=>{};
 const results={classList:{toggle(){}},replaceChildren(){},append(){throw new Error("unexpected result")}};
 let generation=0,controller=null,tab="discover",pageLimit=1,pageIndex=0,nextCursor=null,total=0;
@@ -2323,7 +2326,7 @@ func TestPluginsPageCursorInvalidationEvents(t *testing.T) {
 	script := pluginWorkspaceScript(t)
 	cursors := pluginScriptSection(t, script, "  const firstCursor =", "  const text =")
 	capacity := pluginScriptSection(t, script, "  const updateCapacity =", "  const capacityObserver =")
-	workspace := pluginScriptSection(t, script, "  const refreshWorkspace = () => {", "  // Role discovery")
+	workspace := pluginScriptSection(t, script, "  const clearSearchTimer =", "  // Role discovery")
 	program := `
 const assert=require("node:assert/strict");
 const eventNode=()=>({setAttribute(){},events:{},addEventListener(event,fn){this.events[event]=fn}});
@@ -2335,12 +2338,13 @@ const previous=eventNode(),next=eventNode(),pluginsOpen=eventNode(),refresh=even
 const tabs=[{...eventNode(),dataset:{pluginsTab:"discover"},setAttribute:()=>{}},{...eventNode(),dataset:{pluginsTab:"installed"},setAttribute:()=>{}}];
 const selectorSlot={};let selectionRefreshes=0,curseForgeRefreshes=0;
 const pluginsDialog={open:true,querySelector:s=>s==="[data-server-selector-slot]"?selectorSlot:s.includes("refresh")?refresh:close,querySelectorAll:()=>tabs};
-const systemWorkspaceDialog=new EventTarget();
+const systemWorkspaceDialog=new EventTarget(), window=new EventTarget();
 const resumePluginDiagnostic=()=>{};
 globalThis.justVoxelServerSelection=(slot,refresh)=>{assert.equal(slot,selectorSlot);assert.equal(refresh,true);selectionRefreshes++;return Promise.resolve()};
-const state={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
+const state={},results={replaceChildren(){}},pagination={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
 const curseForgeKey={value:"unsaved-private-key"};
-const refreshCurseForgeStatus=()=>curseForgeRefreshes++,dismissCurseForgeNotice=()=>{},curseForgeSwitch={},syncCurseForgeInfo=()=>{};
+let curseForgeRevision=0, installController=null, operationIdentity=null;
+const refreshCurseForgeStatus=()=>{curseForgeRefreshes++;return false},dismissCurseForgeNotice=()=>{},curseForgeSwitch={},syncCurseForgeInfo=()=>{};
 const setupWorkspaceWindow=(dialog,callbacks)=>{options=callbacks;return {open:callbacks.onOpen,close:callbacks.onClose}};
 const clearTimeout=()=>{},setTimeout=(fn)=>{searchTimer=fn;return fn},clearInventoryTimer=()=>{},closePanel=()=>closes++,resumePluginInstall=()=>resumes++;
 ` + cursors + `
@@ -2364,7 +2368,7 @@ dirty();const closeSignal=controller.signal;options.onClose();assert.equal(curse
 dirty();options.onOpen();assert.equal(resumes,1);await new Promise(resolve=>setImmediate(resolve));clean();assert.equal(selectionRefreshes,2);assert.equal(curseForgeRefreshes,2);
 dirty();tabs[1].events.click();clean();assert.equal(tab,"installed");tabs[0].events.click();clean();assert.equal(tab,"discover");
 // Normal Previous/Next still navigate the composite cursor history.
-nextCursor=second;next.events.click();assert.deepEqual(cursor,second);assert.equal(pageIndex,1);
+next.disabled=false;previous.disabled=false;nextCursor=second;next.events.click();assert.deepEqual(cursor,second);assert.equal(pageIndex,1);
 previous.events.click();assert.deepEqual(cursor,firstCursor());assert.equal(pageIndex,0);
 })().catch(error=>{console.error(error);process.exitCode=1});
 `
@@ -2372,6 +2376,379 @@ previous.events.click();assert.deepEqual(cursor,firstCursor());assert.equal(page
 		t.Fatalf("cursor invalidation: %v\n%s", err, out)
 	}
 }
+
+func TestPluginsDiscoverLayoutAndLoadingInBrowser(t *testing.T) {
+	source, err := assets.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, err := englishPresentationAsset("templates/header.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialog := pluginScriptSection(t, string(header), `  <dialog class="workspace-window plugins-workspace-dialog"`, `  <dialog class="workspace-window version-workspace-dialog"`)
+	program := pluginsDiscoverBrowserMocks +
+		pluginScriptSection(t, string(source), "const workspaceWindows =", "const liveConsoleRefreshDelay =") +
+		pluginScriptSection(t, string(source), "// Plugin workspace.", "const minecraftServersDialog =") +
+		pluginsDiscoverBrowserChecks
+	runWorkspaceBrowser(t, "3840,2160", `<button type="button" data-plugins-open>Plugins</button>`+dialog, program)
+}
+
+const pluginsDiscoverBrowserMocks = `
+let selectedServer = "jv-fixture1", finishCurseForgeSave;
+const requests = [], pending = [];
+let providerContextRequests = 0, selectionRefreshes = 0, configurationReads = 0;
+const systemWorkspaceDialog = null;
+const readWorkspaceWindowState = () => ({left:8, top:8});
+const writeWorkspaceWindowState = () => {};
+globalThis.justVoxelServerSelection = async (_slot, refresh) => {
+  if (refresh) selectionRefreshes++;
+};
+globalThis.justVoxelSelectionGeneration = {plugins:0};
+globalThis.justVoxelStaleSelection = () => Object.assign(new Error("Obsolete server"), {staleSelection:true});
+globalThis.justVoxelSelectedURL = (value, workspace) => {
+  assert(workspace === "plugins", "unexpected server workspace");
+  const url = new URL(value, location.origin);
+  url.searchParams.set("server", selectedServer);
+  return url.pathname + url.search;
+};
+const jsonResponse = (payload, status = 200) => ({ok:status === 200, status, json:async () => payload});
+const cursorStart = {modrinth_offset:0, hangar_offset:0, curseforge_offset:0, provider_turn:0, hangar_first:false};
+const positionAfter = (position, count) => ({
+  modrinth_offset:position.modrinth_offset + count,
+  hangar_offset:position.hangar_offset + count * 2,
+  curseforge_offset:position.curseforge_offset + count * 3,
+  provider_turn:(position.provider_turn + 1) % 3,
+  hangar_first:!position.hangar_first,
+});
+globalThis.fetch = async (value, options) => {
+  const url = new URL(value, location.origin), query = url.searchParams;
+  const id = query.get("server");
+  const mods = id === "jv-fixture2";
+  const server = {instance_id:id, supported:true, server_type:mods ? "fabric" : "paper",
+    minecraft_version:"1.21.8", content_kind:mods ? "mods" : "plugins",
+    providers:{modrinth:true, hangar:!mods, curseforge:true}};
+  switch (url.pathname) {
+    case "/api/plugins/workspace/operation": return jsonResponse({operation:null});
+    case "/api/plugins/workspace/installed": return jsonResponse({server, plugins:[]});
+    case "/api/plugins/workspace/curseforge-api":
+      if (options.method === "PUT") return new Promise(resolve => { finishCurseForgeSave = () => resolve(jsonResponse({configured:true})); });
+      configurationReads++;
+      return jsonResponse({configured:true});
+    case "/api/plugins/workspace/discover": break;
+    default: throw new Error("Unexpected fetch " + url.pathname);
+  }
+  const limit = Number(query.get("limit"));
+  assert(Number.isInteger(limit) && limit >= 1 && limit <= 24, "request exceeded the backend limit");
+  const position = Object.fromEntries(Object.keys(cursorStart).map(key => [key,
+    key === "hangar_first" ? query.get(key) === "true" : Number(query.get(key))]));
+  const providers = Object.fromEntries(["modrinth","hangar","curseforge"].map(name => [name, query.get(name) === "true"]));
+  const payload = {server, ...providers, cursor:position, next_cursor:null, projects:[], total:0};
+  const request = {query, position, limit, signal:options.signal};
+  requests.push(request);
+  if (!Object.values(providers).some(Boolean)) {
+    providerContextRequests++;
+    return jsonResponse(payload);
+  }
+  return new Promise(resolve => {
+    request.reply = (count, next = null, title = id + "/" + query.get("q")) => {
+      assert(count <= limit, "mock returned more items than requested");
+      const projects = Array.from({length:count}, (_, i) => ({
+        source:providers.hangar ? "Hangar" : "Modrinth", title:title + ":" + (position.modrinth_offset + i),
+        description:"Fixture result", version:{version_number:"1.0"},
+      }));
+      resolve(jsonResponse({...payload, projects, next_cursor:next, total:960}));
+    };
+    request.fail = () => resolve(jsonResponse({error:"Hangar catalog is unavailable. Try again later."}, 502));
+    pending.push(request);
+  });
+};
+`
+
+const pluginsDiscoverBrowserChecks = `
+workspaceCheck(async () => {
+  const dialog = document.querySelector("[data-plugins-workspace-dialog]");
+  const find = name => dialog.querySelector("[data-plugins-" + name + "]");
+  const body = find("body"), form = find("search"), results = find("results"), state = find("state");
+  const footer = find("pagination"), prev = find("previous"), next = find("next"), label = find("page");
+  const launcher = document.querySelector("[data-plugins-open]");
+  let stage, expectedCursor;
+  let resizeDeliveries = 0, observedBody = "none";
+  const resizeProbe = new ResizeObserver(([entry]) => {
+    resizeDeliveries++;
+    observedBody = Math.round(entry.contentRect.width) + "x" + Math.round(entry.contentRect.height);
+  });
+  resizeProbe.observe(body);
+  const diagnose = () => {
+    const bounds = dialog.getBoundingClientRect();
+    const last = requests.at(-1);
+    report.workspaceStage = stage;
+    report.workspaceDiagnostics = [
+      "requests=" + requests.length, "pending=" + pending.length,
+      "contextProbes=" + providerContextRequests, "selectionRefreshes=" + selectionRefreshes,
+      "configurationReads=" + configurationReads, "open=" + dialog.open,
+      "workspace=" + Math.round(bounds.width) + "x" + Math.round(bounds.height),
+      "body=" + body.clientWidth + "x" + body.clientHeight, "observedBody=" + observedBody,
+      "resizeDeliveries=" + resizeDeliveries, "cards=" + results.childElementCount,
+      "loading=" + (state.dataset.notification || (state.textContent ? "notice" : "idle")),
+      "expectedCursor=" + (expectedCursor ? JSON.stringify(expectedCursor) : "none"),
+      "lastCursor=" + (last ? JSON.stringify(last.position) : "none"),
+      "lastLimit=" + (last?.limit ?? "none"), "lastAborted=" + (last?.signal.aborted ?? "none"),
+    ].join(" ");
+  };
+  const at = (name, cursor = null) => {
+    stage = name;
+    expectedCursor = cursor;
+    diagnose();
+  };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const until = async (condition, message) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (condition()) return;
+      await wait(15);
+    }
+    diagnose();
+    throw new Error(message);
+  };
+  const take = async (name, cursor) => {
+    at(name, cursor);
+    await until(() => pending.length, "expected a catalog request");
+    const request = pending.shift();
+    diagnose();
+    equalPosition(request, cursor);
+    return request;
+  };
+  const count = () => results.childElementCount;
+  const clean = async () => {
+    const before = requests.length;
+    await wait(445);
+    diagnose();
+    assert(!pending.length && requests.length === before, "unexpected catalog reload");
+  };
+  const equalPosition = (request, expected) => {
+    for (const [key, value] of Object.entries(expected)) {
+      assert(request.query.get(key) === String(value), "incorrect " + key + " in composite cursor");
+    }
+  };
+  const size = (width, height) => {
+    dialog.style.width = width + "px";
+    dialog.style.height = height + "px";
+  };
+  const resize = async (name, width, height, cursor = null) => {
+    at(name, cursor);
+    const before = resizeDeliveries;
+    size(width, height);
+    await until(() => resizeDeliveries > before, "expected a native ResizeObserver delivery");
+    diagnose();
+  };
+  const geometry = () => {
+    const grid = results.getBoundingClientRect();
+    const toolbar = form.getBoundingClientRect(), pagination = footer.getBoundingClientRect();
+    assert(Math.abs(toolbar.left - grid.left) < 1 && Math.abs(pagination.left - grid.left) < 1 &&
+      Math.abs(toolbar.right - grid.right) < 1 && Math.abs(pagination.right - grid.right) < 1, "Discover lanes are misaligned");
+    const style = getComputedStyle(results);
+    const cols = style.gridTemplateColumns.split(" ").length;
+    const gap = parseFloat(style.rowGap);
+    const rows = Math.max(1, Math.floor((pagination.top - toolbar.bottom - gap) / (144 + gap)));
+    return {cols, rows, capacity:cols * rows, width:grid.width};
+  };
+  const finishPage = async (name, first, start, capacity, alreadyVisible = 0) => {
+    let request = first, position = alreadyVisible ? first.position : start;
+    let batch = alreadyVisible ? 2 : 1;
+    for (let remaining = capacity - alreadyVisible; remaining > 0;) {
+      equalPosition(request, position);
+      const limit = Math.min(24, remaining);
+      assert(request.limit === limit, "batch did not respect remaining display capacity");
+      position = positionAfter(position, limit);
+      request.reply(limit, position);
+      remaining -= limit;
+      if (remaining) request = await take(name + " / continuation batch " + ++batch, position);
+    }
+    await until(() => count() === capacity && !next.disabled && state.textContent === "", "full page did not settle");
+    const bounds = results.getBoundingClientRect();
+    const cards = [...results.children];
+    assert(cards.at(-1).getBoundingClientRect().bottom <= bounds.bottom + 1, "last result row does not fit");
+    assert(cards.every((card, i) => card.querySelector("h3").textContent.endsWith(":" + (start.modrinth_offset + i))), "batch order changed");
+    return position;
+  };
+  const refresh = () => find("refresh").click();
+  const change = name => {
+    form.elements[name].checked = !form.elements[name].checked;
+    form.elements[name].dispatchEvent(new Event("change"));
+  };
+  const tab = name => dialog.querySelector('[data-plugins-tab="' + name + '"]').click();
+
+  at("Initial workspace open");
+  size(550, 460);
+  launcher.click();
+  assert(dialog.open, "workspace launcher did not open the dialog");
+  at("Initial provider context", cursorStart);
+  await until(() => providerContextRequests === 1, "expected a provider context probe");
+  const slow = await take("Small workspace loading", cursorStart);
+  const small = geometry();
+  assert(small.cols === 1 && small.capacity < 24, "small workspace lost its single column");
+  assert(slow.query.get("hangar") === "true", "slow request must include Hangar");
+  assert(state.dataset.notification === "busy", "slow Hangar request lacks loading status");
+  await clean();
+  assert(!slow.signal.aborted, "loading notice cancelled Hangar");
+  await finishPage("Small workspace loading", slow, cursorStart, small.capacity);
+  assert(state.getBoundingClientRect().height === 0, "loading notification still occupies space after completion");
+  await clean();
+
+  const smallCard = results.firstElementChild;
+  await resize("FHD resize / intermediate size", 1720, 900, cursorStart);
+  await resize("FHD resize", 1850, 970, cursorStart);
+  const fhdRequest = await take("FHD resize", cursorStart);
+  const fhd = geometry();
+  assert(fhd.cols >= 5 && fhd.rows >= 4 && fhd.width > 1800, "FHD workspace did not use its available area");
+  assert(results.firstElementChild === smallCard, "resize cleared the accepted page before its replacement arrived");
+  await finishPage("FHD resize", fhdRequest, cursorStart, fhd.capacity);
+  await clean();
+  await resize("FHD resize within the same capacity", 1851, 970);
+  assert(geometry().capacity === fhd.capacity, "fixture resize crossed a capacity boundary");
+  await clean();
+
+  await resize("4K resize", 3750, 1990, cursorStart);
+  const first = await take("4K resize", cursorStart);
+  const large = geometry();
+  assert(large.cols >= 11 && large.rows >= 10, "4K workspace did not add sufficient columns and rows");
+  equalPosition(first, cursorStart);
+  const afterFirst = positionAfter(cursorStart, 24);
+  first.reply(24, afterFirst);
+  const second = await take("4K resize / continuation batch 2", afterFirst);
+  assert(count() === 24 && state.dataset.notification === "busy" && prev.disabled && next.disabled, "first batch was not shown with pagination locked");
+  next.click(); prev.click();
+  await clean();
+  equalPosition(second, afterFirst);
+  const pageTwo = await finishPage("4K resize", second, cursorStart, large.capacity, 24);
+  assert(label.textContent === "Page 1 of " + Math.ceil(960 / large.capacity), "label must use the raw upstream total");
+  next.click();
+  const nextPage = await take("Next logical page", pageTwo);
+  equalPosition(nextPage, pageTwo);
+  await finishPage("Next logical page", nextPage, pageTwo, large.capacity);
+  assert(label.textContent.startsWith("Page 2 of ") && !prev.disabled, "Next did not move one logical page");
+  prev.click();
+  const previousPage = await take("Previous logical page", cursorStart);
+  equalPosition(previousPage, cursorStart);
+  await finishPage("Previous logical page", previousPage, cursorStart, large.capacity);
+  assert(prev.disabled && label.textContent.startsWith("Page 1 of "), "Previous did not revisit the logical page start");
+
+  const oldCard = results.firstElementChild;
+  refresh();
+  const refreshFirst = await take("Refresh with retained results", cursorStart);
+  assert(results.firstElementChild === oldCard && state.dataset.notification === "busy", "refresh removed same-context results");
+  const afterEmpty = positionAfter(cursorStart, 3);
+  refreshFirst.reply(0, afterEmpty);
+  const partial = await take("Refresh / continue after empty batch", afterEmpty);
+  equalPosition(partial, afterEmpty);
+  assert(results.firstElementChild === oldCard, "empty batch removed the retained page before results arrived");
+  const afterPartial = positionAfter(afterEmpty, 4);
+  partial.reply(4, afterPartial, "partial");
+  const exhausted = await take("Refresh / continue after partial batch", afterPartial);
+  equalPosition(exhausted, afterPartial);
+  assert(count() === 4 && results.firstElementChild !== oldCard, "partial batch did not replace retained cards");
+  exhausted.reply(0);
+  await until(() => state.textContent === "", "partial results did not settle after exhaustion");
+  assert(count() === 4 && next.disabled, "exhaustion removed accepted partial results or allowed Next");
+
+  refresh();
+  let sparse = cursorStart;
+  for (let i = 0; i < 8; i++) {
+    const empty = await take("Empty page / batch " + (i + 1) + " of 8", sparse);
+    equalPosition(empty, sparse);
+    sparse = positionAfter(sparse, 1);
+    empty.reply(0, sparse);
+  }
+  await until(() => !next.disabled, "empty bounded page lost its continuation");
+  assert(count() === 0 && state.textContent.includes("No "), "empty page did not report its state");
+  await clean();
+  next.click();
+  const stalled = await take("Next after empty page / non-advancing cursor", sparse);
+  equalPosition(stalled, sparse);
+  stalled.reply(0, sparse);
+  await until(() => state.dataset.notification === "error", "non-advancing cursor was not stopped");
+  assert(next.disabled && !prev.disabled, "non-advancing continuation remained navigable");
+  await clean();
+
+  refresh();
+  const accepted = await take("Refresh before a later batch failure", cursorStart);
+  accepted.reply(24, afterFirst, "accepted");
+  const failed = await take("Refresh / later batch failure", afterFirst);
+  failed.fail();
+  await until(() => state.dataset.notification === "error", "later batch failure was hidden");
+  assert(count() === 24 && !next.disabled && prev.disabled &&
+    state.textContent === "Hangar catalog is unavailable. Try again later." &&
+    label.textContent.startsWith("Page 1 of "), "later failure damaged the accepted partial page");
+  next.click();
+  const retry = await take("Next after a later batch failure", afterFirst);
+  equalPosition(retry, afterFirst);
+
+  const obsolete = async (name, oldRequest, changeContext, verify) => {
+    at(name, cursorStart);
+    changeContext();
+    const replacement = await take(name, cursorStart);
+    assert(oldRequest.signal.aborted, "obsolete catalog request was not cancelled");
+    assert(count() === 0, "old context cards remained visible");
+    equalPosition(replacement, cursorStart);
+    verify(replacement);
+    replacement.reply(24, afterFirst, "current");
+    const continuation = await take(name + " / continuation", afterFirst);
+    oldRequest.reply(1, null, "obsolete");
+    await clean();
+    assert(count() === 24 && results.firstElementChild.querySelector("h3").textContent === "current:0",
+      "late response replaced the new catalog context");
+    return continuation;
+  };
+  const afterProvider = await obsolete("Hangar provider change", retry, () => change("hangar"), request =>
+    assert(request.query.get("hangar") === "false", "Hangar selection was ignored"));
+  const afterFilter = await obsolete("Compatibility filter change", afterProvider, () => change("compatible_only"), request =>
+    assert(request.query.get("compatible_only") === "false", "compatibility filter was ignored"));
+  const afterRelease = await obsolete("Release filter change", afterFilter, () => change("release_only"), request =>
+    assert(request.query.get("release_only") === "false", "release filter was ignored"));
+  const afterSearch = await obsolete("Search query change", afterRelease, () => {
+    form.elements.q.value = "new query";
+    form.elements.q.dispatchEvent(new Event("input"));
+    assert(count() === 0, "old search results survived the live-search debounce");
+  }, request => assert(request.query.get("q") === "new query", "new search text was ignored"));
+  const afterServer = await obsolete("Selected server change / provider context", afterSearch, () => {
+    selectedServer = "jv-fixture2";
+    globalThis.justVoxelSelectionGeneration.plugins++;
+    window.dispatchEvent(new CustomEvent("justvoxel:server-selection-changed", {detail:{workspace:"plugins"}}));
+  }, request => assert(request.query.get("server") === "jv-fixture2" &&
+      request.query.get("hangar") === "false" && form.elements.hangar.disabled, "selected Mods server context was not applied"));
+  const afterCurseForge = await obsolete("CurseForge provider change", afterServer, () => change("curseforge"), request =>
+    assert(request.query.get("curseforge") === "false", "CurseForge selection was ignored"));
+
+  at("CurseForge configuration / leave Discover and submit");
+  tab("curseforge-api");
+  assert(afterCurseForge.signal.aborted, "switching tabs did not cancel Discover");
+  const keyForm = dialog.querySelector("[data-curseforge-key-form]");
+  dialog.querySelector("[data-curseforge-key]").value = "fixture-key";
+  keyForm.requestSubmit();
+  assert(typeof finishCurseForgeSave === "function", "fixture did not start the configuration request");
+  tab("discover");
+  const priorConfig = await take("CurseForge configuration / return to Discover", cursorStart);
+  const afterConfig = await obsolete("CurseForge configuration / save completes", priorConfig, finishCurseForgeSave, request =>
+    assert(request.query.get("server") === "jv-fixture2", "configuration refresh lost the selected server"));
+  afterCurseForge.reply(1, null, "obsolete tab");
+  await clean();
+  assert(count() === 24, "late response from the previous tab changed results");
+
+  await resize("Close while Discover is loading", 2000, 960);
+  find("close").click();
+  await until(() => afterConfig.signal.aborted, "close did not cancel collection");
+  assert(!dialog.open && count() === 0, "close left catalog cards behind");
+  await clean();
+  launcher.click();
+  const reopened = await take("Reopen / provider context and results", cursorStart);
+  equalPosition(reopened, cursorStart);
+  reopened.reply(1, null, "reopened");
+  afterConfig.reply(1, null, "obsolete after close");
+  await until(() => count() === 1, "reopened workspace did not show its result");
+  await clean();
+  assert(results.firstElementChild.querySelector("h3").textContent === "reopened:0", "closed workspace response reached the reopened workspace");
+});
+`
 
 func TestPluginsInstalledReviewNeverRequestsInstallPlan(t *testing.T) {
 	script := pluginWorkspaceScript(t)

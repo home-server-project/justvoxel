@@ -1,14 +1,20 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/home-server-project/justvoxel-webui/internal/api"
 )
@@ -343,6 +349,240 @@ func TestMinecraftWorkspaceCrossplayUsesExistingCheckboxSwitch(t *testing.T) {
 				t.Fatalf("shared switch rule %q missing declaration %q", rule.selector, want)
 			}
 		}
+	}
+}
+
+func TestMinecraftSettingsLayoutInBrowser(t *testing.T) {
+	source, err := assets.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := minecraftSettingsBrowserMocks +
+		pluginScriptSection(t, string(source), "  const buildSettingsForm =", "  const minecraftSettingsReviewValue =") +
+		pluginScriptSection(t, string(source), "  const renderSettingsTab =", "  const renderPlayers =") +
+		minecraftSettingsBrowserChecks
+	const markup = `<button type="button" data-version-open>Version</button>
+<dialog class="workspace-window minecraft-workspace-dialog" style="left:8px;top:8px">
+  <div class="minecraft-workspace-body"><div class="minecraft-workspace-content"></div></div>
+</dialog>`
+	for _, tc := range []struct {
+		name, size string
+		narrow     bool
+	}{{"desktop", "1440,900", false}, {"mobile", "420,900", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			runWorkspaceBrowser(t, tc.size, markup, "const expectedNarrow = "+strconv.FormatBool(tc.narrow)+";\n"+program)
+		})
+	}
+}
+
+const minecraftSettingsBrowserMocks = `
+const dialog = document.querySelector("dialog");
+const content = dialog.querySelector(".minecraft-workspace-content");
+const state = null, loadSequence = 1, csrf = "fixture-csrf";
+let currentTab = "crossplay", submitted, versionClicks = 0;
+globalThis.justVoxelSelectionGeneration = {minecraft: 0};
+const requestWorkspaceJSON = async (url, options) => {
+  switch (url) {
+    case "/api/version/workspace/status":
+      return {managed_crossplay_available:true, crossplay_enabled:true, crossplay_compatible:true, installed:"1.21.8", geyser_supported_version:"1.21.8"};
+    case "/api/minecraft/workspace/settings":
+      return {configured:true, minecraft:{server_type:"paper", max_players:16, motd:"Family & friends", game_mode:"creative"}};
+    case "/api/minecraft/workspace/settings/plan":
+      submitted = new URLSearchParams(options.body);
+      return {};
+    default: throw new Error("Unexpected route " + url);
+  }
+};
+const renderSettingsReview = () => {};
+document.querySelector("[data-version-open]").addEventListener("click", () => versionClicks++);
+`
+
+const minecraftSettingsBrowserChecks = `
+workspaceCheck(async () => {
+  const narrow = matchMedia("(max-width: 700px)").matches;
+  assert(narrow === expectedNarrow, "browser viewport did not reach the expected breakpoint");
+  dialog.style.width = "940px";
+  dialog.show();
+  await renderSettingsTab(loadSequence);
+  const compatibility = content.querySelector("[data-crossplay-compatibility]");
+  const shortcut = content.querySelector(".minecraft-crossplay-shortcut");
+  const version = shortcut.querySelector("[data-open-version]");
+  const open = shortcut.querySelector("span");
+  const center = node => { const rect = node.getBoundingClientRect(); return rect.top + rect.height / 2; };
+  const aligned = (a, b) => Math.abs(center(a) - center(b)) < 1;
+  assert(open.textContent.trim() === "· Open", "shortcut must show localized Open text");
+  assert(aligned(open, version), "Open and Version must stay together");
+  if (!narrow) assert(aligned(compatibility, version), "compatibility and Version centers differ");
+  assert(content.scrollWidth <= content.clientWidth + 1, "cross-play overflows");
+  version.click();
+  assert(versionClicks === 1, "Version shortcut did not open Version");
+
+  currentTab = "gameplay";
+  await renderSettingsTab(loadSequence);
+  const form = content.querySelector("form");
+  const {max_players: players, game_mode: mode, motd} = form.elements;
+  assert(motd.type === "hidden" && !motd.closest(".minecraft-native-grid"), "MOTD must be inside the form and outside the grid");
+  const measure = () => {
+    const a = players.getBoundingClientRect(), b = mode.getBoundingClientRect();
+    assert(Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1, "Gameplay controls have different dimensions");
+    if (narrow) assert(a.bottom < b.top && Math.abs(a.left - b.left) < 1, "mobile Gameplay fields must stack");
+    else assert(Math.abs(a.top - b.top) < 1 && a.right < b.left, "Gameplay fields must share one row");
+    assert(content.scrollWidth <= content.clientWidth + 1, "Gameplay overflows");
+    return a.width;
+  };
+  const originalWidth = measure();
+  if (!narrow) {
+    dialog.style.width = "680px";
+    assert(measure() < originalWidth, "Gameplay controls did not resize with the workspace");
+  }
+  form.requestSubmit(form.querySelector('button[type="submit"]'));
+  assert(submitted?.get("motd") === "Family & friends", "MOTD missing from Review submission");
+  assert(submitted.get("max_players") === "16" && submitted.get("game_mode") === "creative", "Gameplay values missing from Review submission");
+});
+`
+
+func runWorkspaceBrowser(t *testing.T, size, markup, program string) {
+	t.Helper()
+	browser := ""
+	if configured, explicit := os.LookupEnv("JUSTVOXEL_TEST_BROWSER"); explicit {
+		path, err := exec.LookPath(configured)
+		if err != nil {
+			t.Fatalf("JUSTVOXEL_TEST_BROWSER=%q is unavailable: %v", configured, err)
+		}
+		browser = path
+	} else {
+		for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
+			if path, err := exec.LookPath(name); err == nil {
+				browser = path
+				break
+			}
+		}
+	}
+	if browser == "" {
+		if os.Getenv("JUSTVOXEL_REQUIRE_BROWSER") == "1" {
+			t.Fatal("JUSTVOXEL_REQUIRE_BROWSER=1 requires Chromium or Google Chrome")
+		}
+		t.Skip("Chromium or Chrome is required to exercise workspace geometry")
+	}
+	language, err := json.Marshal(map[string]any{"messages": catalogs["en"], "source": catalogs["en"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const harness = `
+const nativeFetch = window.fetch.bind(window);
+const report = document.documentElement.dataset;
+let reported = false;
+const completeWorkspaceCheck = (passed, message = "") => {
+  if (reported) return;
+  reported = true;
+  void nativeFetch("/workspace-test-result", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      passed, message, stage: report.workspaceStage, diagnostics: report.workspaceDiagnostics,
+    }),
+  });
+};
+const workspaceError = error => error?.stack || error?.message || String(error);
+window.addEventListener("error", event => {
+  if (event.message) completeWorkspaceCheck(false, "Browser error: " + workspaceError(event.error || event.message));
+  else if (event.target.tagName === "SCRIPT" || event.target.rel === "stylesheet") {
+    completeWorkspaceCheck(false, "Could not load " + (event.target.src || event.target.href));
+  }
+}, true);
+window.addEventListener("unhandledrejection", event => {
+  completeWorkspaceCheck(false, "Unhandled rejection: " + workspaceError(event.reason));
+});
+const assert = (condition, message) => { if (!condition) throw new Error(message); };
+const workspaceCheck = async checks => {
+  try {
+    await checks();
+    // Let the browser finish a rendering cycle and dispatch pending errors before success.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    completeWorkspaceCheck(true);
+  }
+  catch (error) { completeWorkspaceCheck(false, workspaceError(error)); }
+};
+`
+	type workspaceResult struct {
+		Passed      bool   `json:"passed"`
+		Message     string `json:"message"`
+		Stage       string `json:"stage"`
+		Diagnostics string `json:"diagnostics"`
+	}
+	results := make(chan workspaceResult, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/harness.js"></script><link rel="stylesheet" href="/static/app.css"><script src="/language.js"></script><script src="/static/i18n.js"></script></head><body class="role-administrator">`+
+				markup+`<script src="/fixture.js"></script></body></html>`)
+		case "/harness.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, harness)
+		case "/language.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, "globalThis.justVoxelLanguage = "+string(language)+";\n")
+		case "/fixture.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, program)
+		case "/workspace-test-result":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "expected a POST", http.StatusMethodNotAllowed)
+				return
+			}
+			var result workspaceResult
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+			if err != nil {
+				http.Error(w, "could not read workspace test result", http.StatusBadRequest)
+				return
+			}
+			if err := json.Unmarshal(body, &result); err != nil || (!result.Passed && result.Message == "") {
+				http.Error(w, "invalid workspace test result", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			select {
+			case results <- result:
+			default:
+			}
+		default:
+			http.FileServer(http.FS(assets)).ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cmd := exec.Command(browser, "--headless", "--user-data-dir="+t.TempDir(), "--window-size="+size, server.URL)
+	// Terminate the isolated browser process group, including Chromium's child processes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start headless browser %q: %v", browser, err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	stopBrowser := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	const timeout = 30 * time.Second
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	select {
+	case result := <-results:
+		stopBrowser()
+		<-exited
+		if !result.Passed {
+			t.Fatalf("workspace browser checks failed\nstage=%s\n%s\n%s", result.Stage, result.Diagnostics, result.Message)
+		}
+	case err := <-exited:
+		stopBrowser()
+		t.Fatalf("headless browser %q exited before reporting a workspace check result (%s, wait error: %v)\n%s",
+			browser, cmd.ProcessState, err, stderr.String())
+	case <-deadline.C:
+		stopBrowser()
+		<-exited
+		t.Fatalf("headless browser %q did not report a workspace check result within %s\n%s", browser, timeout, stderr.String())
 	}
 }
 
