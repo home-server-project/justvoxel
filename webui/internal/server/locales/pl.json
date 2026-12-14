@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Utrzymywane przez JustVoxel.",
+  "plugins.ownership.unverified": "Uwaga: nie udało się potwierdzić, że mod jest zarządzany przez JustVoxel",
+  "plugins.ownership.conflict": "Uwaga: dane JustVoxel i Plugins o zarządzaniu modem są sprzeczne",
+  "plugins.ownership.missing_artifact": "Brak modu serwera lub mod jest niebezpieczny",
   "plugins.batch.title": "Partia",
   "plugins.batch.button": "Partia ({count})",
   "plugins.batch.queue": "Kolejka partii",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Przesuń, aby potwierdzić eksport",
   "ui.c5cf2c28d72c": "Wykrywanie nośników do importu serwera jest niedostępne.",
   "ui.c5d2d8af4452": "Zapominanie zapisanej sieci Wi-Fi…",
-  "ui.c5e24354b2e8": "Ręczne / niezarządzane",
+  "ui.c5e24354b2e8": "Niezarządzane",
   "ui.c62c2fb91ce1": "Wybierz pamięć systemową JustVoxel lub istniejący lokalny system plików.",
   "ui.c636d734b570": "Opcjonalny termin ważności kończy dostęp o wybranej porze. Pozostaw pole puste, aby połączenie nie wygasało. Tokeny dostępu OAuth nadal muszą mieć własny prawidłowy termin ważności.",
   "ui.c6372025b3ab": "Brak domyślnego zaproszenia. Otwórz „Jak się połączyć”, aby wybrać metodę połączenia.",

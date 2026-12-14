@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Mantenuto da JustVoxel.",
+  "plugins.ownership.unverified": "Attenzione: impossibile verificare che la mod appartenga a JustVoxel",
+  "plugins.ownership.conflict": "Attenzione: i registri di JustVoxel e Plugins sulla gestione della mod sono in conflitto",
+  "plugins.ownership.missing_artifact": "Mod del server mancante o non sicura",
   "plugins.batch.title": "Gruppo",
   "plugins.batch.button": "Gruppo ({count})",
   "plugins.batch.queue": "Coda del gruppo",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Scorri per confermare l'esportazione",
   "ui.c5cf2c28d72c": "Il rilevamento dei supporti per l'importazione del server non è disponibile.",
   "ui.c5d2d8af4452": "Rimozione della rete Wi-Fi salvata…",
-  "ui.c5e24354b2e8": "Manuale / non gestito",
+  "ui.c5e24354b2e8": "Non gestito",
   "ui.c62c2fb91ce1": "Scegli l'archiviazione di sistema JustVoxel o un filesystem locale esistente.",
   "ui.c636d734b570": "Una scadenza facoltativa interrompe l'accesso all'ora scelta. Lascia il campo vuoto per mantenere la connessione senza scadenza. I token di accesso OAuth devono comunque avere una propria scadenza valida.",
   "ui.c6372025b3ab": "Nessun invito predefinito disponibile. Apri Come connettersi per scegliere un metodo.",

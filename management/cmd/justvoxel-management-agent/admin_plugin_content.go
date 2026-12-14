@@ -105,6 +105,10 @@ func modDescriptor(loader string) string {
 	return ""
 }
 func inspectStagedMod(file *os.File, filename, loader string) (installedPlugin, error) {
+	return inspectMod(file, filename, loader, nil)
+}
+
+func inspectMod(file *os.File, filename, loader string, descriptor *[]byte) (installedPlugin, error) {
 	item := installedPlugin{Filename: filename, Management: "manual", MetadataStatus: "Loader descriptor verified"}
 	stat, err := file.Stat()
 	if err != nil || !stat.Mode().IsRegular() || stat.Size() <= 0 || stat.Size() > pluginMaxJar || !pluginZipDirectoryBounded(file, stat.Size()) {
@@ -119,6 +123,7 @@ func inspectStagedMod(file *os.File, filename, loader string) (installedPlugin, 
 		return item, errors.New("Unsupported mod loader")
 	}
 	counts := map[string]int{}
+	var selected []byte
 	for _, entry := range archive.File {
 		switch entry.Name {
 		case "fabric.mod.json", "quilt.mod.json", "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "META-INF/sponge_plugins.json":
@@ -135,18 +140,30 @@ func inspectStagedMod(file *os.File, filename, loader string) (installedPlugin, 
 			if readErr != nil || closeErr != nil || len(raw) == 0 || len(raw) > pluginMetadataLimit {
 				return item, errors.New("Unreadable loader descriptor")
 			}
-			if entry.Name == wanted && !validModDescriptor(raw, loader) {
-				return item, errors.New("Invalid loader descriptor identity")
+			if entry.Name == wanted {
+				if !validModDescriptor(raw, loader) {
+					return item, errors.New("Invalid loader descriptor identity")
+				}
+				selected = raw
 			}
 		}
 	}
 	if counts[wanted] != 1 {
 		return item, errors.New("JAR lacks the descriptor required by the selected mod loader")
 	}
+	if descriptor != nil {
+		*descriptor = selected
+	}
 	return item, nil
 }
 
 func readModInventory(dataPath, loader string) ([]installedPlugin, error) {
+	return readModInventoryWithDisplay(dataPath, loader, true)
+}
+
+// Switch continues to consume the legacy inventory identity. Descriptor display
+// fields are only attached to the Plugins & Mods inventory.
+func readModInventoryWithDisplay(dataPath, loader string, display bool) ([]installedPlugin, error) {
 	out := []installedPlugin{}
 	manifest, _, manifestErr := readPluginManifest(dataPath)
 	root, err := openContentDirectory(dataPath, "mods")
@@ -169,7 +186,12 @@ func readModInventory(dataPath, loader string) ([]installedPlugin, error) {
 		if err != nil {
 			continue
 		}
-		item, inspectErr := inspectStagedMod(jar, entry.Name(), loader)
+		var raw []byte
+		var descriptor *[]byte
+		if display {
+			descriptor = &raw
+		}
+		item, inspectErr := inspectMod(jar, entry.Name(), loader, descriptor)
 		jar.Close()
 		item.UpdateStatus = "Manual / unmanaged; lifecycle actions are not available yet"
 		if inspectErr != nil {
@@ -187,12 +209,26 @@ func readModInventory(dataPath, loader string) ([]installedPlugin, error) {
 				verifyErr := verifyManagedArtifactAt(root, e)
 				if verifyErr != nil || inspectErr != nil {
 					item.UpdateStatus = "Attention: mod differs from ownership evidence"
+					raw = nil
 					break
 				}
 				item.Management, item.State, item.Source, item.ProjectID, item.VersionID = "plugins", "installed", pluginSource(e.Source), e.ProjectID, e.VersionID
 				item.Name, item.Version = e.PluginName, e.VersionNumber
 				item.UpdateStatus = "Updates are not available yet"
 			}
+		}
+		if display {
+			item.Name = modDisplayText(item.Filename)
+			if raw != nil {
+				name, version := modDescriptorDisplay(raw, loader)
+				if name != "" {
+					item.Name = name
+				}
+				if version != "" {
+					item.Version = version
+				}
+			}
+			item.Version = modDisplayText(item.Version)
 		}
 		out = append(out, item)
 	}
@@ -209,7 +245,11 @@ func readModInventory(dataPath, loader string) ([]installedPlugin, error) {
 				}
 			}
 			if !present {
-				out = append(out, installedPlugin{Filename: e.Filename, Name: e.PluginName, Version: e.VersionNumber, Source: pluginSource(e.Source), ProjectID: e.ProjectID, VersionID: e.VersionID, Management: "manual", State: "attention", MetadataStatus: "Managed mod missing or unsafe", UpdateStatus: "Attention: ownership evidence does not match a safe active mod"})
+				item := installedPlugin{Filename: e.Filename, Name: e.PluginName, Version: e.VersionNumber, Source: pluginSource(e.Source), ProjectID: e.ProjectID, VersionID: e.VersionID, Management: "manual", State: "attention", MetadataStatus: "Managed mod missing or unsafe", UpdateStatus: "Attention: ownership evidence does not match a safe active mod"}
+				if display {
+					item.Name, item.Version = modDisplayText(e.Filename), modDisplayText(e.VersionNumber)
+				}
+				out = append(out, item)
 			}
 		}
 	}

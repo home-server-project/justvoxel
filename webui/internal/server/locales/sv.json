@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Underhålls av JustVoxel.",
+  "plugins.ownership.unverified": "Obs! Det gick inte att verifiera att modden tillhör JustVoxel",
+  "plugins.ownership.conflict": "Obs! JustVoxels och Plugins uppgifter om moddens ägarskap strider mot varandra",
+  "plugins.ownership.missing_artifact": "Servermodden saknas eller är osäker",
   "plugins.batch.title": "Sats",
   "plugins.batch.button": "Sats ({count})",
   "plugins.batch.queue": "Satskö",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Dra för att bekräfta exporten",
   "ui.c5cf2c28d72c": "Identifiering av medier för serverimport är inte tillgänglig.",
   "ui.c5d2d8af4452": "Glömmer sparat Wi-Fi…",
-  "ui.c5e24354b2e8": "Manuellt / ej hanterat",
+  "ui.c5e24354b2e8": "Ohanterad",
   "ui.c62c2fb91ce1": "Välj JustVoxels systemlagring eller ett befintligt lokalt filsystem.",
   "ui.c636d734b570": "Du kan välja en utgångstid då åtkomsten upphör. Lämna fältet tomt om anslutningen ska gälla tills vidare. OAuth-åtkomsttoken behöver fortfarande en egen giltig utgångstid.",
   "ui.c6372025b3ab": "Ingen standardinbjudan finns tillgänglig. Öppna Så ansluter du för att välja anslutningsmetod.",

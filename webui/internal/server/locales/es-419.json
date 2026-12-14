@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Mantenido por JustVoxel.",
+  "plugins.ownership.unverified": "Atención: no se pudo verificar si el mod pertenece a JustVoxel",
+  "plugins.ownership.conflict": "Atención: los registros de JustVoxel y Plugins sobre la gestión del mod están en conflicto",
+  "plugins.ownership.missing_artifact": "El mod del servidor falta o no es seguro",
   "plugins.batch.title": "Lote",
   "plugins.batch.button": "Lote ({count})",
   "plugins.batch.queue": "Cola del lote",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Desliza para confirmar la exportación",
   "ui.c5cf2c28d72c": "La detección de medios para la importación del servidor no está disponible.",
   "ui.c5d2d8af4452": "Olvidando la red Wi-Fi guardada…",
-  "ui.c5e24354b2e8": "Manual o sin administrar",
+  "ui.c5e24354b2e8": "No gestionado",
   "ui.c62c2fb91ce1": "Elige el almacenamiento del sistema de JustVoxel o un sistema de archivos local existente.",
   "ui.c636d734b570": "El vencimiento opcional termina el acceso a la hora elegida. Déjalo vacío para que la conexión no venza. Los tokens de acceso de OAuth aún necesitan su propio vencimiento válido.",
   "ui.c6372025b3ab": "No hay una invitación predeterminada. Abre Cómo conectarse para elegir un método de conexión.",

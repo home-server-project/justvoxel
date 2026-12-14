@@ -15,6 +15,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// A validated receipt can identify which files need attention even when its
+// artifacts cannot be verified. It confers no ownership in that case.
+type runtimeModArtifactError struct {
+	error
+	filenames []string
+}
+
+func (e *runtimeModArtifactError) Unwrap() error { return e.error }
+
 // The standalone cross-play receipt proves runtime ownership on Fabric and NeoForge.
 func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]trustedModComponent, error) {
 	out := []trustedModComponent{}
@@ -82,18 +91,23 @@ func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]t
 	default:
 		return nil, errors.New("Invalid runtime mod ownership evidence")
 	}
-	root, err := openContentDirectory(dataPath, "mods")
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
+	names := make([]string, 0, len(manifest.Artifacts))
 	for name, expected := range manifest.Artifacts {
 		if !safePluginFilename(name) || len(expected) != 64 || strings.Trim(expected, "0123456789abcdef") != "" {
 			return nil, errors.New("Invalid runtime mod artifact evidence")
 		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	root, err := openContentDirectory(dataPath, "mods")
+	if err != nil {
+		return nil, &runtimeModArtifactError{err, names}
+	}
+	defer root.Close()
+	for _, name := range names {
 		jar, err := openPluginAt(root, name)
 		if err != nil {
-			return nil, errors.New("Runtime-owned mod missing or unsafe")
+			return nil, &runtimeModArtifactError{errors.New("Runtime-owned mod missing or unsafe"), names}
 		}
 		h := sha256.New()
 		h512 := sha512.New()
@@ -101,14 +115,13 @@ func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]t
 		ids, inspectErr := modArtifactIdentities(jar, name, server.ServerType)
 		jar.Close()
 		hash := hex.EncodeToString(h512.Sum(nil))
-		if hashErr != nil || n <= 0 || n > pluginMaxJar || hex.EncodeToString(h.Sum(nil)) != expected || inspectErr != nil {
-			return nil, errors.New("Runtime-owned mod hash or loader identity differs from ownership")
+		if hashErr != nil || n <= 0 || n > pluginMaxJar || hex.EncodeToString(h.Sum(nil)) != manifest.Artifacts[name] || inspectErr != nil {
+			return nil, &runtimeModArtifactError{errors.New("Runtime-owned mod hash or loader identity differs from ownership"), names}
 		}
 		if err := verifyManagedArtifactAt(root, pluginManifestEntry{Target: "mods", Filename: name, SHA512: hash}); err != nil {
-			return nil, errors.New("Runtime-owned mod changed during verification")
+			return nil, &runtimeModArtifactError{errors.New("Runtime-owned mod changed during verification"), names}
 		}
 		out = append(out, trustedModComponent{Filename: name, SHA512: hash, Size: n, IDs: ids})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Filename < out[j].Filename })
 	return out, nil
 }

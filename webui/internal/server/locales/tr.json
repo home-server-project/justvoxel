@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Bakımı JustVoxel tarafından yapılır.",
+  "plugins.ownership.unverified": "Dikkat: Modun JustVoxel’e ait olduğu doğrulanamadı",
+  "plugins.ownership.conflict": "Dikkat: JustVoxel ve Plugins mod sahipliği kayıtları çelişiyor",
+  "plugins.ownership.missing_artifact": "Sunucu modu eksik veya güvensiz",
   "plugins.batch.title": "Toplu kurulum",
   "plugins.batch.button": "Toplu kurulum ({count})",
   "plugins.batch.queue": "Toplu kurulum kuyruğu",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Dışa aktarmayı onaylamak için kaydırın",
   "ui.c5cf2c28d72c": "Sunucu İçe Aktarma ortamı keşfi kullanılamıyor.",
   "ui.c5d2d8af4452": "Kayıtlı Wi-Fi ağı unutuluyor…",
-  "ui.c5e24354b2e8": "Elle yönetilen / yönetilmeyen",
+  "ui.c5e24354b2e8": "Yönetilmiyor",
   "ui.c62c2fb91ce1": "JustVoxel sistem depolamasını veya mevcut bir yerel dosya sistemini seçin.",
   "ui.c636d734b570": "İsteğe bağlı bitiş tarihi, seçilen zamanda erişimi durdurur. Bağlantının süresiz olması için alanı boş bırakın. OAuth erişim belirteçlerinin yine de kendi geçerli bitiş tarihleri olmalıdır.",
   "ui.c6372025b3ab": "Varsayılan davet yok. Bağlantı yöntemi seçmek için Nasıl bağlanılır? kılavuzunu açın.",

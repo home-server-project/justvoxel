@@ -166,19 +166,27 @@ func registerAdminPluginRoutes(mux *http.ServeMux, s *server) {
 
 // All plugin context comes from the selected authoritative immutable record.
 func (s *server) pluginContext(w http.ResponseWriter, r *http.Request) (pluginServerContext, string, bool) {
+	return s.pluginContextWithProvisioning(w, r, nil)
+}
+
+func (s *server) pluginContextWithProvisioning(w http.ResponseWriter, r *http.Request, viaBackwards *bool) (pluginServerContext, string, bool) {
 	id := pluginInstanceID(r.Context())
 	if r.PathValue("id") != "" {
 		id = r.PathValue("id")
 	}
 	record, err := instanceRuntimes.readRecord(id)
+	var environment []byte
 	if err == nil {
-		err = instanceRuntimes.verifyLive(record)
+		environment, _, err = instanceRuntimes.readCommittedRuntimeFiles(record)
 	}
 	if err != nil {
 		instanceRuntimeError(w, err, id)
 		return pluginServerContext{}, "", false
 	}
 	c := record.Runtime
+	if viaBackwards != nil {
+		*viaBackwards = javaServerManagedViaVersion(c.Software) && runtimeProvisionsViaBackwards(environment)
+	}
 	out := pluginContentContext(c.Software)
 	out.InstanceID, out.Configured, out.MinecraftVersion = id, true, c.Version
 
@@ -246,7 +254,8 @@ func (s *server) adminPluginsInstalled(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	server, path, ok := s.pluginContext(w, r)
+	var viaBackwards bool
+	server, path, ok := s.pluginContextWithProvisioning(w, r, &viaBackwards)
 	if !ok {
 		return
 	}
@@ -256,17 +265,35 @@ func (s *server) adminPluginsInstalled(w http.ResponseWriter, r *http.Request) {
 		if server.ContentKind == "mods" {
 			out.Plugins, err = readModInventory(path, server.ServerType)
 		} else {
-			out.Plugins, err = readPluginInventory(path)
+			out.Plugins, err = readPluginInventoryWithProvisioning(path, viaBackwards)
 		}
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "Content inventory is unavailable: the target must be a readable real directory, not a symbolic link.")
 			return
+		}
+		if server.ContentKind == "mods" {
+			applyInstalledRuntimeModOwnership(path, &out)
+		}
+		for i := range out.Plugins {
+			item := &out.Plugins[i]
+			switch item.UpdateStatus {
+			case "Manual / unmanaged; lifecycle actions are not available yet":
+				item.UpdateStatus = "Unmanaged; lifecycle actions are not available yet"
+			case "Update status unknown - manually managed":
+				item.UpdateStatus = "Update status unknown"
+			default:
+				item.UpdateStatus = strings.TrimSuffix(item.UpdateStatus, "; manual / unmanaged")
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func readPluginInventory(dataPath string) ([]installedPlugin, error) {
+	return readPluginInventoryWithProvisioning(dataPath, false)
+}
+
+func readPluginInventoryWithProvisioning(dataPath string, viaBackwards bool) ([]installedPlugin, error) {
 	out := []installedPlugin{}
 	if !filepath.IsAbs(dataPath) {
 		return nil, errors.New("invalid data path")
@@ -318,6 +345,9 @@ func readPluginInventory(dataPath string) ([]installedPlugin, error) {
 		}
 		item := inspectPluginJar(file, info.Size(), entry.Name())
 		classifyGenericPluginInventory(dataPath, file, &item)
+		if viaBackwards {
+			applyInstalledViaBackwardsOwnership(file, &item)
+		}
 		file.Close()
 		out = append(out, item)
 	}

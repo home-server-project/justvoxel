@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Vedlikeholdes av JustVoxel.",
+  "plugins.ownership.unverified": "Obs! Det kunne ikke bekreftes at modden tilhører JustVoxel",
+  "plugins.ownership.conflict": "Obs! JustVoxel og Plugins har motstridende opplysninger om eierskapet til modden",
+  "plugins.ownership.missing_artifact": "Servermodden mangler eller er usikker",
   "plugins.batch.title": "Gruppe",
   "plugins.batch.button": "Gruppe ({count})",
   "plugins.batch.queue": "Gruppekø",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Dra for å bekrefte eksport",
   "ui.c5cf2c28d72c": "Søk etter serverimportmedier er utilgjengelig.",
   "ui.c5d2d8af4452": "Glemmer lagret Wi-Fi …",
-  "ui.c5e24354b2e8": "Manuell / uadministrert",
+  "ui.c5e24354b2e8": "Uadministrert",
   "ui.c62c2fb91ce1": "Velg JustVoxel-systemlagring eller et eksisterende lokalt filsystem.",
   "ui.c636d734b570": "En valgfri utløpstid stanser tilgangen på valgt tidspunkt. La feltet stå tomt hvis tilkoblingen ikke skal utløpe. OAuth-tilgangstokener trenger fortsatt sin egen gyldige utløpstid.",
   "ui.c6372025b3ab": "Ingen standardinvitasjon er tilgjengelig. Åpne Slik kobler du til for å velge tilkoblingsmetode.",

@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "由 JustVoxel 维护。",
+  "plugins.ownership.unverified": "注意：无法验证此模组是否归 JustVoxel 管理",
+  "plugins.ownership.conflict": "注意：JustVoxel 与 Plugins 的模组归属记录存在冲突",
+  "plugins.ownership.missing_artifact": "服务器模组缺失或不安全",
   "plugins.batch.title": "批量安装",
   "plugins.batch.button": "批量安装（{count}）",
   "plugins.batch.queue": "批量安装队列",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "滑动以确认导出",
   "ui.c5cf2c28d72c": "无法发现服务器导入介质。",
   "ui.c5d2d8af4452": "正在忘记已保存的 Wi-Fi…",
-  "ui.c5e24354b2e8": "手动 / 非托管",
+  "ui.c5e24354b2e8": "未受管理",
   "ui.c62c2fb91ce1": "选择 JustVoxel 系统存储或现有本地文件系统。",
   "ui.c636d734b570": "可选到期时间。选择的时间一到，连接将停止访问。留空表示连接永不过期，OAuth 访问令牌仍须有自己的有效到期时间。",
   "ui.c6372025b3ab": "没有可用的默认邀请。请打开“连接指南”选择连接方式。",

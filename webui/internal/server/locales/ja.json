@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "JustVoxel が保守しています。",
+  "plugins.ownership.unverified": "注意：この Mod が JustVoxel の管理対象か確認できません",
+  "plugins.ownership.conflict": "注意：この Mod の管理元に関する JustVoxel と Plugins の記録が矛盾しています",
+  "plugins.ownership.missing_artifact": "サーバーの Mod が見つからないか、安全ではありません",
   "plugins.batch.title": "一括インストール",
   "plugins.batch.button": "一括インストール（{count}）",
   "plugins.batch.queue": "一括インストールの待ち行列",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "スライドしてエクスポートを確定",
   "ui.c5cf2c28d72c": "サーバーのインポート元メディアを検出できません。",
   "ui.c5d2d8af4452": "保存済みの Wi-Fi を削除中…",
-  "ui.c5e24354b2e8": "手動・管理対象外",
+  "ui.c5e24354b2e8": "管理対象外",
   "ui.c62c2fb91ce1": "JustVoxel のシステムストレージか既存のローカルファイルシステムを選択してください。",
   "ui.c636d734b570": "有効期限を設定すると、その時刻にアクセスできなくなります。接続に期限を設けない場合は空欄にしてください。OAuth アクセストークンには別途、有効な期限が必要です。",
   "ui.c6372025b3ab": "既定の招待はありません。「接続方法」を開いて接続方法を選んでください。",

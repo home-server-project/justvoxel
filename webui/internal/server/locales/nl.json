@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Onderhouden door JustVoxel.",
+  "plugins.ownership.unverified": "Let op: het kon niet worden geverifieerd of de mod van JustVoxel is",
+  "plugins.ownership.conflict": "Let op: de eigendomsgegevens van JustVoxel en Plugins spreken elkaar tegen",
+  "plugins.ownership.missing_artifact": "Servermod ontbreekt of is onveilig",
   "plugins.batch.title": "Batch",
   "plugins.batch.button": "Batch ({count})",
   "plugins.batch.queue": "Batchwachtrij",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Schuif om de export te bevestigen",
   "ui.c5cf2c28d72c": "Detectie van media voor serverimport is niet beschikbaar.",
   "ui.c5d2d8af4452": "Opgeslagen wifi-netwerk vergeten…",
-  "ui.c5e24354b2e8": "Handmatig / onbeheerd",
+  "ui.c5e24354b2e8": "Onbeheerd",
   "ui.c62c2fb91ce1": "Kies JustVoxel-systeemopslag of een bestaand lokaal bestandssysteem.",
   "ui.c636d734b570": "Met een optionele vervaldatum stopt de toegang op het gekozen tijdstip. Laat het veld leeg als de verbinding niet mag verlopen. OAuth-toegangstokens moeten nog steeds een eigen geldige vervaldatum hebben.",
   "ui.c6372025b3ab": "Er is geen standaarduitnodiging beschikbaar. Open Verbinding maken om een verbindingsmethode te kiezen.",

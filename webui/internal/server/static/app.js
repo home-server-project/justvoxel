@@ -8683,9 +8683,12 @@ if (pluginsDialog && pluginsOpen) {
     addInfo(card, name, () => {
       overlayHeader(name, "", [[plugin.version || jvT("ui.e83ee049ebbd"), "plugins-badge-version"], management, [plugin.management === "plugins" && jvT("ui.f8b32f4e92bd"), "plugins-badge-installed"], [stateLabel, stateClass], [attention && jvT("ui.c1ebc7817870"), "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth");
       overlaySection("JAR").append(text("p", plugin.filename));
-      overlaySection(jvT("ui.9eddf573cb50")).append(text("p", plugin.metadata_status || jvT("ui.b764cdc0eab7")));
-      overlaySection(jvT("ui.e51248773b9a")).append(text("p", managedMod ? jvT("ui.ab11c60f3925") : acceptedServer?.content_kind === "mods" ? jvT("ui.28a63e5e85a9") : plugin.management === "justvoxel" ? jvT("ui.95dba138f6de") : plugin.management === "plugins" ? jvT("ui.2bbacb1b5b49") : jvT("ui.f2218e03ac7c")));
-      overlaySection(jvT("ui.1e6bf669df09")).append(text("p", updateStatus));
+      overlaySection(jvT("ui.9eddf573cb50")).append(text("p", jvS(plugin.metadata_status || jvT("ui.b764cdc0eab7"))));
+      const ownershipDescription = plugin.management === "justvoxel"
+        ? (acceptedServer?.content_kind === "mods" ? jvT("plugins.ownership.runtime") : jvT("ui.95dba138f6de"))
+        : managedMod ? jvT("ui.ab11c60f3925") : acceptedServer?.content_kind === "mods" ? jvT("ui.28a63e5e85a9") : plugin.management === "plugins" ? jvT("ui.2bbacb1b5b49") : jvT("ui.f2218e03ac7c");
+      overlaySection(jvT("ui.e51248773b9a")).append(text("p", ownershipDescription));
+      overlaySection(jvT("ui.1e6bf669df09")).append(text("p", attention ? jvS(updateStatus) : updateStatus));
       if (plugin.project_id || plugin.version_id) {
         const identity = infoRows(overlaySection(jvT("ui.c05702e16b20")));
         if (plugin.project_id) identity(jvT("ui.e511470b21a9"), plugin.project_id);
@@ -8697,7 +8700,8 @@ if (pluginsDialog && pluginsOpen) {
         return [pluginAction(action === "enable" ? "Enable" : jvT("ui.b7e3e4aa4257"), () => reviewManagedPlugin(plugin, action), "plugins-state-action"), pluginAction(jvT("ui.c3812fc4acb8"), () => reviewManagedPlugin(plugin, "remove"), "plugins-remove-action")];
       }
     }, projectID, undefined, plugin.source || "Modrinth");
-    let summary = plugin.metadata_status === "Metadata read" ? jvT("ui.c6cae98c2564") : jvT("ui.602e4ec87412");
+    const descriptorAvailable = ["Metadata read", "Loader descriptor verified"].includes(plugin.metadata_status);
+    let summary = descriptorAvailable ? jvT("ui.c6cae98c2564") : jvT("ui.602e4ec87412");
     if (updateAvailable) summary = plugin.update_status;
     if (attention) summary = jvT("ui.c1ebc7817870");
     const status = text("p", summary, "plugins-inventory-status");
@@ -9675,7 +9679,7 @@ if (pluginsDialog && pluginsOpen) {
         return true;
       }
       payload.plugins.forEach((item) => results.append(renderInstalled(item)));
-      jvNotify(state, "", server.message || (payload.plugins.length ? "" : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
+      jvNotify(state, "", jvS(server.message) || (payload.plugins.length ? "" : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
       return true;
     } catch (error) { if (error.staleSelection) return;
       if (current === generation && pluginsDialog.open && error.name !== "AbortError") jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));

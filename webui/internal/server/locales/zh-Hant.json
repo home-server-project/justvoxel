@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "由 JustVoxel 維護。",
+  "plugins.ownership.unverified": "注意：無法驗證此模組是否由 JustVoxel 管理",
+  "plugins.ownership.conflict": "注意：JustVoxel 與 Plugins 的模組歸屬記錄有衝突",
+  "plugins.ownership.missing_artifact": "伺服器模組遺失或不安全",
   "plugins.batch.title": "批次安裝",
   "plugins.batch.button": "批次安裝（{count}）",
   "plugins.batch.queue": "批次安裝佇列",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "滑動以確認匯出",
   "ui.c5cf2c28d72c": "目前無法查找用於伺服器匯入的媒體。",
   "ui.c5d2d8af4452": "正在忘記已儲存的 Wi-Fi…",
-  "ui.c5e24354b2e8": "手動 / 非代管",
+  "ui.c5e24354b2e8": "未受管理",
   "ui.c62c2fb91ce1": "選擇 JustVoxel 系統儲存空間或現有本機檔案系統。",
   "ui.c636d734b570": "可選到期時間。選取的時間一到，連線將停止存取。留空表示連線永不過期，OAuth 存取權杖仍須有自己的有效到期時間。",
   "ui.c6372025b3ab": "沒有可用的預設邀請。請開啟「連線指南」選擇連線方式。",

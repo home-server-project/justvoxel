@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Maintained by JustVoxel.",
+  "plugins.ownership.unverified": "Attention: JustVoxel mod ownership could not be verified",
+  "plugins.ownership.conflict": "Attention: JustVoxel and Plugins mod ownership evidence conflicts",
+  "plugins.ownership.missing_artifact": "Runtime mod missing or unsafe",
   "plugins.batch.title": "Batch",
   "plugins.batch.button": "Batch ({count})",
   "plugins.batch.queue": "Batch queue",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Slide to confirm Export",
   "ui.c5cf2c28d72c": "Server Import media discovery is unavailable.",
   "ui.c5d2d8af4452": "Forgetting saved Wi-Fi…",
-  "ui.c5e24354b2e8": "Manual / unmanaged",
+  "ui.c5e24354b2e8": "Unmanaged",
   "ui.c62c2fb91ce1": "Choose JustVoxel system storage or an existing local filesystem.",
   "ui.c636d734b570": "Optional expiration stops access at the chosen time. Leave it empty for no connection expiration; OAuth access tokens still need their own valid expiration.",
   "ui.c6372025b3ab": "No default invitation is available. Open How to connect to choose a connection method.",

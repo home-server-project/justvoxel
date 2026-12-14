@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Wird von JustVoxel gepflegt.",
+  "plugins.ownership.unverified": "Achtung: Die Zugehörigkeit des Mods zu JustVoxel konnte nicht bestätigt werden",
+  "plugins.ownership.conflict": "Achtung: Die Nachweise von JustVoxel und Plugins zur Verwaltung des Mods widersprechen sich",
+  "plugins.ownership.missing_artifact": "Server-Mod fehlt oder ist unsicher",
   "plugins.batch.title": "Stapel",
   "plugins.batch.button": "Stapel ({count})",
   "plugins.batch.queue": "Stapelwarteschlange",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Zum Bestätigen des Exports schieben",
   "ui.c5cf2c28d72c": "Die Suche nach Medien für den Serverimport ist nicht verfügbar.",
   "ui.c5d2d8af4452": "Gespeichertes WLAN wird entfernt …",
-  "ui.c5e24354b2e8": "Manuell / nicht verwaltet",
+  "ui.c5e24354b2e8": "Nicht verwaltet",
   "ui.c62c2fb91ce1": "Wählen Sie den JustVoxel-Systemspeicher oder ein vorhandenes lokales Dateisystem.",
   "ui.c636d734b570": "Eine optionale Ablaufzeit beendet den Zugriff zum gewählten Zeitpunkt. Lassen Sie das Feld leer, wenn die Verbindung nicht ablaufen soll. OAuth-Zugriffstoken benötigen weiterhin eine eigene gültige Ablaufzeit.",
   "ui.c6372025b3ab": "Es ist keine Standardeinladung verfügbar. Öffnen Sie die Verbindungsanleitung, um eine Verbindungsmethode auszuwählen.",

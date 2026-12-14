@@ -1,4 +1,8 @@
 {
+  "plugins.ownership.runtime": "Maintenu par JustVoxel.",
+  "plugins.ownership.unverified": "Attention : impossible de vérifier la propriété des mods de JustVoxel",
+  "plugins.ownership.conflict": "Attention : les preuves de propriété des mods de JustVoxel et de Plugins se contredisent",
+  "plugins.ownership.missing_artifact": "Mod du serveur manquant ou non sécuritaire",
   "plugins.batch.title": "Lot",
   "plugins.batch.button": "Lot ({count})",
   "plugins.batch.queue": "File du lot",
@@ -2696,7 +2700,7 @@
   "ui.c5c81a2c5949": "Glisser pour confirmer l’exportation",
   "ui.c5cf2c28d72c": "La détection des supports d’importation est indisponible.",
   "ui.c5d2d8af4452": "Oubli du Wi-Fi enregistré…",
-  "ui.c5e24354b2e8": "Manuel / non géré",
+  "ui.c5e24354b2e8": "Non géré",
   "ui.c62c2fb91ce1": "Choisissez le stockage système JustVoxel ou un système de fichiers local existant.",
   "ui.c636d734b570": "L’expiration facultative arrête l’accès à l’heure choisie. Laissez ce champ vide pour ne pas faire expirer la connexion; les jetons d’accès OAuth doivent toujours avoir leur propre expiration valide.",
   "ui.c6372025b3ab": "Aucune invitation par défaut disponible. Ouvrez Comment se connecter pour choisir un mode de connexion.",

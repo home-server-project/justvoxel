@@ -68,7 +68,7 @@ func (f *fakePluginsWorkspaceAPI) AdminPluginInventory(ctx context.Context, sess
 	f.selectedSeen = api.MinecraftMaintenanceInstance(ctx)
 	f.inventoryCalls++
 	f.updates = updates
-	return api.PluginInventory{Server: api.PluginServerContext{ServerSoftware: "Paper", Supported: true, MinecraftVersion: "1.21.8"}, Plugins: []api.InstalledPlugin{{Filename: "manual.jar", Management: "manual", UpdateStatus: "Update status unknown - manually managed"}, {Filename: "verified.jar", Management: "plugins", ProjectID: "project123", VersionID: "release123", UpdateStatus: "Managed by Plugins; update and removal are not available yet"}, {Filename: "floodgate-spigot.jar", Management: "justvoxel", IconProjectID: "bWrNNfkb"}}}, nil
+	return api.PluginInventory{Server: api.PluginServerContext{ServerSoftware: "Paper", Supported: true, MinecraftVersion: "1.21.8"}, Plugins: []api.InstalledPlugin{{Filename: "manual.jar", Management: "manual", UpdateStatus: "Update status unknown"}, {Filename: "verified.jar", Management: "plugins", ProjectID: "project123", VersionID: "release123", UpdateStatus: "Managed by Plugins; update and removal are not available yet"}, {Filename: "floodgate-spigot.jar", Management: "justvoxel", IconProjectID: "bWrNNfkb"}}}, nil
 }
 func (f *fakePluginsWorkspaceAPI) AdminPluginDiscover(_ context.Context, session string, query url.Values) (api.PluginCatalog, error) {
 	if session != "session-token" {
@@ -173,7 +173,7 @@ func TestPluginsWorkspaceUsesExistingWindowAndSafeRendering(t *testing.T) {
 			t.Fatalf("authoritative Plugins server context missing: %s", want)
 		}
 	}
-	for _, want := range []string{"setupWorkspaceWindow(pluginsDialog", `document.body.classList.contains("role-administrator")`, `node.textContent = value`, `/api/plugins/workspace/`, "Manual / unmanaged", "JustVoxel managed"} {
+	for _, want := range []string{"setupWorkspaceWindow(pluginsDialog", `document.body.classList.contains("role-administrator")`, `node.textContent = value`, `/api/plugins/workspace/`, "Unmanaged", "JustVoxel managed"} {
 		if !strings.Contains(pluginScript, want) {
 			t.Fatalf("behavior missing %s", want)
 		}
@@ -227,7 +227,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		}
 	}
 	inventory := behavior[installed:end]
-	for _, want := range []string{`const name = plugin.name || plugin.filename;`, `addInfo(card, name, () => {`, `overlayHeader(name, "", [[plugin.version || "Version unknown", "plugins-badge-version"], management, [plugin.management === "plugins" && "Installed", "plugins-badge-installed"], [stateLabel, stateClass], [attention && "Needs attention", "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth")`, `plugin.update_status?.startsWith("Update available")`, `"Needs attention"`, `"plugins-inventory-status"`, `"JustVoxel managed"`, `"Managed by Plugins"`, `"Manual / unmanaged"`} {
+	for _, want := range []string{`const name = plugin.name || plugin.filename;`, `addInfo(card, name, () => {`, `overlayHeader(name, "", [[plugin.version || "Version unknown", "plugins-badge-version"], management, [plugin.management === "plugins" && "Installed", "plugins-badge-installed"], [stateLabel, stateClass], [attention && "Needs attention", "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth")`, `plugin.update_status?.startsWith("Update available")`, `"Needs attention"`, `"plugins-inventory-status"`, `"JustVoxel managed"`, `"Managed by Plugins"`, `"Unmanaged"`} {
 		if !strings.Contains(inventory, want) {
 			t.Fatalf("Installed/Updates presentation missing %s", want)
 		}
@@ -463,7 +463,7 @@ func TestPluginsInstallReviewProgressAndOwnershipRendering(t *testing.T) {
 		`pluginRequest("install/plan"`, `plan.project_name`, `overlaySection("Compatibility")`, `plan.artifacts`, `plan.installation_location`,
 		`if (plan.confirmation_required)`, `plan.players`, `confirm_players: String(plan.confirmation_required === true)`,
 		`plan_fingerprint: plan.plan_fingerprint`, `operation.stage`, `operation.status`, `operation?id=`,
-		`"View in Installed"`, `"Done"`, `"Managed by Plugins"`, `"JustVoxel managed"`, `"Manual / unmanaged"`,
+		`"View in Installed"`, `"Done"`, `"Managed by Plugins"`, `"JustVoxel managed"`, `"Unmanaged"`,
 		`interactiveCard(card, project.title, () => reviewRejection`, `addInfo(card, name, () => {`, `"Administrator attention required"`,
 	} {
 		if !strings.Contains(script, want) {
@@ -474,6 +474,43 @@ func TestPluginsInstallReviewProgressAndOwnershipRendering(t *testing.T) {
 		if strings.Contains(script, unsafe) {
 			t.Fatalf("unsafe or fake behavior: %s", unsafe)
 		}
+	}
+}
+
+func TestInstalledOwnershipTranslations(t *testing.T) {
+	labels := map[string]string{
+		"ui.9c83434eb959": "JustVoxel managed",
+		"ui.272e549bca6c": "Managed by Plugins",
+		"ui.c5e24354b2e8": "Unmanaged",
+	}
+	for key, want := range labels {
+		if got := translate("en", key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	for _, locale := range supportedLocales {
+		t.Run(locale, func(t *testing.T) {
+			seen := map[string]bool{}
+			for key := range labels {
+				label := catalogs[locale][key]
+				if strings.TrimSpace(label) == "" || strings.Contains(label, "/") || seen[label] {
+					t.Errorf("invalid ownership category %s = %q", key, label)
+				}
+				seen[label] = true
+			}
+			for _, key := range []string{
+				"ui.c5e24354b2e8",
+				"plugins.ownership.runtime",
+				"plugins.ownership.unverified",
+				"plugins.ownership.conflict",
+				"plugins.ownership.missing_artifact",
+			} {
+				value := catalogs[locale][key]
+				if strings.TrimSpace(value) == "" || (locale != "en" && value == catalogs["en"][key]) {
+					t.Errorf("missing localized ownership copy for %s", key)
+				}
+			}
+		})
 	}
 }
 
@@ -2101,6 +2138,7 @@ func TestPluginsDiscoverSourceControlsAndReadOnlyCards(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 const imageRequests = [];
+const jvS = value => value;
 let acceptedServer={content_kind:"plugins"};const contentSingular=()=>"plugin";
 class Node {
  constructor(tag) { this.tag=tag; this.children=[]; this.events={}; this.attrs={}; this.dataset={}; this.className=""; this.textContent=""; this.classList={add:(c)=>{this.className+=" "+c},remove:()=>{},toggle:()=>{}}; }
@@ -2158,25 +2196,76 @@ for (const source of ["Modrinth","Hangar"]) {
  }
 }
 // Inventory uses the same header slot only for Plugins ownership.
+const ownershipLabels={plugins:"Managed by Plugins",manual:"Unmanaged",justvoxel:"JustVoxel managed"};
+const ownershipBadges=(root)=>flatten(root).filter(n=>n.className.includes("plugins-badge") && Object.values(ownershipLabels).includes(n.textContent)).map(n=>n.textContent);
 for(const management of ["plugins","manual","justvoxel"]) for(const state of ["enabled","disabled","attention"]) {
  const plugin={name:"Inventory",filename:"inventory.jar",version:"2",management,state,update_status:state==="attention"?"Attention: changed JAR":"",metadata_status:"Metadata read"};
  const card=renderInstalled(plugin);results.append(card);card.events.click();
  const nodes=flatten(panelBody),status=nodes.find(n=>n.className.includes("plugins-overlay-installed"));
+ assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+ assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
  assert.equal(Boolean(status),management==="plugins");
  if(status){assert.equal(status.tag,"span");assert.equal(status.textContent,"Installed");assert.deepEqual(status.events,{});assert.equal(status.attrs.role,undefined);assert(status.className.includes("plugins-badge-installed"));}
  assert(nodes.some(n=>n.textContent==="2" && n.className.includes("plugins-badge-version")));
+ assert.equal(card.children.find(n=>n.className.includes("plugins-inventory-status")).textContent,state==="attention"?"Needs attention":"Descriptor available");
  assert(!nodes.some(n=>n.tag==="button" && n.textContent==="Install"));
+ if(management==="justvoxel") assert(nodes.some(n=>n.textContent==="Generic Install is unavailable for this component."));
 }
 // Mods receive Remove only from verified Plugins ownership.
 acceptedServer={content_kind:"mods"};
 for(const management of ["plugins","manual","justvoxel"]) for(const state of ["installed","attention"]) {
- const card=renderInstalled({name:"Mod",filename:"mod.jar",version:"1",management,state,update_status:state==="attention"?"Attention: changed mod":""});
+ const identity=management==="plugins"?{source:"Modrinth",project_id:"P7dR8mSH",version_id:"fabricrelease"}:{};
+ const card=renderInstalled({name:"Fabric API",filename:"mod.jar",version:"1",management,state,metadata_status:"Loader descriptor verified",update_status:state==="attention"?"Attention: changed mod":"",...identity});
  results.append(card);card.events.click();
  const nodes=flatten(panelBody), buttons=panelFooter.children.filter(n=>n.tag==="button" && ["Enable","Disable","Remove"].includes(n.textContent));
+ const status=card.children.find(n=>n.className.includes("plugins-inventory-status"));
+ assert.equal(status.textContent,state==="attention"?"Needs attention":"Descriptor available");
+ assert.equal(status.className.includes("is-attention"),state==="attention");
+ assert.equal(card.children.find(n=>n.tag==="h3").textContent,"Fabric API");
+ assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+ assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
  assert.deepEqual(buttons.map(n=>n.textContent),management==="plugins" && state==="installed"?["Remove"]:[]);
+ if(management==="justvoxel") {
+  assert(nodes.some(n=>n.textContent==="Maintained by JustVoxel."));
+  assert(!nodes.some(n=>n.textContent==="Lifecycle actions are not available yet."));
+ }
  if(management==="plugins" && state==="installed") {
   assert(nodes.some(n=>n.textContent==="Managed by Plugins"));
   assert(!nodes.some(n=>n.textContent==="Lifecycle actions are not available yet."));
+  assert(nodes.some(n=>n.textContent==="P7dR8mSH"));
+  assert(nodes.some(n=>n.textContent==="fabricrelease"));
+  const iconURL=new URL(imageRequests.at(-1),"https://appliance.example");
+  assert.equal(iconURL.searchParams.get("project_id"),"P7dR8mSH");
+  assert.equal(iconURL.searchParams.get("source"),"Modrinth");
+ }
+}
+const conflict="Attention: JustVoxel and Plugins mod ownership evidence conflicts";
+const conflicted=renderInstalled({filename:"fabric-api.jar",management:"manual",state:"attention",update_status:conflict});
+results.append(conflicted);conflicted.events.click();
+assert.deepEqual(ownershipBadges(conflicted),["Unmanaged"]);
+assert(flatten(panelBody).some(n=>n.textContent===conflict));
+assert.deepEqual(panelFooter.children.filter(n=>n.tag==="button").map(n=>n.textContent),["Close"]);
+const noDescriptor=renderInstalled({filename:"manual.jar",management:"manual",metadata_status:"Matching loader descriptor unavailable"});
+assert.equal(noDescriptor.children.find(n=>n.className.includes("plugins-inventory-status")).textContent,"Metadata unavailable");
+for (const software of ["Paper","Purpur","Pufferfish","Leaf","Spigot"]) {
+ acceptedServer={content_kind:"plugins",server_software:software};
+ for (const [filename, management, icon_project_id] of [
+  ["Geyser-Spigot.jar","justvoxel","wKkoqHrH"],
+  ["floodgate-spigot.jar","justvoxel","bWrNNfkb"],
+  ["ViaVersion.jar","justvoxel","P1OZGk5p"],
+  ["ViaBackwards.jar","manual",undefined],
+ ]) {
+  const card=renderInstalled({filename, management, icon_project_id, metadata_status:"Metadata read"});
+  const before=imageRequests.length;
+  results.append(card);card.events.click();
+  assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+  assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
+  assert.deepEqual(panelFooter.children.filter(n=>n.tag==="button").map(n=>n.textContent),["Close"]);
+  if (icon_project_id) {
+   assert.equal(new URL(imageRequests.at(-1),"https://appliance.example").searchParams.get("project_id"),icon_project_id);
+  } else {
+   assert.equal(imageRequests.length,before);
+  }
  }
 }
 acceptedServer={content_kind:"plugins"};
