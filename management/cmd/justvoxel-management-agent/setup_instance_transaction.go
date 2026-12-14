@@ -37,10 +37,7 @@ var runSetupInstanceRuntimeAction = runSetupInstanceAction
 var setupPolicyRoot = "/etc/justvoxel"
 var setupInstanceMarker = "/var/lib/justvoxel/management/setup-in-progress"
 
-func (b *instanceRuntimeBackend) setupPolicyDirectory(addServer, create bool) (*os.File, error) {
-	if addServer {
-		return b.privateDirectory(setupPolicyRoot, create)
-	}
+func (b *instanceRuntimeBackend) setupPolicyDirectory(create bool) (*os.File, error) {
 	if !filepath.IsAbs(setupPolicyRoot) || filepath.Clean(setupPolicyRoot) != setupPolicyRoot || setupPolicyRoot == "/" {
 		return nil, errInstanceRecovery
 	}
@@ -136,7 +133,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 	}
 	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
 	if action == "validate" && errors.Is(err, os.ErrNotExist) {
-		policyDir, policyErr := b.setupPolicyDirectory(r.AddServer, false)
+		policyDir, policyErr := b.setupPolicyDirectory(false)
 		hadPolicyRoot := policyErr == nil
 		if policyErr == nil {
 			policyDir.Close()
@@ -184,7 +181,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 		if err = b.writePrivate(setupInstanceMarker, []byte(r.OperationID+" "+r.PlanFingerprint+"\n"), false); err != nil {
 			return response, err
 		}
-		policyDir, policyErr := b.setupPolicyDirectory(r.AddServer, true)
+		policyDir, policyErr := b.setupPolicyDirectory(true)
 		if policyErr != nil {
 			return response, policyErr
 		}
