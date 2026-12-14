@@ -2333,7 +2333,10 @@ const eventNode=()=>({setAttribute(){},events:{},addEventListener(event,fn){this
 const pageLabel={};let totalPages=1,pageLimit=8,capacityTimer=null,searchTimer=null,loads=0,resumes=0,closes=0,options;
 let wantedCapacity=8;const discoverCapacity=()=>wantedCapacity;
 const controls=["compatible_only","release_only","modrinth","hangar"].map(name=>({...eventNode(),name}));
-const form={...eventNode(),elements:{q:eventNode(),modrinth:eventNode(),hangar:eventNode(),curseforge:eventNode()},querySelectorAll:()=>controls};
+const batchButtonNode=eventNode();
+const form={...eventNode(),elements:{q:eventNode(),modrinth:eventNode(),hangar:eventNode(),curseforge:eventNode()},
+ querySelector(selector){assert.equal(selector,"[data-plugins-batch]");return batchButtonNode},
+ querySelectorAll:()=>controls};
 const previous=eventNode(),next=eventNode(),pluginsOpen=eventNode(),refresh=eventNode(),close=eventNode();
 const tabs=[{...eventNode(),dataset:{pluginsTab:"discover"},setAttribute:()=>{}},{...eventNode(),dataset:{pluginsTab:"installed"},setAttribute:()=>{}}];
 const selectorSlot={};let selectionRefreshes=0,curseForgeRefreshes=0;
@@ -2341,7 +2344,7 @@ const pluginsDialog={open:true,querySelector:s=>s==="[data-server-selector-slot]
 const systemWorkspaceDialog=new EventTarget(), window=new EventTarget();
 const resumePluginDiagnostic=()=>{};
 globalThis.justVoxelServerSelection=(slot,refresh)=>{assert.equal(slot,selectorSlot);assert.equal(refresh,true);selectionRefreshes++;return Promise.resolve()};
-const state={},results={replaceChildren(){}},pagination={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
+const state={},results={replaceChildren(){},querySelectorAll(selector){assert.equal(selector,".has-batch-selection");return []}},pagination={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
 const curseForgeKey={value:"unsaved-private-key"};
 let curseForgeRevision=0, installController=null, operationIdentity=null;
 const refreshCurseForgeStatus=()=>{curseForgeRefreshes++;return false},dismissCurseForgeNotice=()=>{},curseForgeSwitch={},syncCurseForgeInfo=()=>{};
@@ -2431,6 +2434,17 @@ globalThis.fetch = async (value, options) => {
   switch (url.pathname) {
     case "/api/plugins/workspace/operation": return jsonResponse({operation:null});
     case "/api/plugins/workspace/installed": return jsonResponse({server, plugins:[]});
+    case "/api/plugins/workspace/install/plan":
+      assert(options.method === "POST" && options.body.get("project_id") === "fixture-0" &&
+        options.body.get("source") === "Hangar" && options.body.get("version_id") === "1.0",
+        "batch selection did not request the selected project version");
+      return jsonResponse({server, source:"Hangar", project_id:"fixture-0", version_id:"1.0",
+        project_name:"Fixture result", version_number:"1.0", install_available:true,
+        artifacts:[{requested:true, satisfied:false}]});
+    case "/api/plugins/workspace/batch-install/review":
+      return jsonResponse({review_id:"12345678-1234-4123-8123-123456789abc",
+        items:JSON.parse(options.body.get("selections")).map(item => ({...item, outcome:"ready"})),
+        confirmation_required:true, online:1, players:["Alex"]});
     case "/api/plugins/workspace/curseforge-api":
       if (options.method === "PUT") return new Promise(resolve => { finishCurseForgeSave = () => resolve(jsonResponse({configured:true})); });
       configurationReads++;
@@ -2455,7 +2469,9 @@ globalThis.fetch = async (value, options) => {
       assert(count <= limit, "mock returned more items than requested");
       const projects = Array.from({length:count}, (_, i) => ({
         source:providers.hangar ? "Hangar" : "Modrinth", title:title + ":" + (position.modrinth_offset + i),
-        description:"Fixture result", version:{version_number:"1.0"},
+        project_id:"fixture-" + (position.modrinth_offset + i), install_available:true, compatible:true,
+        description:"Fixture result", version:{id:"1.0", version_number:"1.0",
+          dependencies:[{dependency_type:"optional"}]},
       }));
       resolve(jsonResponse({...payload, projects, next_cursor:next, total:960}));
     };
@@ -2471,6 +2487,8 @@ workspaceCheck(async () => {
   const find = name => dialog.querySelector("[data-plugins-" + name + "]");
   const body = find("body"), form = find("search"), results = find("results"), state = find("state");
   const footer = find("pagination"), prev = find("previous"), next = find("next"), label = find("page");
+  const batch = find("batch"), overlay = dialog.querySelector("#plugins-overlay");
+  const filters = [...form.querySelectorAll(".plugins-filter")];
   const launcher = document.querySelector("[data-plugins-open]");
   let stage, expectedCursor;
   let resizeDeliveries = 0, observedBody = "none";
@@ -2577,6 +2595,45 @@ workspaceCheck(async () => {
     form.elements[name].dispatchEvent(new Event("change"));
   };
   const tab = name => dialog.querySelector('[data-plugins-tab="' + name + '"]').click();
+  const boundsOf = elements => elements.map(element => {
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return [x, y, width, height];
+  });
+  const assertBounds = (elements, expected, message) => {
+    assert(boundsOf(elements).every((rect, i) => rect.every((value, j) =>
+      Math.abs(value - expected[i][j]) < 1)), message);
+  };
+  const actions = () => [...overlay.querySelector(".jv-popup-actions").children];
+  const setBatchMode = key => {
+    batch.click();
+    assert(overlay.open, "Batch did not open its queue");
+    const action = actions().find(button => button.textContent === jvT(key));
+    assert(action && !action.disabled, "Batch selection action is unavailable");
+    action.click();
+    assert(!overlay.open, "Batch selection action did not return to Discover");
+  };
+  const batchCount = count => jvT("plugins.batch.button", {count});
+  const isMarked = card => card?.querySelector(".plugins-batch-mark")?.getClientRects().length > 0;
+  const batchCardContent = card => [card, ...card.querySelectorAll(
+    ".plugins-card-heading, .plugins-icon-tile, .plugins-card-description, .plugins-card-badges, .plugins-badge, .plugins-card-meta")];
+  const assertSelectionGeometry = (card, control) => {
+    const heading = card.querySelector("h3"), bounds = card.getBoundingClientRect();
+    const title = heading.getBoundingClientRect(), rect = control.getBoundingClientRect();
+    const style = getComputedStyle(control);
+    const edge = parseFloat(getComputedStyle(card).paddingRight) + parseFloat(getComputedStyle(card).borderRightWidth);
+    assert(style.position === "absolute" && style.minWidth === "28px" && style.minHeight === "16px" &&
+      rect.width === 28 && rect.height === 16, "Batch control lost its compact absolute geometry");
+    assert(Math.abs(bounds.right - rect.right - edge) < 1 && Math.abs(rect.left - title.right - 8) < 1 &&
+      Math.abs(rect.top + rect.height / 2 - title.top - title.height / 2) < 1,
+      "Batch control is not aligned to the top-right title row");
+    assert(getComputedStyle(heading).textOverflow === "ellipsis" && getComputedStyle(heading).whiteSpace === "nowrap" &&
+      heading.scrollWidth > heading.clientWidth, "Long project name did not truncate beside the Batch control");
+    for (const element of [heading, ...card.querySelectorAll(".plugins-icon-tile, .plugins-card-description, .plugins-badge, .plugins-card-meta")]) {
+      const item = element.getBoundingClientRect();
+      assert(rect.right <= item.left || rect.left >= item.right || rect.bottom <= item.top || rect.top >= item.bottom,
+        "Batch control overlaps " + element.className);
+    }
+  };
 
   at("Initial workspace open");
   size(550, 460);
@@ -2595,7 +2652,46 @@ workspaceCheck(async () => {
   assert(state.getBoundingClientRect().height === 0, "loading notification still occupies space after completion");
   await clean();
 
+  at("Small workspace batch selection");
+  const batchRect = batch.getBoundingClientRect(), searchRect = form.elements.q.getBoundingClientRect();
+  assert(batchRect.width > 0 && batchRect.height > 0 && batchRect.left >= searchRect.right - 1 &&
+    batchRect.right <= form.getBoundingClientRect().right + 1 &&
+    batchRect.top < searchRect.bottom && batchRect.bottom > searchRect.top &&
+    filters.every(filter => filter.getBoundingClientRect().top >= batchRect.bottom - 1),
+    "Batch is outside the narrow search row");
+  assert(batch.contains(document.elementFromPoint(batchRect.x + batchRect.width / 2, batchRect.y + batchRect.height / 2)),
+    "Batch is covered in the narrow workspace");
+  batch.focus();
+  assert(document.activeElement === batch && batch.textContent === batchCount(0), "Batch is not accessible at 550x460");
   const smallCard = results.firstElementChild;
+  const smallTitle = smallCard.querySelector("h3");
+  smallTitle.textContent = "Long Discover project name ".repeat(12);
+  const cardContent = batchCardContent(smallCard);
+  const unselectedBounds = boundsOf(cardContent);
+  assert(Math.abs(unselectedBounds[0][3] - 144) < 1, "Discover card height changed");
+  setBatchMode("plugins.batch.select_projects");
+  const check = smallCard.querySelector(".plugins-batch-check");
+  assert(check.getClientRects().length && !check.disabled, "Batch checkbox is unavailable");
+  assertSelectionGeometry(smallCard, check);
+  assertBounds(cardContent, unselectedBounds, "Batch checkbox moved card content");
+  check.focus();
+  assert(document.activeElement === check, "Batch checkbox cannot receive focus");
+  for (const key of ["Enter", " "]) {
+    assert(check.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true})) && !overlay.open,
+      "Keyboard input on the switch was intercepted by the project card");
+  }
+  // Synthetic key events do not generate the native checkbox activation click.
+  check.dispatchEvent(new KeyboardEvent("keyup", {key:" ", bubbles:true, cancelable:true}));
+  check.click();
+  assert(!overlay.open, "Activation of the focused switch opened project details");
+  await until(() => check.checked && !check.disabled && batch.textContent === batchCount(1), "Batch selection was not counted");
+  setBatchMode("plugins.batch.stop_selecting");
+  assert(isMarked(smallCard) && batch.textContent === batchCount(1), "Batch selection marker or count disappeared");
+  assertSelectionGeometry(smallCard, smallCard.querySelector(".plugins-batch-mark"));
+  assertBounds(cardContent, unselectedBounds, "Batch marker moved card content");
+  assert(results.lastElementChild.getBoundingClientRect().bottom <= results.getBoundingClientRect().bottom + 1,
+    "Batch selection clipped the last row");
+
   await resize("FHD resize / intermediate size", 1720, 900, cursorStart);
   await resize("FHD resize", 1850, 970, cursorStart);
   const fhdRequest = await take("FHD resize", cursorStart);
@@ -2603,6 +2699,51 @@ workspaceCheck(async () => {
   assert(fhd.cols >= 5 && fhd.rows >= 4 && fhd.width > 1800, "FHD workspace did not use its available area");
   assert(results.firstElementChild === smallCard, "resize cleared the accepted page before its replacement arrived");
   await finishPage("FHD resize", fhdRequest, cursorStart, fhd.capacity);
+  const releaseRect = filters.at(-1).getBoundingClientRect(), desktopBatch = batch.getBoundingClientRect();
+  assert(desktopBatch.left >= releaseRect.right - 1 && desktopBatch.top < releaseRect.bottom &&
+    desktopBatch.bottom > releaseRect.top, "Desktop Batch is not beside the filters");
+  const desktopElements = [form.elements.q, ...filters, results, results.firstElementChild, footer];
+  const desktopBounds = boundsOf(desktopElements);
+  batch.hidden = true;
+  assertBounds(desktopElements, desktopBounds, "Desktop geometry changed with Batch present");
+  batch.hidden = false;
+  at("Desktop batch queue and confirmation");
+  const desktopCard = results.firstElementChild, desktopTitle = desktopCard.querySelector("h3");
+  desktopTitle.textContent = "Long Discover project name ".repeat(12);
+  const desktopContent = batchCardContent(desktopCard), desktopContentBounds = boundsOf(desktopContent);
+  assertSelectionGeometry(desktopCard, desktopCard.querySelector(".plugins-batch-mark"));
+  const secondTitle = results.children[1].querySelector("h3");
+  const originalTitleBounds = boundsOf([secondTitle]);
+  batch.click();
+  const [clear, select, browse, review] = actions();
+  assert(actions().length === 4 && select.textContent === jvT("plugins.batch.select_projects") &&
+    getComputedStyle(select).backgroundColor === getComputedStyle(review).backgroundColor &&
+    getComputedStyle(select).backgroundColor !== getComputedStyle(browse).backgroundColor,
+    "Select projects did not use the primary button style in the queue footer");
+  const actionBounds = actions().map(action => action.getBoundingClientRect());
+  const footerBounds = clear.parentElement.getBoundingClientRect();
+  assert(actionBounds.every(rect => Math.abs(rect.top - actionBounds[0].top) < 1) &&
+    Math.abs(actionBounds[0].left - footerBounds.left) < 1 &&
+    Math.abs(actionBounds.at(-1).right - footerBounds.right) < 1, "Queue actions do not fit on one row with Clear all on the left");
+  select.click();
+  assertSelectionGeometry(desktopCard, desktopCard.querySelector(".plugins-batch-check"));
+  setBatchMode("plugins.batch.stop_selecting");
+  assertBounds([secondTitle], originalTitleBounds, "Ending selection did not restore the unselected title layout");
+  assertBounds(desktopContent, desktopContentBounds, "Batch controls moved desktop card content");
+  assert(geometry().capacity === fhd.capacity && count() === fhd.capacity, "Batch controls changed desktop pagination");
+  batch.click();
+  actions().at(-1).click();
+  await until(() => overlay.querySelectorAll(".plugins-batch-confirm").length === 2, "Batch review did not show both confirmations");
+  for (const confirmation of overlay.querySelectorAll(".plugins-batch-confirm")) {
+    const [copy, input] = confirmation.children;
+    const copyBounds = copy.getBoundingClientRect(), switchBounds = input.getBoundingClientRect();
+    assert(copy.tagName === "SPAN" && input.labels[0] === confirmation &&
+      Math.abs(switchBounds.left - copyBounds.right - 8) < 1 &&
+      Math.abs(switchBounds.top + switchBounds.height / 2 - copyBounds.top - copyBounds.height / 2) < 1,
+      "Batch confirmation switch is not centered immediately after its label text");
+  }
+  actions()[0].click();
+  actions().at(-2).click();
   await clean();
   await resize("FHD resize within the same capacity", 1851, 970);
   assert(geometry().capacity === fhd.capacity, "fixture resize crossed a capacity boundary");
@@ -2627,11 +2768,22 @@ workspaceCheck(async () => {
   equalPosition(nextPage, pageTwo);
   await finishPage("Next logical page", nextPage, pageTwo, large.capacity);
   assert(label.textContent.startsWith("Page 2 of ") && !prev.disabled, "Next did not move one logical page");
+  assert(batch.textContent === batchCount(1) && ![...results.children].some(isMarked), "Next lost or transferred the Batch selection");
   prev.click();
   const previousPage = await take("Previous logical page", cursorStart);
   equalPosition(previousPage, cursorStart);
   await finishPage("Previous logical page", previousPage, cursorStart, large.capacity);
   assert(prev.disabled && label.textContent.startsWith("Page 1 of "), "Previous did not revisit the logical page start");
+  assert(batch.textContent === batchCount(1) && isMarked(results.firstElementChild), "Previous lost the Batch selection");
+
+  form.elements.q.value = "batch search";
+  form.elements.q.dispatchEvent(new Event("input"));
+  const batchSearch = await take("Search with a Batch selection", cursorStart);
+  assert(batchSearch.query.get("q") === "batch search" && count() === 0 && batch.textContent === batchCount(1),
+    "Search did not keep the Batch count while loading");
+  batchSearch.reply(1);
+  await until(() => count() === 1 && state.textContent === "", "Batch search results did not settle");
+  assert(isMarked(results.firstElementChild) && batch.textContent === batchCount(1), "Search lost the Batch selection");
 
   const oldCard = results.firstElementChild;
   refresh();

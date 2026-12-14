@@ -2131,3 +2131,25 @@ dialog.jv-popup::backdrop {
   .runtime-heading{flex-wrap:wrap}
   .runtime-metrics,.runtime-details{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* At narrow widths Batch shares the search row so the filters keep their own wrapping space. */
+.plugins-filter-options{display:contents}
+@container(max-width:680px){
+  .plugins-search{display:grid;grid-template-columns:minmax(0,1fr) fit-content(50%)}
+  .plugins-search-field{min-width:0}
+  .plugins-search-filters{display:contents}
+  .plugins-filter-options{display:flex;grid-row:2;grid-column:1 / -1;flex-wrap:wrap;align-items:center;gap:.5rem}
+  .plugins-search-filters>[data-plugins-batch]{grid-area:1 / 2;min-width:0;padding-block:.4rem;overflow-wrap:anywhere}
+}
+
+/* Batch selection overlays keep the existing Discover card geometry. */
+.plugins-result-card.has-batch-selection{position:relative}
+.plugins-result-card.is-batch-selected{border-color:var(--jv-success)}
+.plugins-result-card:has(> :is(.plugins-batch-check,.plugins-batch-mark):not([hidden])) h3{margin-inline-end:calc(28px + .5rem);display:block;white-space:nowrap;text-overflow:ellipsis}
+.plugins-result-card.has-batch-selection>input[type=checkbox].plugins-batch-check,
+.plugins-result-card.has-batch-selection>.plugins-batch-mark{position:absolute;inset-inline-end:.75rem;inset-block-start:calc(.75rem + .611rem - 8px);width:28px;min-width:28px;height:16px;min-height:16px;margin:0}
+.plugins-result-card.has-batch-selection>input[type=checkbox].plugins-batch-check::before{top:2px;left:auto;inset-inline-start:2px;width:10px;height:10px}
+.plugins-result-card.has-batch-selection>input[type=checkbox].plugins-batch-check:checked::before{inset-inline-start:14px;transform:none}
+.plugins-batch-mark{display:grid;place-items:center;color:var(--jv-success);line-height:1}
+.plugins-install-panel .jv-popup-actions>.plugins-batch-leading{margin-inline-end:auto}
+.plugins-install-panel .plugins-batch-confirm{display:flex;align-items:center;gap:.5rem}

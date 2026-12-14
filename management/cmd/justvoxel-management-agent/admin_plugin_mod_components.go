@@ -163,7 +163,7 @@ func prepareModInstallPlan(ctx context.Context, plan *pluginInstallPlan) (failur
 			}
 		}
 		values["reason"] = failure.Error()
-		failure = &pluginProviderDiagnosticError{reason: failure.Error(), values: values}
+		failure = &pluginProviderDiagnosticError{reason: failure.Error(), values: values, underlying: failure}
 	}()
 	if javaServerContentKind(plan.Server.ServerType) != "mods" {
 		return nil
@@ -212,7 +212,7 @@ func prepareModInstallPlan(ctx context.Context, plan *pluginInstallPlan) (failur
 	if directory == "" {
 		directory, err = os.MkdirTemp("", "justvoxel-mod-preflight-")
 		if err != nil {
-			return err
+			return batchSafety(err)
 		}
 		defer os.RemoveAll(directory)
 	}

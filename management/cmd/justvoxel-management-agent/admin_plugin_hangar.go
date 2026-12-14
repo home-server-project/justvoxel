@@ -81,6 +81,12 @@ func resolveProviderPluginInstallPlan(ctx context.Context, server pluginServerCo
 		return plan, errors.New("Unsupported plugin provider")
 	}
 	if err == nil {
+		// Batch execution reports a manual upload requirement without preparing
+		// the other artifacts in a transaction it cannot perform.
+		if pluginBatchMayReuseRoot(ctx) && checkCurseForgeUploads(plan, nil) != nil {
+			plan.InstallAvailable = true
+			return plan, nil
+		}
 		err = prepareModInstallPlan(ctx, &plan)
 	}
 	if errors.Is(err, errPluginNotInstallable) {
@@ -100,7 +106,7 @@ func resolveProviderPluginInstallPlan(ctx context.Context, server pluginServerCo
 				values[k] = v
 			}
 		}
-		err = &pluginProviderDiagnosticError{reason: err.Error(), values: values}
+		err = &pluginProviderDiagnosticError{reason: err.Error(), values: values, underlying: err}
 	}
 	plan.InstallAvailable = err == nil
 	return plan, err
@@ -338,7 +344,7 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 				if pluginTarget(e.Target) != "plugins" || pluginIdentity(e.Source, e.ProjectID) != key {
 					continue
 				}
-				if a.Requested {
+				if a.Requested && !pluginBatchMayReuseRoot(ctx) {
 					return errors.New("Plugin already installed; plugin updates are not available in Stage 2")
 				}
 				if e.VersionID != a.VersionID || e.Filename != a.Filename {

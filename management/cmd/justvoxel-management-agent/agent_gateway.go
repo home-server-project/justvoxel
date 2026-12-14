@@ -81,6 +81,9 @@ func (s *server) gatewayOperations() []gatewayOperation {
 	add("addon_recover", "POST", "/instances/{id}/plugins/addons/recover", 3, true, false, s.selectedPluginHandler(s.adminAddonRecover))
 	add("plugins", "GET", "/instances/{id}/plugins/installed", 3, true, false, s.selectedPluginHandler(s.adminPluginsInstalled))
 	add("plugin_discover", "GET", "/instances/{id}/plugins/discover", 3, true, false, s.selectedPluginHandler(s.adminPluginsDiscover))
+	add("plugin_batch_install_review", "POST", "/instances/{id}/plugins/batch-install/review", 3, true, false, s.selectedPluginHandler(s.adminPluginBatchReview))
+	add("plugin_batch_install_apply", "POST", "/instances/{id}/plugins/batch-install/apply", 3, true, false, s.selectedPluginHandler(s.adminPluginBatchApply))
+	add("plugin_batch_install_status", "GET", "/instances/{id}/plugins/batch-install/{operation}", 3, true, false, s.adminPluginBatchStatus)
 	add("plugin_install_plan", "POST", "/instances/{id}/plugins/install/plan", 3, true, false, s.selectedPluginHandler(s.adminPluginInstallPlan))
 	add("plugin_install", "POST", "/instances/{id}/plugins/install", 3, true, false, s.selectedPluginHandler(s.adminPluginInstall))
 	add("plugin_manage_plan", "POST", "/instances/{id}/plugins/manage/plan", 3, true, false, s.selectedPluginHandler(s.adminPluginManagePlan))
@@ -488,6 +491,8 @@ var gatewayPublicFields = func() map[string]bool {
 		modrinth_offset motd mount_options mount_point mount_point_removed mounted mountpoint mountpoints mounts mtu
 		name names namespace needs_attention netbird network networking_enabled networks next next_cursor normalized
 		normalized_options normalized_request offset ok online onlineMode online_mode
+		batch completed_at current_item current_stage failed_count final_runtime installed_count not_attempted_count original_runtime
+		outcome review_id selected_count sequential_maintenance_confirmation_required skipped_count
 		online_mode_confirmation_required operation operation_id operation_supported operation_type operations
 		operator_usage optional options original originally_running os_status_available output overwrite owner
 		ownership_verified pagination paper_channel paper_supported parent partial partition partition_size_bytes

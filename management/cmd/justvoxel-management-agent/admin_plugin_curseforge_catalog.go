@@ -837,7 +837,7 @@ func resolveCurseForgeInstallPlan(ctx context.Context, server pluginServerContex
 			if pluginTarget(e.Target) != target || pluginIdentity(e.Source, e.ProjectID) != key {
 				continue
 			}
-			if a.Requested {
+			if a.Requested && !pluginBatchMayReuseRoot(ctx) {
 				return errors.New("Managed content already installed")
 			}
 			if e.VersionID != a.VersionID || e.Filename != a.Filename {

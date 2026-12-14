@@ -302,6 +302,10 @@ func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, 
 
 // instanceMaintenanceColdBackup leaves only the selected instance stopped for maintenance.
 func instanceMaintenanceColdBackup(ctx context.Context, id string) error {
+	return instanceMaintenanceColdBackupWithConfirmation(ctx, id, true)
+}
+
+func instanceMaintenanceColdBackupWithConfirmation(ctx context.Context, id string, confirmPlayers bool) error {
 	if !instanceIDPattern.MatchString(id) {
 		return errInstanceID
 	}
@@ -325,7 +329,7 @@ func instanceMaintenanceColdBackup(ctx context.Context, id string) error {
 		return err
 	}
 	if state.State == "running" {
-		if err = b.actionWithWarnings(ctx, id, "stop", true); err != nil {
+		if err = b.actionWithWarnings(ctx, id, "stop", confirmPlayers); err != nil {
 			return err
 		}
 	} else if state.State != "stopped" {
