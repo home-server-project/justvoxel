@@ -259,7 +259,11 @@ func readModInventoryWithDisplay(dataPath, loader string, display bool) ([]insta
 func checkModInstallCollisions(root *os.File, plan pluginInstallPlan) error {
 	seen := map[string]bool{}
 	for _, a := range plan.Artifacts {
-		name := strings.ToLower(a.Filename)
+		filename := a.Filename
+		if a.Satisfied != "" {
+			filename = a.ExistingFilename
+		}
+		name := strings.ToLower(filename)
 		if pluginTarget(a.Target) != "mods" || seen[name] {
 			return errors.New("Ambiguous mod target")
 		}

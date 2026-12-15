@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"io"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -13,8 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 // Empty source is the deployed v1 Modrinth contract. Never mutate persisted
@@ -260,24 +255,18 @@ func exactHangarVersion(ctx context.Context, project, selected string, server pl
 
 func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerContext, dataPath, project, version string) (pluginInstallPlan, error) {
 	plan := pluginInstallPlan{Source: "Hangar", ProjectID: project, VersionID: version, Server: server, DataPath: dataPath, Location: filepath.Join(dataPath, "plugins"), RestartRequired: true, Compatibility: "Compatible according to publisher metadata", Artifacts: []pluginInstallArtifact{}, DisplayDependencies: []pluginDependency{}}
+	return resolvePluginDependencyGraph(ctx, plan, project, version)
+}
+
+func (g *pluginDependencyGraph) visitHangar() (pluginDependencyVisitor, error) {
+	ctx, plan, root := g.ctx, g.plan, g.root
+	server := plan.Server
 	platform, err := hangarPluginPlatform(server.ServerType)
-	if err != nil || !server.Supported || server.MinecraftVersion == "" || !filepath.IsAbs(dataPath) || !validPluginIdentity("Hangar", project) || !validPluginIdentity("Hangar", version) {
-		return plan, errors.New("A known selected server type/version and exact Hangar identities are required")
-	}
-	manifest, _, err := readPluginManifest(dataPath)
 	if err != nil {
-		return plan, errors.New("Plugin ownership manifest is unsafe or malformed")
+		return nil, err
 	}
-	root, err := openPluginDirectory(dataPath)
-	if err != nil {
-		return plan, errors.New("Plugins must be an existing real directory")
-	}
-	defer root.Close()
-	seen, active := map[string]int{}, map[string]bool{}
-	filenames := map[string]bool{}
-	var total int64
-	var visit func(string, string, string, int) error
-	visit = func(project, version, parent string, depth int) error {
+
+	return func(project, version, parent string, depth int) error {
 		if depth > pluginMaxDepth {
 			return errors.New("Required dependency depth exceeds the safe limit")
 		}
@@ -285,21 +274,17 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 			return errors.New("Invalid Hangar dependency identity")
 		}
 		key := pluginIdentity("Hangar", project)
-		if active[key] {
+		if g.active[key] {
 			return errors.New("Required dependency cycle detected")
 		}
-		if index, ok := seen[key]; ok {
-			if version != "" && plan.Artifacts[index].VersionID != version {
-				return errors.New("Required dependencies request conflicting versions")
-			}
-			if parent != "" && !slices.Contains(plan.Artifacts[index].RequiredBy, parent) {
-				plan.Artifacts[index].RequiredBy = append(plan.Artifacts[index].RequiredBy, parent)
-			}
-			return nil
+		if done, err := g.seenDependency(key, version, parent, version); done || err != nil {
+			return err
 		}
-		if len(plan.Artifacts) >= pluginMaxArtifacts {
-			return errors.New("Required dependency graph exceeds the safe artifact limit")
+		selected := version
+		if version == "" {
+			version = g.installedVersion("Hangar", project)
 		}
+
 		var metadata hangarProject
 		if err := hangarPluginJSON(ctx, "/projects/"+project, nil, &metadata); err != nil || strconv.FormatInt(metadata.ID, 10) != project || metadata.Name == "" || len(metadata.Name) > 256 || len(metadata.Description) > 4096 {
 			return errors.New("Hangar project identity or metadata unavailable")
@@ -308,7 +293,7 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 		if err != nil {
 			return err
 		}
-		if !slices.Contains(v.PlatformDependencies[platform], server.MinecraftVersion) {
+		if (parent != "" && !hangarVersionStable(v)) || !slices.Contains(v.PlatformDependencies[platform], server.MinecraftVersion) {
 			return errors.New("Hangar release does not support the selected Minecraft version")
 		}
 		a, err := hangarArtifact(v, platform, metadata)
@@ -322,14 +307,6 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 		} else {
 			plan.Name, plan.Description, plan.VersionNumber = metadata.Name, metadata.Description, v.Name
 		}
-		if filenames[strings.ToLower(a.Filename)] {
-			return errors.New("Required releases collide on a filename")
-		}
-		filenames[strings.ToLower(a.Filename)] = true
-		total += a.Size
-		if total > pluginMaxDownload {
-			return errors.New("Combined plugin download exceeds the safe limit")
-		}
 		if component := managedPluginIdentity(a.Filename, ""); component != "" {
 			if a.Requested {
 				return errors.New("This plugin is JustVoxel managed; use its existing server mechanism")
@@ -339,42 +316,14 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 				return err
 			}
 			a.Satisfied, a.ExistingFilename, a.ExistingHash, a.PluginName, a.Main = "JustVoxel managed", filename, hash, identity.Name, identity.Main
-		} else {
-			for _, e := range manifest.Artifacts {
-				if pluginTarget(e.Target) != "plugins" || pluginIdentity(e.Source, e.ProjectID) != key {
-					continue
-				}
-				if a.Requested && !pluginBatchMayReuseRoot(ctx) {
-					return errors.New("Plugin already installed; plugin updates are not available in Stage 2")
-				}
-				if e.VersionID != a.VersionID || e.Filename != a.Filename {
-					return errors.New("Installed dependency requires an update; Stage 2 cannot upgrade dependencies")
-				}
-				if err := verifyManagedPluginAt(root, e); err != nil {
-					return err
-				}
-				jar, err := openPluginAt(root, e.Filename)
-				if err != nil {
-					return err
-				}
-				h := sha256.New()
-				n, hashErr := io.Copy(h, io.LimitReader(jar, a.Size+1))
-				jar.Close()
-				if hashErr != nil || n != a.Size || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
-					return errors.New("Installed dependency differs from authoritative Hangar artifact")
-				}
-				a.Satisfied, a.ExistingFilename, a.ExistingHash, a.PluginName, a.Main = "Managed by Plugins", e.Filename, e.SHA512, e.PluginName, e.Main
-			}
 		}
-		if a.Satisfied == "" {
-			var st unix.Stat_t
-			if err := unix.Fstatat(int(root.Fd()), a.Filename, &st, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
-				return errors.New("Plugin target filename already exists or cannot be safely checked")
-			}
+
+		done, err := g.addArtifact(&a, selected, parent, depth)
+		if done || err != nil {
+			return err
 		}
-		seen[key] = len(plan.Artifacts)
-		plan.Artifacts = append(plan.Artifacts, a)
-		active[key] = true
+		g.active[key] = true
+
 		deps := slices.Clone(v.PluginDependencies[platform])
 		if len(deps) > 128 {
 			return errors.New("Release dependency metadata exceeds the safe limit")
@@ -394,25 +343,16 @@ func resolveHangarPluginInstallPlan(ctx context.Context, server pluginServerCont
 				if id == "" {
 					return errors.New("Required Hangar dependency " + d.Name + " has no internal project identity; external dependency downloads are not supported")
 				}
-				if err := visit(id, "", key, depth+1); err != nil {
+				if err := g.visit("Hangar", id, "", key, depth+1); err != nil {
 					return err
 				}
 			} else {
 				plan.DisplayDependencies = append(plan.DisplayDependencies, pluginDependency{Source: "Hangar", Name: d.Name, ProjectID: id, Type: "optional"})
 			}
 		}
-		delete(active, key)
+		delete(g.active, key)
 		return nil
-	}
-	if err := visit(project, version, "", 0); err != nil {
-		return plan, err
-	}
-	sort.Slice(plan.Artifacts, func(i, j int) bool { return plan.Artifacts[i].ProjectID < plan.Artifacts[j].ProjectID })
-	for i := range plan.Artifacts {
-		sort.Strings(plan.Artifacts[i].RequiredBy)
-	}
-	plan.Fingerprint = fingerprintPluginPlan(plan)
-	return plan, nil
+	}, nil
 }
 
 var hangarAvatarVersion = regexp.MustCompile(`^[0-9]{1,19}$`)

@@ -149,7 +149,7 @@ const runtimeModProvided = "Already installed — provided and managed by the Ju
 const modDependencyConflict = "Required dependency is already present but could not be verified as compatible."
 
 // Exact read-only preflight precedes operation creation. All active JAR identities
-// are checked, including manual files, which can block but never satisfy ownership.
+// are checked after the dependency graph has resolved any verified reuse.
 func prepareModInstallPlan(ctx context.Context, plan *pluginInstallPlan) (failure error) {
 	values := map[string]string{"provider": pluginSource(plan.Source), "loader": plan.Server.ServerType, "minecraft_version": plan.Server.MinecraftVersion, "project_id": plan.ProjectID, "release_id": plan.VersionID}
 	defer func() {
@@ -264,8 +264,9 @@ func prepareModInstallPlan(ctx context.Context, plan *pluginInstallPlan) (failur
 			if err != nil {
 				return err
 			}
-			// Verified runtime ownership satisfies loader identity; the loader checks
-			// dependency version compatibility during transactional startup.
+			// The dependency graph has already checked runtime-provided dependencies.
+			// Keep the existing protection against installing a runtime component
+			// as individually requested content.
 			var matched *trustedModComponent
 			for j := range runtime {
 				component := &runtime[j]
@@ -278,7 +279,7 @@ func prepareModInstallPlan(ctx context.Context, plan *pluginInstallPlan) (failur
 				matched = component
 			}
 			if matched != nil {
-				if a.UploadRequired || a.Requested && !slices.Equal(ids, matched.IDs) {
+				if !a.Requested || a.UploadRequired || !slices.Equal(ids, matched.IDs) {
 					return errors.New(modDependencyConflict)
 				}
 				a.Satisfied, a.ExistingFilename, a.ExistingHash = runtimeModSatisfied, matched.Filename, matched.SHA512

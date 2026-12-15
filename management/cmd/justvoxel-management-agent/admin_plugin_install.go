@@ -79,14 +79,17 @@ type pluginInstallArtifact struct {
 	RequiredBy    []string `json:"required_by"`
 	Satisfied     string   `json:"satisfied,omitempty"`
 	// Reuse evidence is fingerprinted independently of the CDN artifact.
-	ExistingFilename string `json:"-"`
-	ExistingHash     string `json:"-"`
-	PluginName       string `json:"-"`
-	Main             string `json:"-"`
+	ExistingFilename string                   `json:"-"`
+	ExistingHash     string                   `json:"-"`
+	ExistingOwner    *pluginManifestEntry     `json:"-"`
+	ExistingIdentity pluginDependencyIdentity `json:"-"`
+	PluginName       string                   `json:"-"`
+	Main             string                   `json:"-"`
 
-	UploadRequired         bool   `json:"upload_required,omitempty"`
-	AlternateSHA512        string `json:"-"`
-	CurseForgeFileEvidence string `json:"-"`
+	UploadRequired          bool   `json:"upload_required,omitempty"`
+	AlternateSHA512         string `json:"-"`
+	CurseForgeFileEvidence  string `json:"-"`
+	CurseForgeServerCapable bool   `json:"-"`
 }
 type pluginInstallPlan struct {
 	InstallAvailable     bool                    `json:"install_available"`
@@ -108,6 +111,8 @@ type pluginInstallPlan struct {
 	Fingerprint          string                  `json:"plan_fingerprint"`
 	DataPath             string                  `json:"-"`
 	stagedDirectory      string
+	dependencyAliases    []pluginDependencyAlias
+	dependencyRequests   []pluginDependencyRequest
 }
 type pluginManifestEntry struct {
 	Target        string   `json:"target,omitempty"`
@@ -401,59 +406,40 @@ func (s *server) adminPluginInstallCurrent(w http.ResponseWriter, r *http.Reques
 
 func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerContext, dataPath, projectID, versionID string) (pluginInstallPlan, error) {
 	plan := pluginInstallPlan{Source: "Modrinth", ProjectID: projectID, VersionID: versionID, Server: serverContext, DataPath: dataPath, Location: filepath.Join(dataPath, javaServerContentKind(serverContext.ServerType)), RestartRequired: true, Compatibility: "Compatible Minecraft/loader release. Exact Modrinth version metadata declares dedicated-server eligibility.", Artifacts: []pluginInstallArtifact{}, DisplayDependencies: []pluginDependency{}}
-	if !serverContext.Supported || javaServerContentKind(serverContext.ServerType) == "" || serverContext.MinecraftVersion == "" || !filepath.IsAbs(dataPath) || !modrinthPluginID.MatchString(projectID) || !modrinthPluginID.MatchString(versionID) {
-		return plan, errors.New("A supported server, exact Minecraft version and configured data path are required")
-	}
-	manifest, _, err := readPluginManifest(dataPath)
-	if err != nil {
-		return plan, errors.New("Plugin ownership manifest is unsafe or malformed")
-	}
-	root, err := openContentDirectory(dataPath, javaServerContentKind(serverContext.ServerType))
-	if err != nil {
-		return plan, errors.New("Plugins must be an existing real directory")
-	}
-	defer root.Close()
-	var runtime []trustedModComponent
-	if javaServerContentKind(serverContext.ServerType) == "mods" {
-		runtime, err = runtimeOwnedModComponents(serverContext, dataPath)
-		if err != nil {
-			return plan, err
-		}
-	}
-	// Cache authoritative hash mappings only within this one read-only resolution.
-	runtimeVersions := map[string]pluginCatalogVersion{}
-	runtimeLookedUp := false
-	seen, active := map[string]int{}, map[string]bool{}
-	filenames := map[string]bool{}
-	var total int64
-	var visit func(string, string, string, int) error
-	visit = func(project, version, parent string, depth int) error {
+	return resolvePluginDependencyGraph(ctx, plan, projectID, versionID)
+}
+
+func (g *pluginDependencyGraph) visitModrinth() (pluginDependencyVisitor, error) {
+	ctx, plan, root := g.ctx, g.plan, g.root
+	serverContext := plan.Server
+	runtime := g.runtime
+
+	return func(project, version, parent string, depth int) error {
 		if depth > pluginMaxDepth {
 			return errors.New("Required dependency depth exceeds the safe limit")
 		}
 		if (project != "" && !modrinthPluginID.MatchString(project)) || (version != "" && !modrinthPluginID.MatchString(version)) || (project == "" && version == "") {
 			return errors.New("Required dependency lacks a safe Modrinth identity")
 		}
+		selected := version
+		if version == "" && project != "" {
+			version = g.installedVersion("Modrinth", project)
+		}
 		var provided *trustedModComponent
 		if parent != "" && len(runtime) > 0 {
-			if !runtimeLookedUp {
-				for _, c := range runtime {
-					if mapped, ok := runtimeModrinthVersion(ctx, serverContext, c); ok {
-						runtimeVersions[c.SHA512] = mapped
-					}
-				}
-				runtimeLookedUp = true
-			}
 			for i := range runtime {
-				mapped, ok := runtimeVersions[runtime[i].SHA512]
+				mapped, ok := g.runtimeModrinthRelease(runtime[i])
 				if ok && (project == "" || mapped.ProjectID == project) && (version == "" || mapped.ID == version) {
 					if provided != nil {
 						return errors.New(modDependencyConflict)
 					}
 					provided = &runtime[i]
-					project, version = mapped.ProjectID, mapped.ID
 				}
 			}
+		}
+		if provided != nil {
+			mapped, _ := g.runtimeModrinthRelease(*provided)
+			project, version = mapped.ProjectID, mapped.ID
 		}
 		var v pluginCatalogVersion
 		if version != "" {
@@ -472,6 +458,9 @@ func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerCon
 			if parent != "" && !pluginLoaderOverlap(v.Loaders, serverContext.ServerType) {
 				if javaServerContentKind(serverContext.ServerType) == "mods" {
 					return errors.New("Required mod dependency has an incompatible loader")
+				}
+				if selected == "" && g.owner(pluginIdentity("Modrinth", v.ProjectID)) != nil {
+					return errors.New(modDependencyConflict)
 				}
 				plan.DisplayDependencies = append(plan.DisplayDependencies, pluginDependency{ProjectID: project, VersionID: version, Type: "required"})
 				return nil
@@ -543,32 +532,17 @@ func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerCon
 			return errors.New("Only compatible, identifiable release versions can be installed")
 		}
 		project = v.ProjectID
-		if active[project] {
+		key := pluginIdentity("Modrinth", project)
+		if g.active[key] {
 			return errors.New("Required dependency cycle detected")
 		}
-		if index, ok := seen[project]; ok {
-			if plan.Artifacts[index].VersionID != v.ID {
-				return errors.New("Required dependencies request conflicting versions")
-			}
-			if parent != "" && !slices.Contains(plan.Artifacts[index].RequiredBy, parent) {
-				plan.Artifacts[index].RequiredBy = append(plan.Artifacts[index].RequiredBy, parent)
-			}
-			return nil
+		if done, err := g.seenDependency(key, selected, parent, v.ID); done || err != nil {
+			return err
 		}
-		if len(plan.Artifacts) >= pluginMaxArtifacts {
-			return errors.New("Required dependency graph exceeds the safe artifact limit")
-		}
+
 		f, err := selectPluginArtifact(v.Files)
 		if err != nil {
 			return err
-		}
-		if filenames[strings.ToLower(f.Filename)] {
-			return errors.New("Required releases collide on a filename")
-		}
-		filenames[strings.ToLower(f.Filename)] = true
-		total += f.Size
-		if total > pluginMaxDownload {
-			return errors.New("Combined plugin download exceeds the safe limit")
 		}
 		var metadata struct {
 			ID          string `json:"id"`
@@ -602,50 +576,28 @@ func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerCon
 				return err
 			}
 			a.Satisfied, a.ExistingFilename, a.ExistingHash, a.PluginName, a.Main = "JustVoxel managed", filename, hash, identity.Name, identity.Main
-		} else {
-			for _, entry := range manifest.Artifacts {
-				if pluginTarget(entry.Target) != pluginTarget(a.Target) || pluginIdentity(entry.Source, entry.ProjectID) != pluginIdentity("Modrinth", project) {
-					continue
-				}
-				if a.Requested && !pluginBatchMayReuseRoot(ctx) {
-					return errors.New("Plugin already installed; plugin updates are not available in Stage 2")
-				}
-				if entry.VersionID != v.ID || entry.Filename != f.Filename || entry.SHA512 != a.SHA512 {
-					return errors.New("Installed dependency requires an update; Stage 2 cannot upgrade dependencies")
-				}
-				hash, err := hashPluginAt(root, entry.Filename)
-				if err != nil || hash != entry.SHA512 {
-					return errors.New("Managed dependency no longer matches its ownership manifest")
-				}
-				jar, err := openPluginAt(root, entry.Filename)
-				if err != nil {
-					return errors.New("Managed dependency identity unavailable")
-				}
-				identity, err := inspectServerPlugin(jar, entry.Filename, serverContext.ServerType)
-				jar.Close()
-				if err != nil || (javaServerContentKind(serverContext.ServerType) == "plugins" && (identity.Name != entry.PluginName || identity.Main != entry.Main)) {
-					return errors.New("Managed dependency descriptor differs from its manifest")
-				}
-				a.Satisfied, a.ExistingFilename, a.ExistingHash, a.PluginName, a.Main = "Managed by Plugins", entry.Filename, hash, entry.PluginName, entry.Main
-			}
 		}
+
 		if provided != nil {
-			if a.Satisfied != "" || a.SHA512 != provided.SHA512 || a.Size != provided.Size {
+			if g.owner(key) != nil || a.Satisfied != "" || a.SHA512 != provided.SHA512 || a.Size != provided.Size {
 				return errors.New(modDependencyConflict)
 			}
-			a.Satisfied, a.ExistingFilename, a.ExistingHash = runtimeModSatisfied, provided.Filename, provided.SHA512
-		}
-		if a.Satisfied == "" {
-			var stat unix.Stat_t
-			err := unix.Fstatat(int(root.Fd()), a.Filename, &stat, unix.AT_SYMLINK_NOFOLLOW)
-			// A verified runtime filename is resolved by loader identity in preflight.
-			if !errors.Is(err, unix.ENOENT) && (err != nil || !slices.ContainsFunc(runtime, func(c trustedModComponent) bool { return c.Filename == a.Filename })) {
-				return errors.New("Plugin target filename already exists or cannot be safely checked")
+			if err := g.reuseRuntimeMod(&a, *provided); err != nil {
+				return err
+			}
+			if selected == "" {
+				known, compatible, _, err := g.checkDependencyVersion(parent, a.ExistingIdentity)
+				if err != nil || !known || !compatible {
+					return dependencyVersionConflict(a, a.ExistingIdentity.Version, "", "version_requirement")
+				}
 			}
 		}
-		seen[project] = len(plan.Artifacts)
-		plan.Artifacts = append(plan.Artifacts, a)
-		active[project] = true
+		done, err := g.addArtifact(&a, selected, parent, depth)
+		if done || err != nil {
+			return err
+		}
+		g.active[key] = true
+
 		if len(v.Dependencies) > 128 {
 			return errors.New("Release dependency metadata exceeds the safe limit")
 		}
@@ -657,7 +609,7 @@ func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerCon
 		for _, d := range v.Dependencies {
 			if d.Type == "required" {
 				displayStart := len(plan.DisplayDependencies)
-				if err := visit(d.ProjectID, d.VersionID, project, depth+1); err != nil {
+				if err := g.visit("Modrinth", d.ProjectID, d.VersionID, project, depth+1); err != nil {
 					return err
 				}
 				if len(plan.DisplayDependencies) == displayStart+1 {
@@ -670,24 +622,9 @@ func resolvePluginInstallPlan(ctx context.Context, serverContext pluginServerCon
 				plan.DisplayDependencies = append(plan.DisplayDependencies, d)
 			}
 		}
-		delete(active, project)
+		delete(g.active, key)
 		return nil
-	}
-	if err := visit(projectID, versionID, "", 0); err != nil {
-		return plan, err
-	}
-	sort.Slice(plan.Artifacts, func(i, j int) bool { return plan.Artifacts[i].ProjectID < plan.Artifacts[j].ProjectID })
-	for i := range plan.Artifacts {
-		sort.Strings(plan.Artifacts[i].RequiredBy)
-	}
-	sort.Slice(plan.DisplayDependencies, func(i, j int) bool {
-		a, _ := json.Marshal(plan.DisplayDependencies[i])
-		b, _ := json.Marshal(plan.DisplayDependencies[j])
-		return string(a) < string(b)
-	})
-	plan.DisplayDependencies = slices.CompactFunc(plan.DisplayDependencies, func(a, b pluginDependency) bool { return a == b })
-	plan.Fingerprint = fingerprintPluginPlan(plan)
-	return plan, nil
+	}, nil
 }
 
 var errPluginLoaderArtifact = errors.New("JAR contains loader metadata without a valid direct plugin descriptor")
@@ -770,7 +707,9 @@ func pluginLoaderOverlap(loaders []string, serverType string) bool {
 
 func fingerprintPluginPlan(plan pluginInstallPlan) string {
 	plan.Artifacts = slices.Clone(plan.Artifacts)
-	sort.Slice(plan.Artifacts, func(i, j int) bool { return plan.Artifacts[i].ProjectID < plan.Artifacts[j].ProjectID })
+	sort.Slice(plan.Artifacts, func(i, j int) bool {
+		return pluginArtifactKey(plan.Artifacts[i]) < pluginArtifactKey(plan.Artifacts[j])
+	})
 	for i := range plan.Artifacts {
 		plan.Artifacts[i].RequiredBy = slices.Clone(plan.Artifacts[i].RequiredBy)
 		sort.Strings(plan.Artifacts[i].RequiredBy)
@@ -784,18 +723,23 @@ func fingerprintPluginPlan(plan pluginInstallPlan) string {
 	type evidence struct {
 		Artifact                                          pluginInstallArtifact
 		URL, Hash, SHA256, ExistingFilename, ExistingHash string
-		AlternateSHA512                                   string `json:",omitempty"`
-		CurseForgeFileEvidence                            string `json:",omitempty"`
+		AlternateSHA512                                   string               `json:",omitempty"`
+		CurseForgeFileEvidence                            string               `json:",omitempty"`
+		ExistingOwner                                     *pluginManifestEntry `json:",omitempty"`
+		ExistingIdentity                                  pluginDependencyIdentity
+		CurseForgeServerCapable                           bool `json:",omitempty"`
 	}
 	artifacts := []evidence{}
 	for _, a := range plan.Artifacts {
-		artifacts = append(artifacts, evidence{a, a.URL, fingerprintPluginHash(a), a.SHA256, a.ExistingFilename, a.ExistingHash, a.AlternateSHA512, a.CurseForgeFileEvidence})
+		artifacts = append(artifacts, evidence{a, a.URL, fingerprintPluginHash(a), a.SHA256, a.ExistingFilename, a.ExistingHash, a.AlternateSHA512, a.CurseForgeFileEvidence, a.ExistingOwner, a.ExistingIdentity, a.CurseForgeServerCapable})
 	}
 	data, _ := json.Marshal(struct {
 		InstanceID, Server, Version, Path, Source, Project, Release, Target, Location string
 		Artifacts                                                                     []evidence
 		Display                                                                       []pluginDependency
-	}{plan.Server.InstanceID, plan.Server.ServerType, plan.Server.MinecraftVersion, plan.DataPath, pluginSource(plan.Source), plan.ProjectID, plan.VersionID, javaServerContentKind(plan.Server.ServerType), plan.Location, artifacts, plan.DisplayDependencies})
+		Aliases                                                                       []pluginDependencyAlias
+		Requests                                                                      []pluginDependencyRequest
+	}{plan.Server.InstanceID, plan.Server.ServerType, plan.Server.MinecraftVersion, plan.DataPath, pluginSource(plan.Source), plan.ProjectID, plan.VersionID, javaServerContentKind(plan.Server.ServerType), plan.Location, artifacts, plan.DisplayDependencies, plan.dependencyAliases, plan.dependencyRequests})
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -2010,12 +1954,14 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	if err != nil {
 		return failUntouched(batchSafety(err))
 	}
-	tx := pluginTransaction{Target: javaServerContentKind(plan.Server.ServerType), InstanceID: plan.Server.InstanceID, DataPath: plan.DataPath, MinecraftVersion: plan.Server.MinecraftVersion, SchemaVersion: "v1", OperationID: id, PlanFingerprint: plan.Fingerprint, OriginallyRunning: originallyRunning, Artifacts: []pluginManifestEntry{}}
-	for _, a := range plan.Artifacts {
-		if a.Satisfied == "" {
-			tx.Artifacts = append(tx.Artifacts, pluginManifestArtifact(a))
-		}
+	ownedBefore := len(manifest.Artifacts)
+	if err := applyPluginInstallOwnership(&manifest, plan); err != nil {
+		return failUntouched(err)
 	}
+	if err := validatePluginManifest(manifest); err != nil {
+		return failUntouched(err)
+	}
+	tx := pluginTransaction{Target: javaServerContentKind(plan.Server.ServerType), InstanceID: plan.Server.InstanceID, DataPath: plan.DataPath, MinecraftVersion: plan.Server.MinecraftVersion, SchemaVersion: "v1", OperationID: id, PlanFingerprint: plan.Fingerprint, OriginallyRunning: originallyRunning, Artifacts: slices.Clone(manifest.Artifacts[ownedBefore:])}
 	if err := s.operations.pluginProgress(id, "player_check", "Checking current players immediately before the cold backup."); err != nil {
 		return failUntouched(err)
 	}
@@ -2030,6 +1976,9 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 		if _, _, err := s.checkPluginBatchBoundary(ctx, batch.parent, lock); err != nil {
 			return failUntouched(batchSafety(err))
 		}
+	}
+	if err := verifyPluginDependencyReuse(root, plan, manifestRaw); err != nil {
+		return failUntouched(err)
 	}
 	// The selected instance cold backup may stop Minecraft: durable evidence precedes this boundary.
 	if err := publishPluginEvidence(evidenceDirectory, "transaction.json", tx); err != nil {
@@ -2067,6 +2016,9 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 		return rollback(batchSafety(err))
 	}
 	if err := checkPluginInstallCollisions(root, plan); err != nil {
+		return rollback(err)
+	}
+	if err := verifyPluginDependencyReuse(root, plan, manifestRaw); err != nil {
 		return rollback(err)
 	}
 	if err := s.operations.pluginProgress(id, "installing", "Placing verified plugin JARs without replacing existing files."); err != nil {
@@ -2142,34 +2094,8 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 			return rollback(errors.New("Installed plugin changed during verification"))
 		}
 	}
-	for _, a := range plan.Artifacts {
-		if a.Satisfied != "" {
-			hash, err := hashPluginAt(root, a.ExistingFilename)
-			if err != nil || hash != a.ExistingHash {
-				return rollback(errors.New("Satisfied dependency changed during verification"))
-			}
-		}
-	}
-	for _, a := range plan.Artifacts {
-		if a.Satisfied == "JustVoxel managed" || a.Satisfied == runtimeModSatisfied {
-			continue
-		}
-		matched := false
-		for i := range manifest.Artifacts {
-			e := &manifest.Artifacts[i]
-			if pluginTarget(e.Target) == pluginTarget(a.Target) && pluginIdentity(e.Source, e.ProjectID) == pluginIdentity(a.Source, a.ProjectID) {
-				matched = true
-				for _, parent := range a.RequiredBy {
-					if !slices.Contains(e.RequiredBy, parent) {
-						e.RequiredBy = append(e.RequiredBy, parent)
-					}
-				}
-				sort.Strings(e.RequiredBy)
-			}
-		}
-		if !matched {
-			manifest.Artifacts = append(manifest.Artifacts, pluginManifestArtifact(a))
-		}
+	if err := verifyPluginDependencyReuse(root, plan, manifestRaw); err != nil {
+		return rollback(err)
 	}
 	sort.Slice(manifest.Artifacts, func(i, j int) bool {
 		a, b := manifest.Artifacts[i], manifest.Artifacts[j]
@@ -2295,6 +2221,14 @@ func checkPluginInstallCollisions(root *os.File, plan pluginInstallPlan) error {
 			hash, err := hashPluginAt(root, a.ExistingFilename)
 			if err != nil || hash != a.ExistingHash {
 				return errors.New("Satisfied dependency changed")
+			}
+			if a.ExistingIdentity.Name != "" {
+				for filename, existing := range identities {
+					other := pluginDependencyIdentity{Name: strings.ToLower(existing.Name), Main: existing.Main}
+					if filename != a.ExistingFilename && a.ExistingIdentity.overlaps(other) {
+						return errors.New(modDependencyConflict)
+					}
+				}
 			}
 			continue
 		}

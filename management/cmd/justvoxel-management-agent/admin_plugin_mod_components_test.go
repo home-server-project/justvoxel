@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -303,7 +304,7 @@ func TestRuntimeComponentsReadVersionBoundOwnership(t *testing.T) {
 	}
 }
 
-func TestRuntimeDependencyProviderLookupFallsBackToVerifiedLoaderIdentity(t *testing.T) {
+func TestRuntimeDependencyProviderLookupFallsBackToExactArtifact(t *testing.T) {
 	for _, mismatch := range []string{"project", "version", "loader", "game", "hash", "unavailable"} {
 		t.Run(mismatch, func(t *testing.T) {
 			f := newPluginInstallFixtureFor(t, "fabric", "1.21.8")
@@ -312,8 +313,8 @@ func TestRuntimeDependencyProviderLookupFallsBackToVerifiedLoaderIdentity(t *tes
 			}
 			addComponentRelease(t, f, "fabric", "root", "release", "root.jar", "requested_mod")
 			addComponentRelease(t, f, "fabric", "dependency", "depversion", "dependency.jar", "shared_mod")
-			// The runtime has a different release of the same local mod identity.
-			runtime := componentModJarVersion(t, "fabric", "shared_mod", "runtime-version")
+			// Exact bytes still prove the pinned dependency when the hash index is unavailable.
+			runtime := f.jars["dependency.jar"]
 			recordRuntimeComponent(t, f, "fabric", "runtime.jar", runtime)
 			sum := sha512.Sum512(runtime)
 			localHash := hex.EncodeToString(sum[:])
@@ -348,7 +349,7 @@ func TestRuntimeDependencyProviderLookupFallsBackToVerifiedLoaderIdentity(t *tes
 			c := pluginContentContext("fabric")
 			c.InstanceID, c.MinecraftVersion = "jv-a1b2c3", "1.21.8"
 			if plan, err := resolveProviderPluginInstallPlan(context.Background(), c, f.data, "Modrinth", "root", "release"); err != nil || !plan.InstallAvailable {
-				t.Fatal("verified loader dependency was not reused after unavailable provider mapping", mismatch, err)
+				t.Fatal("exact runtime artifact was not reused after unavailable provider mapping", mismatch, err)
 			}
 			current, _ := f.s.operations.currentPluginInstall()
 			if current != nil || f.backup || len(f.commands) != 0 {
@@ -371,7 +372,7 @@ func TestGenericResolverHasNoMagicDependencyIdentity(t *testing.T) {
 }
 
 func TestFabricRuntimeDependencyDifferentProviderArtifact(t *testing.T) {
-	for _, state := range []string{"different hash", "invalid ownership", "ambiguous", "unrelated", "root", "root same filename", "duplicate plan", "bad provider hash"} {
+	for _, state := range []string{"different hash", "pinned different hash", "invalid ownership", "ambiguous", "unrelated", "root", "root same filename", "duplicate plan", "bad provider hash"} {
 		t.Run(state, func(t *testing.T) {
 			f := newPluginInstallFixtureFor(t, "fabric", "1.21.8")
 			if err := os.Mkdir(filepath.Join(f.data, "mods"), 0700); err != nil {
@@ -382,11 +383,23 @@ func TestFabricRuntimeDependencyDifferentProviderArtifact(t *testing.T) {
 			v := f.versions["release"]
 			v.Dependencies = []pluginDependency{{ProjectID: "dependency", VersionID: "depversion", Type: "required"}}
 			f.versions["release"] = v
-			raw := componentModJarVersion(t, "fabric", "fabric-api", "runtime-version")
+			raw := alternateReuseFixtureJar(t, "fabric", "fabric-api", "1")
+			if state == "different hash" || state == "pinned different hash" {
+				addComponentRelease(t, f, "fabric", "runtime", "runtimeRelease", "runtime-artifact.jar", "fabric-api")
+				f.jars["runtime-artifact.jar"] = raw
+				updateReuseFixtureModrinthHash(f, "runtimeRelease")
+			}
+			if state == "different hash" {
+				v.Dependencies[0].VersionID = ""
+				f.versions["release"] = v
+			}
 			recordRuntimeComponent(t, f, "fabric", "fabric-api.jar", raw)
 			base := pluginCatalogClient.Transport
 			pluginCatalogClient.Transport = pluginTestTransport(func(r *http.Request) (*http.Response, error) {
 				if strings.HasPrefix(r.URL.Path, "/v2/version_file/") && r.URL.Query().Get("algorithm") == "sha512" {
+					if state == "different hash" || state == "pinned different hash" {
+						return reuseFixtureResponse(f.versions["runtimeRelease"])
+					}
 					return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 				}
 				return base.RoundTrip(r)
@@ -409,6 +422,10 @@ func TestFabricRuntimeDependencyDifferentProviderArtifact(t *testing.T) {
 					name = "fabric-api.jar"
 				}
 				addComponentRelease(t, f, "fabric", "root", "release", name, "fabric-api")
+				// Exercise the requested-root protection independently of the dependency pin.
+				v = f.versions["release"]
+				v.Dependencies = nil
+				f.versions["release"] = v
 			case "duplicate plan":
 				addComponentRelease(t, f, "fabric", "root", "release", "root.jar", "fabric-api")
 				v = f.versions["release"]
@@ -423,7 +440,7 @@ func TestFabricRuntimeDependencyDifferentProviderArtifact(t *testing.T) {
 			c.InstanceID = "jv-a1b2c3"
 			c.MinecraftVersion = "1.21.8"
 			plan, err := resolveProviderPluginInstallPlan(context.Background(), c, f.data, "Modrinth", "root", "release")
-			if state == "invalid ownership" || state == "ambiguous" || state == "duplicate plan" || state == "bad provider hash" {
+			if state == "invalid ownership" || state == "ambiguous" || state == "duplicate plan" || state == "bad provider hash" || state == "pinned different hash" {
 				if err == nil {
 					t.Fatal("unsafe plan accepted", plan)
 				}
@@ -447,12 +464,17 @@ func TestFabricRuntimeDependencyDifferentProviderArtifact(t *testing.T) {
 						if a.Satisfied != "" {
 							t.Fatal(a)
 						}
-					} else if a.Satisfied != runtimeModSatisfied || a.ExistingFilename != "fabric-api.jar" || a.ExistingHash == a.SHA512 {
+					} else if a.Satisfied != runtimeModSatisfied || a.ExistingFilename != "fabric-api.jar" || a.ProjectID != "runtime" || a.ExistingHash != a.SHA512 {
 						t.Fatal(a)
 					}
 				}
 			}
 			if state == "different hash" {
+				if !slices.ContainsFunc(plan.dependencyAliases, func(alias pluginDependencyAlias) bool {
+					return alias.Requested.ProjectID == "dependency" && alias.Owner == "Modrinth:runtime"
+				}) {
+					t.Fatal("candidate release evidence was lost")
+				}
 				journal := f.execute(t, plan, false)
 				if journal.State != operationSucceeded {
 					t.Fatal(journal)

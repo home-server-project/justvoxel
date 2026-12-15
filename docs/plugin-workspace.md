@@ -31,12 +31,20 @@ any exact CurseForge JARs supplied by the user. Both paths verify size and SHA-1
 CurseForge files. CurseForge CDN redirects stay within the validated HTTPS
 `forgecdn.net` domain.
 
-Dependency handling applies to Fabric, NeoForge, Forge, and Quilt. Dependencies
-already supplied by another verified JustVoxel runtime component are reused
-rather than duplicated, with provider compatibility and exact local ownership
-rechecked before changes and after startup. Manual/unmanaged JARs are never
-silently adopted as dependency ownership; conflicting or unverifiable identities
-block Review.
+Review checks for compatible required dependencies already active on the selected
+server, including releases installed from a different provider. For mods it
+checks loader mod IDs. For Bukkit-family plugins it checks the plugin descriptor
+name and main class where applicable. Pinned dependencies require exact release
+evidence. An unpinned dependency can reuse a different artifact when verified
+ownership, descriptor version, and server compatibility establish the match.
+
+The dependency appears as already satisfied in Review. Plugins-managed
+dependencies keep their original ownership and gain a relationship to the
+content that requires them. Verified JustVoxel runtime components keep their
+runtime ownership. An unmanaged JAR can satisfy a dependency when its exact
+artifact is verified against the provider, and remains unmanaged. The installer
+rechecks reused files before changes and after startup. It never replaces them
+or removes them during rollback.
 
 Verified Plugins-managed mods support Remove only. Enable/Disable remain
 plugin-only; mod updates are not available yet. Manual/unmanaged and JustVoxel

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,8 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Fixed origin, bounded body/time and no redirects. Credentials are never sent
@@ -733,36 +730,20 @@ func curseForgeRelation(n int) string {
 }
 
 func resolveCurseForgeInstallPlan(ctx context.Context, server pluginServerContext, dataPath, project, version string) (pluginInstallPlan, error) {
+	plan := pluginInstallPlan{Source: "CurseForge", ProjectID: project, VersionID: version, Server: server, DataPath: dataPath, Location: filepath.Join(dataPath, javaServerContentKind(server.ServerType)), RestartRequired: true, Compatibility: "Compatible Minecraft/loader release. Dedicated-server eligibility is checked during Review.", Artifacts: []pluginInstallArtifact{}, DisplayDependencies: []pluginDependency{}}
+	return resolvePluginDependencyGraph(ctx, plan, project, version)
+}
+
+func (g *pluginDependencyGraph) visitCurseForge() (pluginDependencyVisitor, error) {
+	ctx, plan := g.ctx, g.plan
+	server := plan.Server
 	target := javaServerContentKind(server.ServerType)
-	plan := pluginInstallPlan{Source: "CurseForge", ProjectID: project, VersionID: version, Server: server, DataPath: dataPath, Location: filepath.Join(dataPath, target), RestartRequired: true, Compatibility: "Compatible Minecraft/loader release. Dedicated-server eligibility is checked during Review.", Artifacts: []pluginInstallArtifact{}, DisplayDependencies: []pluginDependency{}}
-	if !server.Supported || target == "" || server.MinecraftVersion == "" || !filepath.IsAbs(dataPath) || !positiveCurseForgeID(project) || !positiveCurseForgeID(version) {
-		return plan, errCurseForgeCatalog
-	}
 	scope, err := resolveCurseForgeContext(ctx, server)
 	if err != nil {
-		return plan, err
+		return nil, err
 	}
-	root, err := openContentDirectory(dataPath, target)
-	if err != nil {
-		return plan, errors.New("Content target must be an existing real directory")
-	}
-	defer root.Close()
-	manifest, _, err := readPluginManifest(dataPath)
-	if err != nil {
-		return plan, err
-	}
-	var runtime []trustedModComponent
-	if target == "mods" {
-		runtime, err = runtimeOwnedModComponents(server, dataPath)
-		if err != nil {
-			return plan, err
-		}
-	}
-	seen, active := map[string]int{}, map[string]bool{}
-	filenames := map[string]bool{}
-	var total int64
-	var visit func(string, string, string, int) error
-	visit = func(project, version, parent string, depth int) error {
+
+	return func(project, version, parent string, depth int) error {
 		if depth > pluginMaxDepth {
 			return errors.New("Required dependency depth exceeds the safe limit")
 		}
@@ -770,21 +751,17 @@ func resolveCurseForgeInstallPlan(ctx context.Context, server pluginServerContex
 			return errCurseForgeCatalog
 		}
 		key := pluginIdentity("CurseForge", project)
-		if active[key] {
+		if g.active[key] {
 			return errors.New("Required dependency cycle detected")
 		}
-		if index, ok := seen[key]; ok {
-			if version != "" && plan.Artifacts[index].VersionID != version {
-				return errors.New("Conflicting dependency versions")
-			}
-			if parent != "" && !slices.Contains(plan.Artifacts[index].RequiredBy, parent) {
-				plan.Artifacts[index].RequiredBy = append(plan.Artifacts[index].RequiredBy, parent)
-			}
-			return nil
+		if done, err := g.seenDependency(key, version, parent, version); done || err != nil {
+			return err
 		}
-		if len(plan.Artifacts) >= pluginMaxArtifacts {
-			return errors.New("Required dependency graph exceeds the safe artifact limit")
+		selected := version
+		if version == "" {
+			version = g.installedVersion("CurseForge", project)
 		}
+
 		metadata, err := exactCurseForgeProject(ctx, project, scope)
 		if err != nil {
 			return err
@@ -817,73 +794,21 @@ func resolveCurseForgeInstallPlan(ctx context.Context, server pluginServerContex
 			plan.Compatibility = "Plugin platform compatibility unknown; exact JAR structure is checked before downtime and activation after restart."
 		}
 		a.Name, a.Requested = metadata.Name, parent == ""
+		a.CurseForgeServerCapable = curseForgeDiscoverServerCapable(f, server)
 		if parent != "" {
 			a.RequiredBy = append(a.RequiredBy, parent)
 		} else {
 			plan.Name, plan.Description, plan.VersionNumber = metadata.Name, metadata.Summary, a.VersionNumber
 		}
-		if filenames[strings.ToLower(a.Filename)] {
-			return errors.New("Required releases collide on a filename")
-		}
-		filenames[strings.ToLower(a.Filename)] = true
-		total += a.Size
-		if total > pluginMaxDownload {
-			return errors.New("Combined download exceeds the safe limit")
-		}
 		if target == "plugins" && managedPluginIdentity(a.Filename, "") != "" {
 			return errors.New("JustVoxel managed components use their existing server mechanism")
 		}
-		for _, e := range manifest.Artifacts {
-			if pluginTarget(e.Target) != target || pluginIdentity(e.Source, e.ProjectID) != key {
-				continue
-			}
-			if a.Requested && !pluginBatchMayReuseRoot(ctx) {
-				return errors.New("Managed content already installed")
-			}
-			if e.VersionID != a.VersionID || e.Filename != a.Filename {
-				return errors.New("Installed dependency requires an unsupported update")
-			}
-			if err := verifyManagedArtifactAt(root, e); err != nil {
-				return errors.New("Managed dependency differs from ownership evidence")
-			}
-			jar, err := openPluginAt(root, e.Filename)
-			if err != nil {
-				return err
-			}
-			h := sha1.New()
-			n, hashErr := io.Copy(h, io.LimitReader(jar, a.Size+1))
-			jar.Close()
-			if hashErr != nil || n != a.Size || hex.EncodeToString(h.Sum(nil)) != a.SHA1 {
-				return errors.New("Installed dependency differs from authoritative CurseForge file")
-			}
-			a.Satisfied, a.ExistingFilename, a.ExistingHash, a.PluginName, a.Main = "Managed content", e.Filename, e.SHA512, e.PluginName, e.Main
+		done, err := g.addArtifact(&a, selected, parent, depth)
+		if done || err != nil {
+			return err
 		}
-		if !a.Requested && a.Satisfied == "" {
-			for _, component := range runtime {
-				jar, err := openPluginAt(root, component.Filename)
-				if err != nil {
-					return err
-				}
-				h := sha1.New()
-				n, readErr := io.Copy(h, io.LimitReader(jar, a.Size+1))
-				jar.Close()
-				if readErr == nil && n == a.Size && hex.EncodeToString(h.Sum(nil)) == a.SHA1 {
-					a.Satisfied, a.ExistingFilename, a.ExistingHash = runtimeModSatisfied, component.Filename, component.SHA512
-				}
-			}
-		}
-		if a.Satisfied == "" {
-			var st unix.Stat_t
-			if err := unix.Fstatat(int(root.Fd()), a.Filename, &st, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) && (err != nil || !slices.ContainsFunc(runtime, func(c trustedModComponent) bool { return c.Filename == a.Filename })) {
-				return errors.New("Content target filename already exists or cannot be safely checked")
-			}
-		}
-		if a.Satisfied != "" {
-			a.UploadRequired = false
-		}
-		seen[key] = len(plan.Artifacts)
-		plan.Artifacts = append(plan.Artifacts, a)
-		active[key] = true
+		g.active[key] = true
+
 		deps := slices.Clone(f.Dependencies)
 		sort.Slice(deps, func(i, j int) bool {
 			if deps[i].ModID == deps[j].ModID {
@@ -894,29 +819,14 @@ func resolveCurseForgeInstallPlan(ctx context.Context, server pluginServerContex
 		for _, d := range deps {
 			id := strconv.FormatInt(d.ModID, 10)
 			if d.Relation == 3 {
-				if err := visit(id, "", key, depth+1); err != nil {
+				if err := g.visit("CurseForge", id, "", key, depth+1); err != nil {
 					return err
 				}
 			} else {
 				plan.DisplayDependencies = append(plan.DisplayDependencies, pluginDependency{Source: "CurseForge", ProjectID: id, Type: curseForgeRelation(d.Relation)})
 			}
 		}
-		delete(active, key)
+		delete(g.active, key)
 		return nil
-	}
-	if err := visit(project, version, "", 0); err != nil {
-		return plan, err
-	}
-	sort.Slice(plan.Artifacts, func(i, j int) bool { return plan.Artifacts[i].ProjectID < plan.Artifacts[j].ProjectID })
-	for i := range plan.Artifacts {
-		a := &plan.Artifacts[i]
-		sort.Strings(a.RequiredBy)
-		if a.Satisfied == "" && a.CurseForgeFileEvidence != "" {
-			if err := resolveRestrictedCurseForgeDownload(ctx, a, server); err != nil {
-				return plan, err
-			}
-		}
-	}
-	plan.Fingerprint = fingerprintPluginPlan(plan)
-	return plan, nil
+	}, nil
 }
