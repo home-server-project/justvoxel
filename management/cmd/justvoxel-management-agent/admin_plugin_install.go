@@ -1335,7 +1335,7 @@ var (
 	errPluginStartupRestarted = errors.New("Minecraft startup failed before runtime readiness and systemd scheduled an automatic restart")
 )
 
-func pluginBatchStartupFailure(state instanceRuntimeStatus) error {
+func pluginStartupFailure(state instanceRuntimeStatus) error {
 	switch {
 	case state.State == "restart_pending" || state.automaticallyRestarted:
 		return errPluginStartupRestarted
@@ -1347,7 +1347,7 @@ func pluginBatchStartupFailure(state instanceRuntimeStatus) error {
 	}
 }
 
-func waitForPluginBatchReadiness(parent context.Context, id string) error {
+func waitForPluginReadiness(parent context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(parent, 900*time.Second)
 	defer cancel()
 	for ctx.Err() == nil {
@@ -1359,7 +1359,7 @@ func waitForPluginBatchReadiness(parent context.Context, id string) error {
 		state, err := instanceRuntimes.observeRawRuntime(probe, id, true)
 		stopProbe()
 		if err == nil {
-			if err := pluginBatchStartupFailure(state); err != nil {
+			if err := pluginStartupFailure(state); err != nil {
 				return err
 			}
 			if state.State == "running" && rconErr == nil {
@@ -1376,7 +1376,7 @@ func waitForPluginBatchReadiness(parent context.Context, id string) error {
 	return errors.New("Minecraft runtime readiness timed out")
 }
 
-func verifyPluginRuntimeWithReadiness(ctx context.Context, id, version, mode string, batch bool) error {
+func verifyPluginRuntimeWithReadiness(ctx context.Context, id, version, mode string, failureAware bool) error {
 	switchMode := mode == "--switch" || mode == "--switch-clone"
 	if err := validatePluginInstance(id, ""); err != nil {
 		if switchMode {
@@ -1388,8 +1388,8 @@ func verifyPluginRuntimeWithReadiness(ctx context.Context, id, version, mode str
 	if switchMode {
 		// Switch's verifier owns both readiness and exact session checks.
 		verifyTimeout = 17 * time.Minute
-	} else if batch {
-		if err := waitForPluginBatchReadiness(ctx, id); err != nil {
+	} else if failureAware {
+		if err := waitForPluginReadiness(ctx, id); err != nil {
 			return err
 		}
 	} else {
@@ -1423,12 +1423,12 @@ func verifyPluginRuntimeWithReadiness(ctx context.Context, id, version, mode str
 	}
 	args = append(args, version)
 	output, err := pluginInstallCommand(verify, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack", args...)
-	if batch && !switchMode {
+	if failureAware && !switchMode {
 		probe, stopProbe := context.WithTimeout(ctx, 10*time.Second)
 		state, stateErr := instanceRuntimes.observeRawRuntime(probe, id, true)
 		stopProbe()
 		if stateErr == nil {
-			if cause := pluginBatchStartupFailure(state); cause != nil {
+			if cause := pluginStartupFailure(state); cause != nil {
 				return cause
 			}
 		}
@@ -1841,11 +1841,10 @@ func stagePluginInstall(ctx context.Context, plan *pluginInstallPlan, directory 
 }
 
 type pluginBatchInstallExecution struct {
-	lock           *pluginMaintenanceLock
-	parent         operationJournal
-	confirm        bool
-	failedStage    string
-	startAttempted bool
+	lock        *pluginMaintenanceLock
+	parent      operationJournal
+	confirm     bool
+	failedStage string
 }
 
 func executePluginInstall(ctx context.Context, s *server, id string, plan pluginInstallPlan, confirm bool, actor session, batchExecution ...*pluginBatchInstallExecution) (result error) {
@@ -1993,6 +1992,14 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	if err := revalidatePluginInstall(ctx, s, plan); err != nil {
 		return failUntouched(err)
 	}
+	var contextFingerprint string
+	if batch == nil {
+		server, path, fingerprint, err := pluginInstallContext(ctx, plan.Server.InstanceID)
+		if err != nil || path != plan.DataPath || server.ServerType != plan.Server.ServerType || server.MinecraftVersion != plan.Server.MinecraftVersion {
+			return failUntouched(errors.New("Authoritative server and storage context could not be verified"))
+		}
+		contextFingerprint = fingerprint
+	}
 	if err := checkPluginDirectoryIdentity(plan.DataPath, root); err != nil {
 		return failUntouched(batchSafety(err))
 	}
@@ -2032,8 +2039,9 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 		return failUntouched(err)
 	}
 	created := []pluginInstallArtifact{}
+	startAttempted := false
 	rollback := func(cause error) error {
-		return rollbackPluginInstall(s, id, plan, root, created, originallyRunning, recordBatchFailure(cause), lock, batch)
+		return rollbackPluginInstall(s, tx, root, created, manifestRaw, contextFingerprint, startAttempted, confirm, recordBatchFailure(cause), lock, batch)
 	}
 	if batch == nil {
 		err = instanceMaintenanceColdBackup(ctx, plan.Server.InstanceID)
@@ -2085,9 +2093,7 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	if err := s.operations.pluginProgress(id, "restarting", "Starting Minecraft for runtime verification."); err != nil {
 		return rollback(err)
 	}
-	if batch != nil {
-		batch.startAttempted = true
-	}
+	startAttempted = true
 	if err := lock.start(ctx, pluginInstanceID(ctx)); err != nil {
 		recordPluginStartFailure(s.operations, id, plan.DataPath, pluginInstallExpectedNames(plan), err)
 		return rollback(errors.New("Minecraft could not start"))
@@ -2095,7 +2101,7 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	if _, err := s.operations.transition(id, operationVerifying, "verifying", "Verifying Minecraft and installed plugin runtime state."); err != nil {
 		return rollback(err)
 	}
-	if err := verifyPluginRuntimeWithReadiness(ctx, pluginInstanceID(ctx), plan.Server.MinecraftVersion, "--content-install", batch != nil); err != nil {
+	if err := verifyPluginRuntimeWithReadiness(ctx, pluginInstanceID(ctx), plan.Server.MinecraftVersion, "--content-install", true); err != nil {
 		recordPluginFailure(s.operations, id, "stack_verification", err)
 		if errors.Is(err, errPluginStartupFailed) || errors.Is(err, errPluginStartupRestarted) {
 			recordPluginStartFailure(s.operations, id, plan.DataPath, pluginInstallExpectedNames(plan), err)
@@ -2455,11 +2461,8 @@ func stopPluginInstallRuntime(ctx context.Context, id string, batch *pluginBatch
 	return pluginService(ctx, id, "stop")
 }
 
-func rollbackPluginInstall(s *server, id string, plan pluginInstallPlan, root *os.File, created []pluginInstallArtifact, originallyRunning bool, cause error, lock *pluginMaintenanceLock, batchExecution ...*pluginBatchInstallExecution) error {
-	var batch *pluginBatchInstallExecution
-	if len(batchExecution) > 0 {
-		batch = batchExecution[0]
-	}
+func rollbackPluginInstall(s *server, tx pluginTransaction, root *os.File, created []pluginInstallArtifact, manifestRaw []byte, contextFingerprint string, startAttempted, confirm bool, cause error, lock *pluginMaintenanceLock, batch *pluginBatchInstallExecution) error {
+	id, runtimeID := tx.OperationID, tx.InstanceID
 	defer recordPluginRollbackResult(s.operations, id)
 	recordPluginFailure(s.operations, id, "rollback_cause", cause)
 	if !lock.protected() {
@@ -2473,100 +2476,107 @@ func rollbackPluginInstall(s *server, id string, plan pluginInstallPlan, root *o
 		return errors.Join(cause, err)
 	}
 	// Recovery has its own bounded context; a timed-out worker must still recover.
-	ctx, cancel := context.WithTimeout(withPluginInstance(context.Background(), plan.Server.InstanceID), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(withPluginInstance(context.Background(), runtimeID), 20*time.Minute)
 	defer cancel()
-	checkBatchContext := func() error {
-		path, err := s.checkPluginBatchContext(ctx, batch.parent, lock)
-		if err != nil {
-			return err
+	checkContext := func() error {
+		if !lock.protected() {
+			return errors.New("Minecraft maintenance ownership could not be verified")
 		}
-		if path != plan.DataPath || batch.parent.InstanceID != plan.Server.InstanceID {
+		journal, err := s.operations.get(id)
+		if err != nil || journal.OperationType != operationTypePluginInstall || journal.State != operationRollingBack ||
+			journal.InstanceID != runtimeID || journal.PlanFingerprint != tx.PlanFingerprint {
 			return errInstanceRecovery
 		}
-		return checkPluginDirectoryIdentity(path, root)
-	}
-	if batch != nil {
-		if err := checkBatchContext(); err != nil {
-			_, journalErr := s.operations.transition(id, operationNeedsAttention, "rollback", "Authoritative server context could not be verified. Transaction evidence and cold backup were preserved.")
-			return errors.Join(cause, err, journalErr)
+		current, err := s.operations.currentMinecraftMaintenance()
+		if err != nil || current == nil {
+			return errInstanceRecovery
 		}
-	}
-	if len(created) == 0 && (batch == nil || !batch.startAttempted && originallyRunning) {
-		var recoverErr error
-		active, stateErr := pluginServiceActive(ctx, pluginInstanceID(ctx))
-		recoverErr = stateErr
-		if recoverErr == nil && originallyRunning {
-			if !active {
-				recoverErr = lock.start(ctx, pluginInstanceID(ctx))
+		if batch != nil {
+			if journal.BatchParent != batch.parent.OperationID || current.OperationID != journal.BatchParent ||
+				current.InstanceID != runtimeID || current.Batch == nil || current.Batch.CurrentItem < 1 ||
+				current.Batch.CurrentItem > len(current.Batch.Items) || current.Batch.Items[current.Batch.CurrentItem-1].OperationID != id {
+				return errInstanceRecovery
 			}
-			if recoverErr == nil {
-				recoverErr = verifyPluginRuntime(ctx, pluginInstanceID(ctx), plan.Server.MinecraftVersion)
+			path, err := s.checkPluginBatchContext(ctx, batch.parent, lock)
+			if err != nil {
+				return err
 			}
-		}
-		if recoverErr == nil && !originallyRunning && active {
-			recoverErr = stopPluginInstallRuntime(ctx, pluginInstanceID(ctx), batch)
-		}
-		if recoverErr == nil && !originallyRunning {
-			active, stateErr = pluginServiceActive(ctx, pluginInstanceID(ctx))
-			if stateErr != nil || active {
-				recoverErr = errors.New("Original stopped state unavailable")
+			if path != tx.DataPath || batch.parent.InstanceID != runtimeID {
+				return errInstanceRecovery
+			}
+		} else {
+			if current.OperationID != id || journal.BatchParent != "" {
+				return errInstanceRecovery
+			}
+			_, path, fingerprint, err := pluginInstallContext(ctx, runtimeID)
+			if err != nil || path != tx.DataPath || fingerprint != contextFingerprint {
+				return errInstanceRecovery
 			}
 		}
-		if recoverErr != nil {
-			recordPluginFailure(s.operations, id, "rollback_result", recoverErr)
-			_, err := s.operations.transition(id, operationNeedsAttention, "rollback", "Plugin installation failed before placement. Automatic recovery of the original service state could not be proven; administrator attention is required.")
-			return errors.Join(cause, recoverErr, err)
-		}
-		_, err := s.operations.transition(id, operationRolledBack, "complete", "Plugin installation failed before placement. Plugin files were untouched and the original Minecraft service state was restored.")
-		return errors.Join(cause, err)
+		return checkPluginDirectoryIdentity(tx.DataPath, root)
 	}
-	runtimeID := pluginInstanceID(ctx)
-	var recoverErr error
-	if batch != nil {
-		recoverErr = instanceRuntimes.stopInstance(ctx, runtimeID, instanceStopOptions{
-			warnings: batch.confirm, cancelQuiescentRestart: true,
-		})
+	recoverErr := checkContext()
+	if recoverErr == nil {
+		// Check the private evidence against the transaction this worker published.
+		raw, err := readPluginEvidence(s.operations.baseDir, id, "transaction.json")
+		expected, encodeErr := json.Marshal(tx)
+		if err != nil || encodeErr != nil || !bytes.Equal(raw, expected) {
+			recoverErr = errors.New("Installation transaction ownership could not be verified")
+		}
+	}
+	// If placement never happened and the original server is still healthy,
+	// recovery can verify it without an unnecessary player interruption.
+	beforePlacement := len(created) == 0 && !startAttempted && tx.OriginallyRunning
+	active := false
+	if recoverErr == nil {
+		if beforePlacement {
+			active, recoverErr = pluginServiceActive(ctx, runtimeID)
+		} else {
+			recoverErr = instanceRuntimes.stopInstance(ctx, runtimeID, instanceStopOptions{
+				warnings: confirm, cancelQuiescentRestart: startAttempted,
+			})
+		}
+	}
+	if recoverErr == nil && len(created) > 0 {
+		recoverErr = checkContext()
 		if recoverErr == nil {
-			recoverErr = checkBatchContext()
+			_, currentManifest, err := readPluginManifest(tx.DataPath)
+			if err != nil || !bytes.Equal(currentManifest, manifestRaw) {
+				recoverErr = errors.New("Content ownership changed; transaction artifacts were preserved")
+			}
 		}
-	} else {
-		recoverErr = stopPluginInstallRuntime(ctx, runtimeID, nil)
+		if recoverErr == nil {
+			recoverErr = instanceRuntimes.verifyStoppedRuntime(ctx, runtimeID, false)
+		}
+		if recoverErr == nil {
+			for _, a := range created {
+				if err := removePluginTransactionArtifact(root, a); err != nil {
+					recoverErr = errors.Join(recoverErr, err)
+				}
+			}
+		}
+		if recoverErr == nil {
+			recovered := pluginTransaction{Target: tx.Target, OperationID: id}
+			for _, a := range created {
+				recovered.Artifacts = append(recovered.Artifacts, pluginManifestArtifact(a))
+			}
+			installed, err := provePluginTransactionFiles(tx.DataPath, recovered)
+			if err != nil || installed {
+				recoverErr = errors.New("Previous content files and ownership could not be verified")
+			}
+		}
 	}
-	if recoverErr == nil && batch == nil {
-		active, err := pluginServiceActive(ctx, pluginInstanceID(ctx))
-		if err != nil || active {
-			recoverErr = errors.New("Failed runtime could not be proven stopped")
+	if recoverErr == nil && tx.OriginallyRunning {
+		if !active {
+			recoverErr = lock.start(ctx, runtimeID)
+		}
+		if recoverErr == nil {
+			recoverErr = verifyPluginRuntimeWithReadiness(ctx, runtimeID, tx.MinecraftVersion, "", !active)
 		}
 	}
 	if recoverErr == nil {
-		recoverErr = checkPluginDirectoryIdentity(plan.DataPath, root)
-	}
-	if recoverErr == nil {
-		for _, a := range created {
-			if err := removePluginTransactionArtifact(root, a); err != nil {
-				recoverErr = errors.Join(recoverErr, err)
-			}
-		}
-	}
-	if recoverErr == nil && batch != nil && len(created) > 0 {
-		recovered := pluginTransaction{Target: javaServerContentKind(plan.Server.ServerType), OperationID: id}
-		for _, a := range created {
-			recovered.Artifacts = append(recovered.Artifacts, pluginManifestArtifact(a))
-		}
-		installed, err := provePluginTransactionFiles(plan.DataPath, recovered)
-		if err != nil || installed {
-			recoverErr = errors.New("Previous content files and ownership could not be verified")
-		}
-	}
-	if recoverErr == nil && originallyRunning {
-		recoverErr = lock.start(ctx, runtimeID)
-		if recoverErr == nil {
-			recoverErr = verifyPluginRuntimeWithReadiness(ctx, runtimeID, plan.Server.MinecraftVersion, "", batch != nil)
-		}
-	}
-	if recoverErr == nil && batch != nil {
-		recoverErr = checkBatchContext()
-		if recoverErr == nil && !originallyRunning {
+		recoverErr = checkContext()
+		if recoverErr == nil && !tx.OriginallyRunning {
 			recoverErr = instanceRuntimes.verifyStoppedRuntime(ctx, runtimeID, false)
 		}
 	}
@@ -2580,7 +2590,7 @@ func rollbackPluginInstall(s *server, id string, plan pluginInstallPlan, root *o
 		reason = pluginBatchReason(s.operations, cause)
 	}
 	message := "Plugin installation failed: " + reason + ". Previous Minecraft runtime restored and verified."
-	if !originallyRunning {
+	if !tx.OriginallyRunning {
 		message = "Plugin installation failed: " + reason + ". Previous plugin files restored; Minecraft returned to its original stopped state."
 	}
 	_, err := s.operations.transition(id, operationRolledBack, "complete", message)

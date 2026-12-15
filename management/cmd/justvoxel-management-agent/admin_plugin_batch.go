@@ -95,7 +95,7 @@ func normalizePluginBatch(items []pluginBatchSelection) bool {
 
 // Bind Review and every transaction boundary to the live instance definition,
 // storage identity and actual target directory. Only the digest is journaled.
-func pluginBatchContext(ctx context.Context, id string) (pluginServerContext, string, string, error) {
+func pluginInstallContext(ctx context.Context, id string) (pluginServerContext, string, string, error) {
 	b := instanceRuntimes
 	record, err := b.readRecord(id)
 	if err != nil || b.verifyLive(record) != nil {
@@ -311,7 +311,7 @@ func (s *server) adminPluginBatchReview(w http.ResponseWriter, r *http.Request) 
 	id := pluginInstanceID(r.Context())
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	server, path, fingerprint, err := pluginBatchContext(ctx, id)
+	server, path, fingerprint, err := pluginInstallContext(ctx, id)
 	if err != nil {
 		writeError(w, 409, err.Error())
 		return
@@ -373,7 +373,7 @@ func (s *server) adminPluginBatchApply(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	_, _, fingerprint, err := pluginBatchContext(ctx, id)
+	_, _, fingerprint, err := pluginInstallContext(ctx, id)
 	if err != nil || fingerprint != review.fingerprint {
 		writeError(w, 409, "Authoritative server context changed; review again")
 		return
@@ -456,7 +456,7 @@ func (s *server) checkPluginBatchContext(ctx context.Context, j operationJournal
 	if !lock.protected() || !s.operations.ownsPluginBatch(j.OperationID) {
 		return "", errors.New("Minecraft maintenance ownership could not be verified")
 	}
-	server, path, fingerprint, err := pluginBatchContext(ctx, j.InstanceID)
+	server, path, fingerprint, err := pluginInstallContext(ctx, j.InstanceID)
 	if err != nil {
 		return "", err
 	}
