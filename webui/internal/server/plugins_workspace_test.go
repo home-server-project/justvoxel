@@ -238,7 +238,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		}
 	}
 	style := string(css)
-	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `grid-template-columns:minmax(0,1fr)`, `@container(min-width:580px){.plugins-results{grid-template-columns:repeat(2,minmax(0,1fr))}}`, `@container(min-width:860px){.plugins-results{grid-template-columns:repeat(3,minmax(0,1fr))}}`, `@container(min-width:1140px){.plugins-results{grid-template-columns:repeat(4,minmax(0,1fr))}}`, `@container(min-width:1420px){.plugins-results{grid-template-columns:repeat(5,minmax(0,1fr))}}`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `max-width:1800px`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.jv-popup .jv-popup-actions {`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
+	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.jv-popup .jv-popup-actions {`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("compact workspace styling missing %s", want)
 		}
@@ -1032,7 +1032,7 @@ func TestPluginsWorkspaceToolbarCapacityAndPagination(t *testing.T) {
 			t.Fatal("approved layout rule missing", want)
 		}
 	}
-	for _, selector := range []string{".plugins-search", ".plugins-results", ".plugins-pagination"} {
+	for _, selector := range []string{".plugins-search", ".plugins-pagination"} {
 		start := strings.Index(css, selector+"{")
 		if start < 0 {
 			t.Fatal("plugin lane missing", selector)
@@ -1048,9 +1048,23 @@ func TestPluginsWorkspaceToolbarCapacityAndPagination(t *testing.T) {
 				t.Fatal("plugin lane reserves unwanted gutter or padding", selector, forbidden)
 			}
 		}
-		if selector == ".plugins-results" && !strings.Contains(rule, "overflow:auto") {
-			t.Fatal("plugin results scrolling missing")
+	}
+	gridStart := strings.Index(css, ".plugins-results{")
+	if gridStart < 0 {
+		t.Fatal("plugin results rule missing")
+	}
+	gridEnd := strings.IndexByte(css[gridStart:], '}')
+	if gridEnd < 0 {
+		t.Fatal("plugin results rule is missing its closing brace")
+	}
+	grid := css[gridStart : gridStart+gridEnd+1]
+	for _, want := range []string{"width:100%;", "grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr));", "overflow:auto", "scrollbar-gutter:stable"} {
+		if !strings.Contains(grid, want) {
+			t.Fatal("shared responsive plugin grid rule missing", want)
 		}
+	}
+	if strings.Contains(grid, "max-width:") || strings.Contains(css, "{.plugins-results{grid-template-columns:") {
+		t.Fatal("plugin grid retains a width or column cap")
 	}
 	for _, forbidden := range []string{`plugins-review-layout`, `plugins-review-primary`, `plugins-review-secondary`, `plugins-card-actions`, `min-height:230px`} {
 		if strings.Contains(css, forbidden) {
@@ -2470,6 +2484,12 @@ previous.events.click();assert.deepEqual(cursor,firstCursor());assert.equal(page
 }
 
 func TestPluginsDiscoverLayoutAndLoadingInBrowser(t *testing.T) {
+	markup, program := pluginsWorkspaceBrowserFixture(t, pluginsDiscoverBrowserMocks, pluginsDiscoverBrowserChecks)
+	runWorkspaceBrowser(t, "3840,2160", markup, program)
+}
+
+func pluginsWorkspaceBrowserFixture(t *testing.T, mocks, checks string) (string, string) {
+	t.Helper()
 	source, err := assets.ReadFile("static/app.js")
 	if err != nil {
 		t.Fatal(err)
@@ -2479,11 +2499,11 @@ func TestPluginsDiscoverLayoutAndLoadingInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialog := pluginScriptSection(t, string(header), `  <dialog class="workspace-window plugins-workspace-dialog"`, `  <dialog class="workspace-window version-workspace-dialog"`)
-	program := pluginsDiscoverBrowserMocks +
+	program := mocks +
 		pluginScriptSection(t, string(source), "const workspaceWindows =", "const liveConsoleRefreshDelay =") +
 		pluginScriptSection(t, string(source), "// Plugin workspace.", "const minecraftServersDialog =") +
-		pluginsDiscoverBrowserChecks
-	runWorkspaceBrowser(t, "3840,2160", `<button type="button" data-plugins-open>Plugins</button>`+dialog, program)
+		checks
+	return `<button type="button" data-plugins-open>Plugins</button>` + dialog, program
 }
 
 const pluginsDiscoverBrowserMocks = `

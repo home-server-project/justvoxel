@@ -443,6 +443,11 @@ workspaceCheck(async () => {
 
 func runWorkspaceBrowser(t *testing.T, size, markup, program string) {
 	t.Helper()
+	runWorkspaceBrowserWithViewport(t, size, markup, program, false)
+}
+
+func runWorkspaceBrowserWithViewport(t *testing.T, size, markup, program string, exactViewport bool) {
+	t.Helper()
 	browser := ""
 	if configured, explicit := os.LookupEnv("JUSTVOXEL_TEST_BROWSER"); explicit {
 		path, err := exec.LookPath(configured)
@@ -513,8 +518,14 @@ const workspaceCheck = async checks => {
 	results := make(chan workspaceResult, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/":
+		case "/", "/workspace-test-frame":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if exactViewport && r.URL.Path == "/" {
+				// Chromium can clamp small window widths and reserve height for its browser UI.
+				width, height, _ := strings.Cut(size, ",")
+				_, _ = io.WriteString(w, `<!doctype html><body style="margin:0"><iframe style="display:block;border:0" width="`+width+`" height="`+height+`" src="/workspace-test-frame"></iframe>`)
+				return
+			}
 			_, _ = io.WriteString(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/harness.js"></script><link rel="stylesheet" href="/static/app.css"><script src="/language.js"></script><script src="/static/i18n.js"></script></head><body class="role-administrator">`+
 				markup+`<script src="/fixture.js"></script></body></html>`)
 		case "/harness.js":

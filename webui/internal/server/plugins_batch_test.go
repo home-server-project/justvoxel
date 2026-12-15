@@ -161,7 +161,6 @@ func TestPluginBatchTranslationsAndVisualScope(t *testing.T) {
 	css, _ := assets.ReadFile("static/app.css")
 	for _, want := range []string{
 		`.plugins-result-card{display:flex;flex-direction:column;height:var(--plugins-card-height);`,
-		`.plugins-workspace-body:has(>.plugins-search:not([hidden]))>.plugins-results{grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr));`,
 		`.plugins-result-card>.plugins-card-badges{flex:none;flex-wrap:nowrap;height:24px;`,
 		`.plugins-result-card.is-batch-selected{border-color:var(--jv-success)}`,
 		`.plugins-install-panel .jv-popup-actions>.plugins-batch-leading{margin-inline-end:auto}`,
