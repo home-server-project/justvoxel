@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -133,7 +135,7 @@ printf '%s\n' "$!" >"$JV_STATUS_CHILD_PID_FILE"
 			cleanupDeadline := time.Now().Add(time.Second)
 			for {
 				stat, err := os.ReadFile(statFile)
-				if os.IsNotExist(err) {
+				if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
 					break
 				}
 				if err != nil {

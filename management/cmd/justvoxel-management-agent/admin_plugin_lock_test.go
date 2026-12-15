@@ -355,7 +355,7 @@ func TestPluginLostLockBlocksRollback(t *testing.T) {
 			// Deliberately unusable file evidence: the ownership guard must return
 			// before even attempting normal rollback file access or runtime mutation.
 			if kind == operationTypePluginInstall {
-				err = rollbackPluginInstall(s, j.OperationID, pluginInstallPlan{}, nil, nil, true, errors.New("start"), &pluginMaintenanceLock{})
+				err = rollbackPluginInstall(s, pluginTransaction{OperationID: j.OperationID}, nil, nil, nil, "", false, false, errors.New("start"), &pluginMaintenanceLock{}, nil)
 			} else {
 				err = rollbackPluginManage(s, j.OperationID, pluginManageTransaction{Action: "disable"}, errors.New("start"), &pluginMaintenanceLock{})
 			}

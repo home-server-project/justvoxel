@@ -14,6 +14,7 @@ type ResponseError struct {
 	Message                     string
 	DiagnosticID                string
 	PluginRecovery              *PluginRuntimeRecovery
+	PluginBatchPlayers          *PluginBatchPlayerConfirmation
 	NetworkStopInstanceID       string
 	ConfirmVersionRecoveryStart bool
 }
@@ -42,6 +43,11 @@ func readResponseError(resp *http.Response) error {
 	}
 	limited, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode == http.StatusConflict {
+		var confirmation PluginBatchPlayerConfirmation
+		if resp.Request != nil && strings.HasSuffix(resp.Request.URL.Path, "/plugins/batch-install/apply") &&
+			json.Unmarshal(limited, &confirmation) == nil && confirmation.ConfirmationRequired && confirmation.Online > 0 {
+			return &ResponseError{StatusCode: resp.StatusCode, PluginBatchPlayers: &confirmation}
+		}
 		var recovery PluginRuntimeRecovery
 		if json.Unmarshal(limited, &recovery) == nil && recovery.RecoveryRequired && recovery.RecoveryKind == "plugin_install" &&
 			minecraftSelectedIDPattern.MatchString(recovery.ID) && persistentOperationIDPattern.MatchString(recovery.RecoveryOperationID) &&

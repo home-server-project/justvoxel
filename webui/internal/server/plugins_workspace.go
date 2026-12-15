@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -32,6 +33,9 @@ func (a *App) registerPluginsWorkspaceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/plugins/workspace/updates", a.selectedPluginRequest(a.pluginsWorkspaceInventory))
 	mux.HandleFunc("GET /api/plugins/workspace/discover", a.selectedPluginRequest(a.pluginsWorkspaceDiscover))
 	mux.HandleFunc("GET /api/plugins/workspace/icon", a.pluginsWorkspaceIcon)
+	mux.HandleFunc("POST /api/plugins/workspace/batch-install/review", a.selectedPluginRequest(a.pluginsWorkspaceBatchReview))
+	mux.HandleFunc("POST /api/plugins/workspace/batch-install/apply", a.selectedPluginRequest(a.pluginsWorkspaceBatchApply))
+	mux.HandleFunc("GET /api/plugins/workspace/batch-install/{operation}", a.selectedPluginRequest(a.pluginsWorkspaceBatchStatus))
 	mux.HandleFunc("POST /api/plugins/workspace/install/plan", a.selectedPluginRequest(a.pluginsWorkspaceInstallPlan))
 	mux.HandleFunc("POST /api/plugins/workspace/install", a.selectedPluginRequest(a.pluginsWorkspaceInstall))
 	mux.HandleFunc("POST /api/plugins/workspace/install/acknowledge", a.selectedPluginRequest(a.pluginsWorkspaceInstallAcknowledge))
@@ -80,6 +84,139 @@ func (a *App) pluginsWorkspaceDiscover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeMinecraftWorkspaceJSON(w, http.StatusOK, out)
+}
+
+type pluginsBatchAPI interface {
+	AdminPluginBatchReview(context.Context, string, api.PluginBatchReviewRequest) (api.PluginBatchReview, error)
+	AdminPluginBatchApply(context.Context, string, api.PluginBatchApplyRequest) (api.PersistentOperationResponse, error)
+	AdminPluginBatchStatus(context.Context, string, string) (api.PersistentOperationResponse, error)
+}
+
+func (a *App) pluginBatchForm(w http.ResponseWriter, r *http.Request, fields ...string) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 16384)
+	if r.ParseForm() != nil || len(r.URL.Query()) != 0 {
+		writeMinecraftWorkspaceError(w, 400, ui(w, "ui.499aebcf56bd"))
+		return false
+	}
+	if !a.validCSRF(r) {
+		writeMinecraftWorkspaceError(w, 403, ui(w, "ui.74bccc44f472"))
+		return false
+	}
+	if len(r.PostForm) == len(fields)+1 && len(r.PostForm["csrf"]) == 1 {
+		valid := true
+		for _, field := range fields {
+			valid = valid && len(r.PostForm[field]) == 1
+		}
+		if valid {
+			return true
+		}
+	}
+	writeMinecraftWorkspaceError(w, 400, ui(w, "ui.499aebcf56bd"))
+	return false
+}
+
+func (a *App) pluginsWorkspaceBatchReview(w http.ResponseWriter, r *http.Request) {
+	session, _, ok := a.minecraftWorkspaceIdentity(w, r, "administrator")
+	if !ok || !a.pluginBatchForm(w, r, "selections") {
+		return
+	}
+	client, ok := a.api.(pluginsBatchAPI)
+	if !ok {
+		writeMinecraftWorkspaceError(w, 503, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	var request api.PluginBatchReviewRequest
+	decoder := json.NewDecoder(strings.NewReader(r.PostFormValue("selections")))
+	decoder.DisallowUnknownFields()
+	var trailing any
+	if decoder.Decode(&request.Selections) != nil || decoder.Decode(&trailing) != io.EOF ||
+		len(request.Selections) == 0 || len(request.Selections) > api.PluginBatchLimit {
+		writeMinecraftWorkspaceError(w, 400, ui(w, "plugins.batch.limit"))
+		return
+	}
+	out, err := client.AdminPluginBatchReview(r.Context(), session, request)
+	if err != nil {
+		a.writePluginWorkspaceAPIError(w, err, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	if out.Server.InstanceID != api.MinecraftMaintenanceInstance(r.Context()) {
+		writeMinecraftWorkspaceError(w, 404, ui(w, "ui.7b989f05f80b"))
+		return
+	}
+	writeMinecraftWorkspaceJSON(w, http.StatusOK, out)
+}
+
+func (a *App) pluginsWorkspaceBatchApply(w http.ResponseWriter, r *http.Request) {
+	session, _, ok := a.minecraftWorkspaceIdentity(w, r, "administrator")
+	if !ok || !a.pluginBatchForm(w, r, "review_id", "confirm_sequential_maintenance", "confirm_players") {
+		return
+	}
+	request := api.PluginBatchApplyRequest{
+		ReviewID:                     r.PostFormValue("review_id"),
+		ConfirmSequentialMaintenance: r.PostFormValue("confirm_sequential_maintenance") == "true",
+		ConfirmPlayers:               r.PostFormValue("confirm_players") == "true",
+	}
+	if !validWorkspaceLogID("plugins", request.ReviewID) || !request.ConfirmSequentialMaintenance ||
+		(!request.ConfirmPlayers && r.PostFormValue("confirm_players") != "false") {
+		writeMinecraftWorkspaceError(w, 400, ui(w, "ui.499aebcf56bd"))
+		return
+	}
+	client, ok := a.api.(pluginsBatchAPI)
+	if !ok {
+		writeMinecraftWorkspaceError(w, 503, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	out, err := client.AdminPluginBatchApply(r.Context(), session, request)
+	if err != nil {
+		var response *api.ResponseError
+		if errors.As(err, &response) && response.StatusCode == http.StatusConflict {
+			if response.PluginBatchPlayers != nil {
+				writeMinecraftWorkspaceJSON(w, http.StatusConflict, response.PluginBatchPlayers)
+				return
+			}
+			if response.Message == "Batch review expired or does not match this instance and administrator" ||
+				response.Message == "Authoritative server context changed; review again" {
+				writeMinecraftWorkspaceError(w, http.StatusConflict, ui(w, "plugins.batch.review_again"))
+				return
+			}
+		}
+		a.writePluginWorkspaceAPIError(w, err, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	a.writePluginBatchOperation(w, r, http.StatusAccepted, request.ReviewID, out)
+}
+
+func (a *App) pluginsWorkspaceBatchStatus(w http.ResponseWriter, r *http.Request) {
+	session, _, ok := a.minecraftWorkspaceIdentity(w, r, "administrator")
+	if !ok {
+		return
+	}
+	id := r.PathValue("operation")
+	if !validWorkspaceLogID("plugins", id) || len(r.URL.Query()) != 0 {
+		writeMinecraftWorkspaceError(w, 400, ui(w, "ui.499aebcf56bd"))
+		return
+	}
+	client, ok := a.api.(pluginsBatchAPI)
+	if !ok {
+		writeMinecraftWorkspaceError(w, 503, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	out, err := client.AdminPluginBatchStatus(r.Context(), session, id)
+	if err != nil {
+		a.writePluginWorkspaceAPIError(w, err, ui(w, "plugins.batch.unavailable"))
+		return
+	}
+	a.writePluginBatchOperation(w, r, http.StatusOK, id, out)
+}
+
+func (a *App) writePluginBatchOperation(w http.ResponseWriter, r *http.Request, status int, id string, out api.PersistentOperationResponse) {
+	op := out.Operation
+	if op == nil || op.OperationID != id || op.InstanceID != api.MinecraftMaintenanceInstance(r.Context()) ||
+		op.OperationType != "plugin_batch_install" || op.Batch == nil || op.Batch.Server.InstanceID != op.InstanceID {
+		writeMinecraftWorkspaceError(w, 404, ui(w, "ui.7b989f05f80b"))
+		return
+	}
+	writeMinecraftWorkspaceJSON(w, status, out)
 }
 
 type pluginsInstallAPI interface {
@@ -429,7 +566,7 @@ func (a *App) pluginsWorkspaceIcon(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWorkspacePluginOperation(kind string) bool {
-	return kind == "plugin_addon_install" || kind == "plugin_install" || kind == "plugin_enable" || kind == "plugin_disable" || kind == "plugin_remove"
+	return kind == "plugin_batch_install" || kind == "plugin_addon_install" || kind == "plugin_install" || kind == "plugin_enable" || kind == "plugin_disable" || kind == "plugin_remove"
 }
 
 type pluginsManageAPI interface {

@@ -77,25 +77,33 @@ type operationRollback struct {
 }
 
 type operationJournal struct {
-	MatrixParent    string            `json:"matrix_parent,omitempty"`
-	MatrixFixtures  []string          `json:"matrix_fixtures,omitempty"`
-	InstanceSetup   bool              `json:"instance_setup,omitempty"`
-	InstanceID      string            `json:"instance_id,omitempty"`
-	SchemaVersion   string            `json:"schema_version"`
-	OperationID     string            `json:"operation_id"`
-	OperationType   string            `json:"operation_type"`
-	PlanFingerprint string            `json:"plan_fingerprint"`
-	State           operationState    `json:"state"`
-	Stage           string            `json:"stage"`
-	Status          string            `json:"status"`
-	StartedAt       string            `json:"started_at"`
-	UpdatedAt       string            `json:"updated_at"`
-	FinishedAt      string            `json:"finished_at,omitempty"`
-	InterruptedAt   string            `json:"interrupted_at,omitempty"`
-	Rollback        operationRollback `json:"rollback"`
+	Batch           *pluginBatchReport     `json:"batch,omitempty"`
+	BatchParent     string                 `json:"batch_parent,omitempty"`
+	BatchResolution *pluginBatchResolution `json:"batch_resolution,omitempty"`
+	BatchFailure    *pluginBatchFailure    `json:"batch_failure,omitempty"`
+	MatrixParent    string                 `json:"matrix_parent,omitempty"`
+	MatrixFixtures  []string               `json:"matrix_fixtures,omitempty"`
+	InstanceSetup   bool                   `json:"instance_setup,omitempty"`
+	InstanceID      string                 `json:"instance_id,omitempty"`
+	SchemaVersion   string                 `json:"schema_version"`
+	OperationID     string                 `json:"operation_id"`
+	OperationType   string                 `json:"operation_type"`
+	PlanFingerprint string                 `json:"plan_fingerprint"`
+	State           operationState         `json:"state"`
+	Stage           string                 `json:"stage"`
+	Status          string                 `json:"status"`
+	StartedAt       string                 `json:"started_at"`
+	UpdatedAt       string                 `json:"updated_at"`
+	FinishedAt      string                 `json:"finished_at,omitempty"`
+	InterruptedAt   string                 `json:"interrupted_at,omitempty"`
+	Rollback        operationRollback      `json:"rollback"`
 }
 
 type operationStore struct {
+	pluginBatchReviews      map[string]pluginBatchReview
+	pluginBatchWorker       string
+	pluginBatchPendingFinal *pluginBatchReport
+	pluginBatchExclusion    *os.File
 	mu                      sync.Mutex
 	traceMu                 sync.Mutex
 	pluginRecoveryMu        sync.Mutex
@@ -372,6 +380,10 @@ func (s *operationStore) close() error {
 	}
 
 	var firstErr error
+	if s.pluginBatchExclusion != nil {
+		firstErr = s.pluginBatchExclusion.Close()
+		s.pluginBatchExclusion = nil
+	}
 	if s.switchMatrixExclusion != nil {
 		firstErr = s.switchMatrixExclusion.Close()
 		s.switchMatrixExclusion = nil
@@ -473,7 +485,7 @@ func (s *operationStore) loadAndRecover() error {
 				_ = s.persist(journal)
 			}
 		}
-		if operationIsCurrent(journal.State) && journal.MatrixParent == "" {
+		if operationIsCurrent(journal.State) && journal.MatrixParent == "" && journal.BatchParent == "" {
 			switch journal.OperationType {
 			case operationTypeSetup:
 				if activeSetup != "" {
@@ -490,7 +502,7 @@ func (s *operationStore) loadAndRecover() error {
 					return errors.New("multiple active data migration operation journals require attention")
 				}
 				activeDataMigration = journal.OperationID
-			case operationTypeSwitchMatrix, operationTypeMinecraftReset, operationTypeMinecraftSwitch, operationTypeMinecraftUpdate, operationTypeMinecraftContainerUpdate, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypePluginAddonInstall:
+			case operationTypePluginBatchInstall, operationTypeSwitchMatrix, operationTypeMinecraftReset, operationTypeMinecraftSwitch, operationTypeMinecraftUpdate, operationTypeMinecraftContainerUpdate, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypePluginAddonInstall:
 				if activeMinecraftReset != "" {
 					return errors.New("multiple active Minecraft reset operation journals require attention")
 				}
@@ -524,7 +536,13 @@ func (s *operationStore) loadAndRecover() error {
 				return err
 			}
 		}
-		if operationInterruptedByRestart(journal.State) {
+		if journal.OperationType == operationTypePluginBatchInstall {
+			s.pluginBatchExclusion, err = acquireInstanceRestoreExclusion()
+			if err != nil {
+				return err
+			}
+		}
+		if journal.OperationType != operationTypePluginBatchInstall && operationInterruptedByRestart(journal.State) {
 			now := s.now().UTC().Format(time.RFC3339Nano)
 			wasQueued := journal.State == operationQueued
 			javaVersionRecovery := journal.OperationType == operationTypeMinecraftUpdate && journal.Stage == javaVersionRecoveryStage
@@ -576,6 +594,10 @@ func (s *operationStore) loadAndRecover() error {
 		// The parent journal still holds the reservation. A damaged result
 		// document must not take the rest of the Management Agent offline.
 		log.Printf("Switch matrix %s results could not be reconciled. The maintenance reservation was retained.", activeMinecraftReset)
+	}
+
+	if err := s.reconcilePluginBatch(); err != nil {
+		return err
 	}
 
 	if activeFactoryReset != "" {
@@ -788,6 +810,9 @@ func validateOperationJournal(journal operationJournal) error {
 	}
 	if !validOperationID(journal.OperationID) {
 		return errors.New("invalid operation id")
+	}
+	if err := validatePluginBatchJournal(journal); err != nil {
+		return err
 	}
 	if err := validateSwitchMatrixJournal(journal); err != nil {
 		return err
@@ -1236,7 +1261,7 @@ func (s *operationStore) beginMinecraftReset(planFingerprint string) (operationJ
 
 // Update, reset and plugin installation share the existing maintenance locks.
 func (s *operationStore) beginMinecraftMaintenance(planFingerprint, kind string, instanceID ...string) (operationJournal, bool, error) {
-	if kind != operationTypeSwitchMatrix && kind != operationTypeMinecraftReset && kind != operationTypeMinecraftUpdate && kind != operationTypeMinecraftSwitch && kind != operationTypeMinecraftContainerUpdate && !isPluginOperationType(kind) {
+	if kind == operationTypePluginBatchInstall || (kind != operationTypeSwitchMatrix && kind != operationTypeMinecraftReset && kind != operationTypeMinecraftUpdate && kind != operationTypeMinecraftSwitch && kind != operationTypeMinecraftContainerUpdate && !isPluginOperationType(kind)) {
 		return operationJournal{}, false, errors.New("invalid Minecraft maintenance type")
 	}
 	if !operationFingerprintPattern.MatchString(planFingerprint) {
@@ -1352,6 +1377,34 @@ func (s *operationStore) currentMinecraftMaintenance() (*operationJournal, error
 	journal, ok := s.operations[s.currentMinecraftResetID]
 	if !ok {
 		return nil, errors.New("current Minecraft reset operation journal is missing")
+	}
+	if journal.OperationType == operationTypePluginBatchInstall && s.pluginBatchWorker != journal.OperationID {
+		if s.pluginBatchPendingFinal != nil {
+			// Retry only publication and child reconciliation after the worker
+			// has released its runtime lock. The maintenance reservation stays held.
+			if err := s.reconcilePluginBatchParentLocked(journal, clonePluginBatchReport(s.pluginBatchPendingFinal)); err == nil {
+				if s.currentMinecraftResetID == "" {
+					return nil, nil
+				}
+				journal = s.operations[journal.OperationID]
+			}
+		}
+		for _, item := range journal.Batch.Items {
+			child := s.operations[item.OperationID]
+			if child.BatchParent != journal.OperationID {
+				continue
+			}
+			if child.State == operationNeedsAttention {
+				return &child, nil
+			}
+			if child.BatchResolution != nil {
+				s.completePluginBatchRecoveryLocked(child)
+				if s.currentMinecraftResetID == "" {
+					return nil, nil
+				}
+				journal = s.operations[journal.OperationID]
+			}
+		}
 	}
 	copy := journal
 	return &copy, nil
@@ -1615,7 +1668,7 @@ func (s *operationStore) transition(id string, next operationState, stage, statu
 	return s.transitionLocked(id, next, stage, status)
 }
 
-func (s *operationStore) transitionLocked(id string, next operationState, stage, status string) (operationJournal, error) {
+func (s *operationStore) transitionLocked(id string, next operationState, stage, status string, resolution ...pluginBatchResolution) (operationJournal, error) {
 	journal, ok := s.operations[id]
 	if !ok {
 		return operationJournal{}, errOperationNotFound
@@ -1646,6 +1699,9 @@ func (s *operationStore) transitionLocked(id string, next operationState, stage,
 		return operationJournal{}, fmt.Errorf("invalid operation transition %s -> %s", journal.State, next)
 	}
 	recoveryFailed := journal.OperationType == operationTypeSetup && journal.State == operationRollingBack && (journal.Stage == "storage_recovery" || journal.Stage == "runtime_recovery") && next == operationNeedsAttention && (stage == "storage_rollback" || stage == "runtime_rollback")
+	if journal.BatchParent != "" && len(resolution) == 1 {
+		journal.BatchResolution = &resolution[0]
+	}
 	journal.State = next
 	journal.Stage = stage
 	journal.Status = status
@@ -1677,12 +1733,18 @@ func (s *operationStore) transitionLocked(id string, next operationState, stage,
 		journal.FinishedAt = journal.UpdatedAt
 	}
 	if err := s.persist(journal); err != nil {
+		if journal.BatchParent != "" {
+			err = batchSafety(err)
+		}
 		return operationJournal{}, err
 	}
 	s.operations[id] = journal
 	s.appendSetupJournalDiagnosticBestEffort(journal)
 	s.appendOperationJournalDiagnosticBestEffort(journal)
-	if !operationIsCurrent(next) && journal.MatrixParent == "" {
+	if journal.BatchParent != "" && next == operationResolved {
+		s.completePluginBatchRecoveryLocked(journal)
+	}
+	if !operationIsCurrent(next) && journal.MatrixParent == "" && journal.BatchParent == "" {
 		switch journal.OperationType {
 		case operationTypeSetup:
 			s.currentSetupID = ""
@@ -1974,6 +2036,9 @@ func (s *operationStore) pluginProgress(id, stage, status string) error {
 	journal.Stage, journal.Status = stage, status
 	journal.UpdatedAt = s.now().UTC().Format(time.RFC3339Nano)
 	if err := s.persist(journal); err != nil {
+		if journal.BatchParent != "" {
+			err = batchSafety(err)
+		}
 		return err
 	}
 	s.operations[id] = journal
@@ -2007,7 +2072,7 @@ func (s *operationStore) pluginCleanupWarning(id string) error {
 
 func isPluginOperationType(kind string) bool {
 	switch kind {
-	case operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypePluginAddonInstall:
+	case operationTypePluginBatchInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypePluginAddonInstall:
 		return true
 	}
 	return false

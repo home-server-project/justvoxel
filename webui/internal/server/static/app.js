@@ -183,9 +183,16 @@ const renderServerSelector = (slot, servers) => {
       const dialog = slot.closest("[data-workspace-window]");
       const tab = dialog?.querySelector('[aria-selected="true"]');
       const tabName = tab?.getAttribute(`data-${slot.dataset.serverWorkspace}-tab`);
-      globalThis.justVoxelSelectServer(server.id, slot.dataset.serverWorkspace, tabName, !Object.hasOwn(slot.dataset, "serverSelectorCompact"));
-      details.open = false;
-      summary.focus();
+      const select = () => {
+        globalThis.justVoxelSelectServer(server.id, slot.dataset.serverWorkspace, tabName, !Object.hasOwn(slot.dataset, "serverSelectorCompact"));
+        details.open = false;
+        summary.focus();
+      };
+      const confirmation = slot.confirmServerSelection?.(server.id);
+      if (confirmation) {
+        details.open = false;
+        confirmation.then(accepted => { if (accepted && slot.contains(details)) select(); });
+      } else select();
     });
     menu.append(option);
     return option;
@@ -8512,7 +8519,7 @@ if (pluginsDialog && pluginsOpen) {
     };
     card.addEventListener("click", open);
     card.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
+      if ((event.key === "Enter" || event.key === " ") && !event.target?.matches?.(".plugins-batch-check")) {
         event.preventDefault();
         open();
       }
@@ -8639,6 +8646,9 @@ if (pluginsDialog && pluginsOpen) {
       overlayActions(panelDismiss());
     };
     if (installable) {
+      // An advertised manual upload remains available through individual review.
+      card.batchCandidate = !project.metadata_error &&
+        (project.source !== "CurseForge" || project.install_available || server.content_kind === "mods");
       interactiveCard(card, project.title, () => reviewRejection ? readOnlyReview(reviewRejection) : reviewPlugin(project.project_id, version.id, project, readOnlyReview), iconProjectID, project.icon_url || "", project.source);
     } else {
       addInfo(card, project.title, () => {
@@ -8673,9 +8683,12 @@ if (pluginsDialog && pluginsOpen) {
     addInfo(card, name, () => {
       overlayHeader(name, "", [[plugin.version || jvT("ui.e83ee049ebbd"), "plugins-badge-version"], management, [plugin.management === "plugins" && jvT("ui.f8b32f4e92bd"), "plugins-badge-installed"], [stateLabel, stateClass], [attention && jvT("ui.c1ebc7817870"), "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth");
       overlaySection("JAR").append(text("p", plugin.filename));
-      overlaySection(jvT("ui.9eddf573cb50")).append(text("p", plugin.metadata_status || jvT("ui.b764cdc0eab7")));
-      overlaySection(jvT("ui.e51248773b9a")).append(text("p", managedMod ? jvT("ui.ab11c60f3925") : acceptedServer?.content_kind === "mods" ? jvT("ui.28a63e5e85a9") : plugin.management === "justvoxel" ? jvT("ui.95dba138f6de") : plugin.management === "plugins" ? jvT("ui.2bbacb1b5b49") : jvT("ui.f2218e03ac7c")));
-      overlaySection(jvT("ui.1e6bf669df09")).append(text("p", updateStatus));
+      overlaySection(jvT("ui.9eddf573cb50")).append(text("p", jvS(plugin.metadata_status || jvT("ui.b764cdc0eab7"))));
+      const ownershipDescription = plugin.management === "justvoxel"
+        ? (acceptedServer?.content_kind === "mods" ? jvT("plugins.ownership.runtime") : jvT("ui.95dba138f6de"))
+        : managedMod ? jvT("ui.ab11c60f3925") : acceptedServer?.content_kind === "mods" ? jvT("ui.28a63e5e85a9") : plugin.management === "plugins" ? jvT("ui.2bbacb1b5b49") : jvT("ui.f2218e03ac7c");
+      overlaySection(jvT("ui.e51248773b9a")).append(text("p", ownershipDescription));
+      overlaySection(jvT("ui.1e6bf669df09")).append(text("p", attention ? jvS(updateStatus) : updateStatus));
       if (plugin.project_id || plugin.version_id) {
         const identity = infoRows(overlaySection(jvT("ui.c05702e16b20")));
         if (plugin.project_id) identity(jvT("ui.e511470b21a9"), plugin.project_id);
@@ -8687,7 +8700,8 @@ if (pluginsDialog && pluginsOpen) {
         return [pluginAction(action === "enable" ? "Enable" : jvT("ui.b7e3e4aa4257"), () => reviewManagedPlugin(plugin, action), "plugins-state-action"), pluginAction(jvT("ui.c3812fc4acb8"), () => reviewManagedPlugin(plugin, "remove"), "plugins-remove-action")];
       }
     }, projectID, undefined, plugin.source || "Modrinth");
-    let summary = plugin.metadata_status === "Metadata read" ? jvT("ui.c6cae98c2564") : jvT("ui.602e4ec87412");
+    const descriptorAvailable = ["Metadata read", "Loader descriptor verified"].includes(plugin.metadata_status);
+    let summary = descriptorAvailable ? jvT("ui.c6cae98c2564") : jvT("ui.602e4ec87412");
     if (updateAvailable) summary = plugin.update_status;
     if (attention) summary = jvT("ui.c1ebc7817870");
     const status = text("p", summary, "plugins-inventory-status");
@@ -9026,8 +9040,10 @@ if (pluginsDialog && pluginsOpen) {
           payload.recovery_required === true && payload.recovery_kind === "plugin_install" &&
           payload.recovery_operation_id === body?.operation_id &&
           (payload.recovery_action === "start" || payload.recovery_action === "stop")) return payload;
+      if (response.status === 409 && route === "batch-install/apply" && payload.confirmation_required === true) return payload;
       if (!response.ok) {
         const error = new Error(payload.error || payload.message || jvT("ui.13bd544e594d"));
+        error.status = response.status;
         if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.diagnostic_id || "")) error.diagnosticID = payload.diagnostic_id;
         throw error;
       }
@@ -9042,10 +9058,9 @@ if (pluginsDialog && pluginsOpen) {
     delete panel.dataset.viewingDiagnostic;
     if (pluginsDialog.open && !panel.hidden) jvOpenPopup(panel);
   };
-  const pluginDiagnosticLink = (id) => {
+  const pluginDiagnosticLink = (id, batch = false) => {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id || "")) return;
-    const row = text("p", "See System -> Logs -> Plugins for diagnostic details. ", "plugins-diagnostic-link");
-    if (systemWorkspaceDialog && window.JustVoxelSystem?.openPluginLogs) row.append(panelAction(jvT("ui.2d4f452b773b"), async () => {
+    const action = systemWorkspaceDialog && window.JustVoxelSystem?.openPluginLogs ? panelAction(batch ? jvT("plugins.batch.view_log") : jvT("ui.2d4f452b773b"), async () => {
       if (!panel.open) return;
       // Release the native modal while System shows the log. Keep the
       // Plugins body, footer and operation identity available for return.
@@ -9056,7 +9071,10 @@ if (pluginsDialog && pluginsOpen) {
       } finally {
         if (!systemWorkspaceDialog.open) resumePluginDiagnostic();
       }
-    }, true));
+    }, true) : null;
+    if (batch) return action;
+    const row = text("p", "See System -> Logs -> Plugins for diagnostic details. ", "plugins-diagnostic-link");
+    if (action) row.append(action);
     panelBody.append(row);
   };
   const panelError = (error, identity = null) => {
@@ -9093,6 +9111,7 @@ if (pluginsDialog && pluginsOpen) {
     return terminal;
   };
   const showOperation = (operation) => {
+    if (operation.operation_type === "plugin_batch_install") return showBatchOperation(operation);
     if (operation.operation_type === "plugin_addon_install") return showAddonOperation(operation);
     const sameOperation = !panel.hidden && operationViewID === operation.operation_id;
        const lifecycle = operation.operation_type !== "plugin_install";
@@ -9140,6 +9159,10 @@ if (pluginsDialog && pluginsOpen) {
       const feedback = text("p", "", "plugins-operation-feedback");
       const finishRecovery = (payload) => {
         if (!payload.operation || payload.operation.state !== "resolved") throw new Error(jvT("ui.1f3344e99b38"));
+        if (operation.batch_parent) {
+          openBatchProgress(operation.batch_parent, null, true);
+          return;
+        }
         showOperation(payload.operation);
         load();
       };
@@ -9195,7 +9218,9 @@ if (pluginsDialog && pluginsOpen) {
           close.disabled = false;
         }
       });
-      const close = panelDismiss();
+      const close = operation.batch_parent
+        ? panelDismiss(jvT("ui.7d9eb7acb13e"), () => openBatchProgress(operation.batch_parent))
+        : panelDismiss();
       const actions = overlayActions(close, recheck);
       panelBody.append(feedback);
     } else if (terminal && !success) overlayActions(panelDismiss(jvT("ui.11a6767d5674"), () => { closePanel(); load(); }));
@@ -9213,6 +9238,10 @@ if (pluginsDialog && pluginsOpen) {
     } catch (error) { if (error.staleSelection) return; if (current === installGeneration && error.name !== "AbortError") panelError(error, operationIdentity?.operation_id === id ? operationIdentity : null); }
   };
   const resumeActiveOperation = (operation, current) => {
+    if (operation.operation_type === "plugin_batch_install" || operation.batch_parent) {
+      openBatchProgress(operation.batch_parent || operation.operation_id, operation.batch_parent ? null : operation);
+      return;
+    }
     if (!showOperation(operation)) pollTimer = setTimeout(() => pollOperation(operation.operation_id, current), 1000);
   };
   const blockPluginInstall = async (current) => {
@@ -9354,6 +9383,7 @@ if (pluginsDialog && pluginsOpen) {
         if (plan.players?.length) players(jvT("ui.c3b29e6eef2c"), plan.players.join(", "));
         players(jvT("ui.569ca49f4aaf"), jvT("ui.32e10a4d5759"));
       }
+      if (plan.server.instance_id && !missing.length) addReviewedBatchAction(plan);
       if (!install.disabled) install.focus();
     } catch (error) { if (error.staleSelection) return;
       if (current !== installGeneration || error.name === "AbortError") return;
@@ -9371,7 +9401,7 @@ if (pluginsDialog && pluginsOpen) {
       stopPolling();
       installController = new AbortController();
       const current = installGeneration;
-      if (!showOperation(payload.operation)) pollTimer = setTimeout(() => pollOperation(payload.operation.operation_id, current), 1000);
+      resumeActiveOperation(payload.operation, current);
     } catch (error) { if (error.staleSelection) return; jvNotify(state, "error", error.message || jvT("ui.729215ea003e")); }
   };
   const pluginInventorySafe = pluginOperationSettled;
@@ -9446,7 +9476,7 @@ if (pluginsDialog && pluginsOpen) {
         if (response.status === 403 && String(jvC(payload.error || "")).toLowerCase().includes("password")) { window.location.assign("/password"); return; }
         if (!response.ok) throw new Error(payload.error || jvT("ui.3e588ca3f342"));
         const server = payload.server;
-        form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
+        form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || control.hasAttribute?.("data-plugins-batch") || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
         const contextReady = acceptDiscoverContext(server);
         if (!server.supported || !contextReady) {
           clearDiscoverPage();
@@ -9454,7 +9484,11 @@ if (pluginsDialog && pluginsOpen) {
           if (!server.supported) { jvNotify(state, "", server.message); return; }
           return load();
         }
-        const cards = payload.projects.map((item) => renderProject(item, server));
+        const cards = payload.projects.map((item) => {
+          const card = renderProject(item, server);
+          if (card.batchCandidate) attachBatchSelection(card, item);
+          return card;
+        });
         if (!accepted) start = payload.cursor;
         accepted = payload;
         count += cards.length;
@@ -9635,7 +9669,7 @@ if (pluginsDialog && pluginsOpen) {
       if (response.status === 403 && String(jvC(payload.error || "")).toLowerCase().includes("password")) { window.location.assign("/password"); return; }
       if (!response.ok) throw new Error(payload.error || jvT("ui.3e588ca3f342"));
       const server = payload.server;
-      form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
+      form.querySelectorAll("input,button").forEach((control) => { if (control === curseForgeSwitch || control.hasAttribute?.("data-plugins-batch") || curseForgeNotice.contains(control)) return; control.disabled = !server.supported; });
       acceptDiscoverContext(server);
       if (!server.supported) { jvNotify(state, "", server.message); return; }
       if (tab === "addons") {
@@ -9645,7 +9679,7 @@ if (pluginsDialog && pluginsOpen) {
         return true;
       }
       payload.plugins.forEach((item) => results.append(renderInstalled(item)));
-      jvNotify(state, "", server.message || (payload.plugins.length ? "" : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
+      jvNotify(state, "", jvS(server.message) || (payload.plugins.length ? "" : jvT("ui.71bcf5ac0f29", {v0: (contentSingular())})));
       return true;
     } catch (error) { if (error.staleSelection) return;
       if (current === generation && pluginsDialog.open && error.name !== "AbortError") jvNotify(state, "error", error.message || jvT("ui.3e588ca3f342"));
@@ -9723,6 +9757,424 @@ if (pluginsDialog && pluginsOpen) {
       jvNotify(state, "error", error.message);
     }
   };
+  const batchText = (key, values) => jvT("plugins.batch." + key, values);
+  const batchLimit = 10;
+  const batchSelections = new Map();
+  const batchChecks = new Map();
+  let batchSelecting = false, batchReportID = null, batchServer = null;
+  let syncBatchQueue = null;
+  const batchButton = form.querySelector("[data-plugins-batch]");
+  const batchKey = ({source, project_id}) => JSON.stringify([source, project_id]);
+  const batchMatches = (left, right) => left && right && batchKey(left) === batchKey(right) &&
+    left.version_id === right.version_id && left.target === right.target;
+  const batchEntry = (plan) => ({
+    source: plan.source, project_id: plan.project_id, version_id: plan.version_id,
+    target: plan.server.content_kind, project_name: plan.project_name, version_number: plan.version_number,
+  });
+  const batchCanAdd = (entry) => !batchSelections.has(batchKey(entry)) && batchSelections.size < batchLimit;
+  const batchCanReview = () => Boolean((acceptedServer || batchServer)?.instance_id && batchSelections.size && !batchChecks.size);
+  const batchToggle = (entry) => {
+    const key = batchKey(entry);
+    if (batchMatches(batchSelections.get(key), entry)) {
+      const ticket = batchChecks.get(key);
+      batchChecks.delete(key);
+      batchSelections.delete(key);
+      ticket?.abort();
+    } else if (batchCanAdd(entry)) batchSelections.set(key, entry);
+    else return false;
+    syncBatchSelection();
+    return true;
+  };
+  const syncBatchSelection = (message = "") => {
+    batchButton.textContent = batchText("button", {count: batchSelections.size});
+    results.querySelectorAll(".has-batch-selection").forEach(card => card.syncBatchSelection());
+    syncBatchQueue?.(message);
+  };
+  const clearBatchSelection = () => {
+    batchChecks.forEach(ticket => ticket.abort());
+    batchChecks.clear();
+    batchSelections.clear();
+    syncBatchSelection();
+  };
+  const batchPlanEligible = (plan) => plan.install_available === true &&
+    plan.artifacts.some(artifact => artifact.requested && !artifact.satisfied) &&
+    !plan.artifacts.some(artifact => artifact.upload_required && !artifact.satisfied);
+  const attachBatchSelection = (card, project) => {
+    const server = acceptedServer;
+    const entry = {
+      source: project.source, project_id: project.project_id, version_id: project.version.id,
+      target: server.content_kind, project_name: project.title,
+    };
+    const key = batchKey(entry);
+    const check = document.createElement("input");
+    check.className = "plugins-batch-check";
+    check.type = "checkbox";
+    const mark = text("span", "✓", "plugins-batch-mark");
+    mark.setAttribute("aria-hidden", "true");
+    let rejected = false;
+    card.syncBatchSelection = () => {
+      const selected = Boolean(batchMatches(batchSelections.get(key), entry));
+      const pending = selected && batchChecks.has(key);
+      card.classList.toggle("is-batch-selected", selected);
+      check.checked = selected;
+      check.hidden = !batchSelecting || rejected;
+      mark.hidden = !selected || batchSelecting;
+      check.disabled = pending || (!selected && !batchCanAdd(entry));
+      const label = batchText(selected ? "remove_project" : "select_project", {name: project.title});
+      check.setAttribute("aria-label", label);
+      check.setAttribute("aria-busy", String(pending));
+      check.title = pending ? jvT("ui.5a1a167e3d90") : !selected && batchSelections.has(key) ? batchText("duplicate") :
+        !selected && batchSelections.size >= batchLimit ? batchText("limit") : label;
+    };
+    check.addEventListener("click", event => event.stopPropagation());
+    check.addEventListener("change", async () => {
+      if (check.disabled) { card.syncBatchSelection(); return; }
+      if (batchMatches(batchSelections.get(key), entry)) { batchToggle(entry); return; }
+      if (!batchCanAdd(entry)) { card.syncBatchSelection(); return; }
+      const ticket = new AbortController();
+      batchSelections.set(key, entry);
+      batchChecks.set(key, ticket);
+      syncBatchSelection();
+      let message = "";
+      try {
+        const plan = await pluginRequest("install/plan", {
+          source: entry.source, project_id: entry.project_id, version_id: entry.version_id,
+        }, ticket.signal);
+        if (batchChecks.get(key) !== ticket) return;
+        if (!batchPlanEligible(plan) || plan.server.instance_id !== server.instance_id || !batchMatches(entry, batchEntry(plan))) {
+          rejected = true;
+          message = batchText("ineligible");
+          return;
+        }
+        // Updating the reserved key preserves the administrator's selection order.
+        batchSelections.set(key, batchEntry(plan));
+        batchServer = plan.server;
+      } catch (error) {
+        if (!error.staleSelection && error.name !== "AbortError") message = batchText("ineligible");
+      } finally {
+        if (batchChecks.get(key) === ticket) {
+          batchChecks.delete(key);
+          if (batchSelections.get(key) === entry) batchSelections.delete(key);
+          if (message) {
+            message = [batchProjectLabel(entry), message].join(" · ");
+            jvNotify(state, "error", message);
+          }
+          syncBatchSelection(message);
+        }
+      }
+    });
+    card.classList.add("has-batch-selection");
+    card.append(check, mark);
+    card.syncBatchSelection();
+  };
+  const addReviewedBatchAction = (plan) => {
+    if (!batchPlanEligible(plan)) return;
+    const entry = batchEntry(plan);
+    const isSelected = () => Boolean(batchMatches(batchSelections.get(batchKey(entry)), entry));
+    const selected = isSelected();
+    const action = panelAction(batchText(selected ? "remove" : "add"), () => {
+      if (selected === isSelected() && batchToggle(entry)) { batchServer = plan.server; closePanel(); }
+    }, true);
+    action.classList.add("plugins-batch-leading");
+    action.disabled = !selected && !batchCanAdd(entry);
+    if (action.disabled) action.title = batchText(batchSelections.has(batchKey(entry)) ? "duplicate" : "limit");
+    panelFooter.prepend(action);
+  };
+  const batchProjectLabel = (item) => [item.project_name || item.project_id, item.source, item.version_number || item.version_id].join(" · ");
+  const batchList = () => {
+    const list = document.createElement("ol");
+    list.className = "plugins-overlay-list";
+    panelBody.append(list);
+    return list;
+  };
+  const batchStage = (stage) => {
+    const key = {
+      queued: "ui.661ff40a07e0", validating: "ui.ee820467e916",
+      review: "ui.ee820467e916", player_check: "ui.ee820467e916",
+      backup: "ui.838557924a5c", installing: "plugins.batch.in_progress",
+      restarting: "ui.6b983a81e5e8", verifying: "ui.eea2745e2867",
+      downloading: "ui.a778d3492af2", rollback: "plugins.batch.rollback",
+      compatibility: "ui.b37ddf1f6e0f", resolve: "plugins.batch.resolve",
+      preflight: "ui.ee820467e916", identity: "ui.ee820467e916",
+      journal: "plugins.batch.journal", interrupted: "ui.132d124d6bb3",
+      child_recovery: "plugins.batch.recover",
+    }[stage];
+    return key ? jvT(key) : "";
+  };
+  const batchOutcome = (outcome, running = false) => {
+    const common = {installed: "ui.f8b32f4e92bd", failed: "ui.031a8f0f659d", ready: "ui.5fa7aac5375c",
+      interrupted: "ui.132d124d6bb3", running: "ui.f4ccae29e1bb"};
+    if (common[outcome]) return jvT(common[outcome]);
+    if (outcome === "not_attempted" && running) return jvT("ui.661ff40a07e0");
+    return batchText(outcome);
+  };
+  const appendBatchResult = (list, item, running, currentStage) => {
+    const row = text("li", "");
+    row.append(text("strong", batchProjectLabel(item)));
+    const stage = batchStage(currentStage || item.stage);
+    const outcome = batchOutcome(item.outcome, running);
+    row.append(text("span", [outcome, stage].filter(Boolean).join(" · "), "plugins-list-secondary"));
+    if (item.stage === "manual_installation") row.append(text("p", batchText("manual")));
+    else if (item.stage === "already_satisfied") row.append(text("p", batchText("already_satisfied")));
+    else if (item.reason) {
+      if (item.stage === "compatibility" || item.stage === "review" || item.stage === "resolve") {
+        row.append(text("p", batchText("check_release")));
+      }
+      // Agent diagnostic evidence is kept verbatim where there is no catalog translation.
+      row.append(text("p", jvS(item.reason)));
+    }
+    if (item.outcome === "installed" && item.stage === "complete" && !item.recovery) {
+      row.append(text("p", batchText(item.target === "mods" ? "verified_mod" : "verified_plugin")));
+    }
+    if (item.recovery) {
+      const recovery = { needs_attention: "recover", installation_verified: "installation_verified",
+        previous_state_verified: "previous_state_verified" }[item.recovery];
+      if (recovery) row.append(text("p", batchText(recovery)));
+    }
+    if (item.rollback) {
+      const rollback = item.rollback.state === "succeeded" ? "rollback_verified" : "rollback_unverified";
+      row.append(text("p", batchText(rollback)));
+    }
+    list.append(row);
+  };
+  const showBatchQueue = (message = "") => {
+    stopPolling();
+    showPanel(batchText("queue"));
+    const server = acceptedServer || batchServer;
+    const displayName = pluginsDialog.querySelector("[data-server-selector-slot] summary span")?.textContent;
+    if (server?.instance_id) {
+      panelBody.append(text("p", [displayName || server.instance_id, server.server_software || server.server_type,
+        server.minecraft_version].filter(Boolean).join(" · ")));
+    }
+    const toggleMode = panelAction(batchText(batchSelecting ? "stop_selecting" : "select_projects"), () => {
+      batchSelecting = !batchSelecting;
+      syncBatchSelection();
+      closePanel();
+    }, batchSelecting);
+    const list = batchList();
+    const empty = text("p", batchText("empty"));
+    const limit = text("p", batchText("limit"));
+    const feedback = text("p", "");
+    feedback.hidden = true;
+    panelBody.append(empty, limit, feedback);
+    const report = batchReportID ? [panelAction(batchText("report"), () => openBatchProgress(batchReportID), true)] : [];
+    const clear = panelAction(batchText("clear"), () => {
+      feedback.hidden = true;
+      clearBatchSelection();
+    }, true);
+    clear.classList.add("plugins-batch-leading");
+    const review = panelAction("", reviewBatchSelection);
+    syncBatchQueue = (errorMessage) => {
+      if (!panelBody.contains(list)) { syncBatchQueue = null; return; }
+      list.replaceChildren();
+      for (const [key, entry] of batchSelections) {
+        const pending = batchChecks.has(key);
+        const label = batchProjectLabel(entry);
+        const row = text("li", pending ? label + " · " + jvT("ui.5a1a167e3d90") : label, "plugins-file-row");
+        const remove = panelAction(jvT("ui.c3812fc4acb8"), () => batchToggle(entry), true);
+        remove.setAttribute("aria-label", batchText("remove_project", {name: entry.project_name || entry.project_id}));
+        row.append(remove);
+        list.append(row);
+      }
+      empty.hidden = batchSelections.size > 0;
+      limit.hidden = batchSelections.size < batchLimit;
+      clear.disabled = !batchSelections.size;
+      review.textContent = batchText("review_install", {count: batchSelections.size});
+      review.disabled = !batchCanReview();
+      if (errorMessage) {
+        feedback.hidden = false;
+        jvNotify(feedback, "error", errorMessage);
+      }
+    };
+    overlayActions(clear, ...report, toggleMode, panelDismiss(batchText("browse")), review);
+    syncBatchQueue(message);
+  };
+  const reviewBatchSelection = async () => {
+    if (!batchCanReview()) return;
+    stopPolling();
+    const current = installGeneration;
+    installController = new AbortController();
+    showPanel(batchText("review"));
+    jvNotify(panelBody.appendChild(text("p", "")), "busy", jvT("ui.c6724b687a62"));
+    overlayActions(panelDismiss(jvT("ui.19766ed6ccb2"), () => showBatchQueue()));
+    const selections = Array.from(batchSelections.values(), ({source, project_id, version_id, target}) => ({source, project_id, version_id, target}));
+    try {
+      if (await blockPluginInstall(current)) return;
+      const review = await pluginRequest("batch-install/review", {selections: JSON.stringify(selections)}, installController.signal);
+      if (current !== installGeneration) return;
+      if (!review.review_id || review.items?.length !== selections.length ||
+          !selections.every((entry, index) => batchMatches(entry, review.items[index]))) {
+        throw new Error(batchText("unavailable"));
+      }
+      showBatchReview(review, Date.now());
+    } catch (error) {
+      if (current === installGeneration && !error.staleSelection && error.name !== "AbortError") showBatchQueue(error.message);
+    }
+  };
+  const batchCheckbox = (labelText) => {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    const label = text("label", "", "plugins-batch-confirm");
+    label.append(text("span", labelText), input);
+    panelBody.append(label);
+    return input;
+  };
+  const showBatchReview = (review, requestedAt, sequentialConfirmed = false) => {
+    showPanel(batchText("review"));
+    const list = batchList();
+    review.items.forEach(item => appendBatchResult(list, item, false));
+    panelBody.append(text("p", batchText("sequence")), text("p", batchText("safety")), text("p", batchText("revalidate")));
+    const sequential = batchCheckbox(batchText("confirm_sequence"));
+    sequential.checked = sequentialConfirmed;
+    let players = null;
+    if (review.confirmation_required) {
+      panelBody.append(text("p", [batchText("players", {count: review.online}), ...(review.players || [])].join(" · ")));
+      players = batchCheckbox(jvT("ui.380785e65c6d"));
+    }
+    const feedback = text("p", "");
+    feedback.setAttribute("role", "status");
+    panelBody.append(feedback);
+    const back = panelDismiss(batchText("queue"), () => showBatchQueue());
+    const apply = panelAction(jvT("ui.569ca49f4aaf"), async () => {
+      if (apply.disabled || !sequential.checked || (players && !players.checked)) return;
+      if (Date.now() - requestedAt >= 15 * 60 * 1000) { showBatchQueue(batchText("review_again")); return; }
+      const current = installGeneration;
+      apply.disabled = back.disabled = sequential.disabled = true;
+      if (players) players.disabled = true;
+      jvNotify(feedback, "busy", jvT("ui.aeed4d26bb5f"));
+      try {
+        const payload = await pluginRequest("batch-install/apply", {
+          review_id: review.review_id, confirm_sequential_maintenance: String(sequential.checked),
+          confirm_players: String(Boolean(players?.checked)),
+        }, installController.signal);
+        if (current !== installGeneration) return;
+        if (payload.confirmation_required) {
+          showBatchReview({...review, online: payload.online, players: payload.players, confirmation_required: true}, requestedAt, true);
+          return;
+        }
+        if (payload.operation?.operation_id !== review.review_id || !payload.operation.batch) throw new Error(batchText("unavailable"));
+        batchSelections.clear();
+        batchSelecting = false;
+        syncBatchSelection();
+        openBatchProgress(review.review_id, payload.operation);
+      } catch (error) {
+        if (current !== installGeneration || error.staleSelection || error.name === "AbortError") return;
+        if (error.status === 409) { showBatchQueue(error.message); return; }
+        back.disabled = sequential.disabled = false;
+        if (players) players.disabled = false;
+        sync();
+        jvNotify(feedback, "error", error.message);
+      }
+    });
+    const sync = () => { apply.disabled = !sequential.checked || Boolean(players && !players.checked); };
+    sequential.addEventListener("change", sync);
+    players?.addEventListener("change", sync);
+    sync();
+    overlayActions(back, apply);
+  };
+  const showBatchOperation = (operation, stage) => {
+    const report = operation.batch;
+    if (!report) return false;
+    const running = report.outcome === "running";
+    showPanel(batchText(running ? "progress" : "report"));
+    operationViewID = operation.operation_id;
+    const status = text("p", "");
+    status.setAttribute("role", "status");
+    jvNotify(status, running ? "busy" : "", batchOutcome(report.outcome));
+    panelBody.append(status);
+    if (report.reason) panelBody.append(text("p", jvS(report.reason)));
+    const counts = infoRows(panelBody);
+    counts(jvT("ui.57fd7a0cf33f"), String(report.selected_count));
+    counts(jvT("ui.f8b32f4e92bd"), String(report.installed_count));
+    counts(jvT("ui.031a8f0f659d"), String(report.failed_count));
+    counts(batchText("skipped"), String(report.skipped_count));
+    counts(batchOutcome("not_attempted", running), String(report.not_attempted_count));
+    const list = batchList();
+    report.items.forEach((item, index) => {
+      const isCurrent = running && index + 1 === report.current_item;
+      appendBatchResult(list, item, running, isCurrent ? stage || "validating" : undefined);
+      if (isCurrent) list.lastElementChild.setAttribute("aria-current", "step");
+    });
+    const log = pluginDiagnosticLink(operation.operation_id, true);
+    const done = panelDismiss(running ? jvT("ui.7d9eb7acb13e") : jvT("ui.11a6767d5674"), closePanel, running);
+    overlayActions(...(log ? [log] : []), done);
+    const recovery = report.items.find(item => item.recovery === "needs_attention" && item.operation_id);
+    if (operation.state === "needs_attention" && recovery) {
+      panelFooter.append(panelAction(batchText("recover"), async () => {
+        const current = installGeneration;
+        try {
+          const payload = await pluginRequest(`install-operation?id=${encodeURIComponent(recovery.operation_id)}`, null, installController.signal);
+          if (current !== installGeneration) return;
+          if (payload.operation?.batch_parent !== operation.operation_id || payload.operation.operation_id !== recovery.operation_id) {
+            throw new Error(batchText("unavailable"));
+          }
+          if (payload.operation.state === "needs_attention") showOperation(payload.operation);
+          else openBatchProgress(operation.operation_id, null, true);
+        } catch (error) {
+          if (current === installGeneration && !error.staleSelection && error.name !== "AbortError") jvNotify(status, "error", batchText("unavailable"));
+        }
+      }));
+    }
+    return !running;
+  };
+  const openBatchProgress = (id, initial = null, awaitingRecoveryReport = false) => {
+    stopPolling();
+    installController = new AbortController();
+    const current = installGeneration;
+    batchReportID = id;
+    let last = initial;
+    const poll = async () => {
+      try {
+        const payload = await pluginRequest(`batch-install/${encodeURIComponent(id)}`, null, installController.signal);
+        if (current !== installGeneration) return;
+        last = payload.operation;
+        if (showBatchOperation(last, payload.current_stage)) {
+          if (pluginOperationSettled(last)) { load(); return; }
+          if (!awaitingRecoveryReport) return;
+        }
+      } catch (error) {
+        if (current !== installGeneration || error.staleSelection || error.name === "AbortError") return;
+        if (last) showBatchOperation(last);
+        jvNotify(panelBody.appendChild(text("p", "")), "error", batchText("unavailable"));
+      }
+      pollTimer = setTimeout(poll, 1500);
+    };
+    if (initial) showBatchOperation(initial);
+    else {
+      showPanel(batchText("progress"));
+      jvNotify(panelBody.appendChild(text("p", "")), "busy", jvT("ui.ba3bbbe10d8b"));
+      overlayActions(panelDismiss());
+    }
+    void poll();
+  };
+  batchButton.addEventListener("click", () => {
+    showBatchQueue();
+    if (!batchReportID) void (async () => {
+      const current = installGeneration;
+      try {
+        const {operation} = await pluginRequest("operation");
+        if (current === installGeneration && (operation?.operation_type === "plugin_batch_install" || operation?.batch_parent)) {
+          resumeActiveOperation(operation, current);
+        }
+      } catch (error) {
+        // Queue access remains usable during a temporary discovery failure.
+        if (current === installGeneration && !error.staleSelection) jvNotify(state, "error", batchText("unavailable"));
+      }
+    })();
+  });
+  syncBatchSelection();
+  const batchSelector = pluginsDialog.querySelector("[data-server-selector-slot]");
+  batchSelector.confirmServerSelection = (id) => {
+    if (id === workspaceServerSelections.plugins || !batchSelections.size) return null;
+    return jvConfirmPopup(batchText("title"), batchText("switch_title"), batchText("switch_message"), batchText("switch_title"));
+  };
+  window.addEventListener("justvoxel:server-selection-changed", (event) => {
+    if (event.detail?.workspace !== "plugins") return;
+    batchSelecting = false;
+    batchReportID = null;
+    batchServer = null;
+    clearBatchSelection();
+  });
   systemWorkspaceDialog?.addEventListener("close", resumePluginDiagnostic);
   const workspaceWindow = setupWorkspaceWindow(pluginsDialog, { onOpen: () => { updateCapacity(false); refreshWorkspace(); resumePluginInstall(); }, onClose: () => { ++refreshRevision; ++curseForgeRevision; providerServerKey = null; acceptedServer = null; curseForgeKey.value = ""; dismissCurseForgeNotice(); curseForgeSwitch.checked = false; syncCurseForgeInfo(); clearTimeout(capacityTimer); clearSearchTimer(); clearInventoryTimer(); ++generation; controller?.abort(); clearDiscoverPage(); resetCursors(); closePanel(); } });
   pluginsOpen.addEventListener("click", () => {

@@ -26,10 +26,13 @@ type instanceRuntimeStatus struct {
 	ConsoleUnavailable bool   `json:"console_unavailable,omitempty"`
 
 	// Only a failed unit with a quiescent container and no job is resettable.
-	resettableFailure bool
-	inactiveFailure   bool
-	containerRunning  bool
-	startPreQuiescent bool
+	resettableFailure      bool
+	inactiveFailure        bool
+	containerRunning       bool
+	startPreQuiescent      bool
+	containerQuiescent     bool
+	containerExited        bool
+	automaticallyRestarted bool
 	// Separate systemd, podman ps and inspect calls can straddle container exit.
 	shutdownObservationTransient bool
 }
@@ -44,11 +47,21 @@ func instanceRestartPending(substate string) bool {
 }
 
 func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (instanceRuntimeStatus, error) {
+	return b.observeRawRuntime(ctx, id, false)
+}
+
+const instanceRuntimeProperties = "LoadState,ActiveState,SubState,Job"
+
+func (b *instanceRuntimeBackend) observeRawRuntime(ctx context.Context, id string, checkRestarts bool) (instanceRuntimeStatus, error) {
 	result := instanceRuntimeStatus{ID: id, State: "unavailable"}
 	if !instanceIDPattern.MatchString(id) {
 		return result, errInstanceID
 	}
-	output, err := b.command(ctx, "systemctl", "show", "--property=LoadState,ActiveState,SubState,Job", "--", "minecraft-"+id+".service")
+	properties := instanceRuntimeProperties
+	if checkRestarts {
+		properties += ",NRestarts"
+	}
+	output, err := b.command(ctx, "systemctl", "show", "--property="+properties, "--", "minecraft-"+id+".service")
 	if err != nil {
 		return result, instanceRuntimeFailure("Systemd instance state is unavailable.")
 	}
@@ -59,6 +72,13 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 			return result, instanceRuntimeFailure("Systemd instance state is invalid.")
 		}
 		props[key] = value
+	}
+	if value, present := props["NRestarts"]; checkRestarts && present {
+		restarts, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return result, instanceRuntimeFailure("Systemd restart count is unavailable.")
+		}
+		result.automaticallyRestarted = restarts > 0
 	}
 	switch props["LoadState"] {
 	case "not-found":
@@ -117,7 +137,13 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 	}
 	result.shutdownObservationTransient = containerState == "stopping" || containerState == "removing"
 	result.containerRunning = containerState == "running"
-	quiescent := containerState == "absent" || containerState == "exited" || containerState == "stopped" || containerState == "created"
+	exited := containerState == "exited" || containerState == "stopped"
+	containerQuiescent := containerState == "absent" || exited
+	if checkRestarts {
+		result.containerExited = exited
+		result.containerQuiescent = containerQuiescent
+	}
+	quiescent := containerQuiescent || containerState == "created"
 	if !quiescent && containerState != "running" && containerState != "paused" && containerState != "starting" && containerState != "stopping" && containerState != "removing" && containerState != "restarting" {
 		return result, instanceRuntimeFailure("Instance container state is invalid.")
 	}
@@ -160,6 +186,10 @@ func (b *instanceRuntimeBackend) observeRaw(ctx context.Context, id string) (ins
 	return result, nil
 }
 func (b *instanceRuntimeBackend) observe(ctx context.Context, id string) (instanceRuntimeStatus, error) {
+	return b.observeRuntime(ctx, id, false)
+}
+
+func (b *instanceRuntimeBackend) observeRuntime(ctx context.Context, id string, checkRestarts bool) (instanceRuntimeStatus, error) {
 	status := instanceRuntimeStatus{ID: id, State: "unavailable"}
 	record, err := b.readRecord(id)
 	if err != nil {
@@ -193,7 +223,7 @@ func (b *instanceRuntimeBackend) observe(ctx context.Context, id string) (instan
 		status.Message = "Committed runtime files are unavailable or inconsistent."
 		return status, nil
 	}
-	raw, err := b.observeRaw(ctx, id)
+	raw, err := b.observeRawRuntime(ctx, id, checkRestarts)
 	raw.StartOnBoot = status.StartOnBoot
 	if err == nil && raw.State == "configured" {
 		raw.State = "unavailable"

@@ -288,12 +288,13 @@ func newPluginInstallFixtureFor(t *testing.T, software, version string) *pluginI
 			return nil, err
 		}
 		if command == "systemctl" && len(args) > 0 && args[len(args)-1] == unit {
-			if args[0] == "show" && args[1] == "--property=LoadState,ActiveState,SubState,Job" {
+			if args[0] == "show" && (args[1] == "--property="+instanceRuntimeProperties ||
+				args[1] == "--property="+instanceRuntimeProperties+",NRestarts") {
 				state := "inactive"
 				if f.active {
 					state = "active"
 				}
-				return []byte("LoadState=loaded\nActiveState=" + state + "\nSubState=running\n"), nil
+				return []byte("LoadState=loaded\nActiveState=" + state + "\nSubState=running\nJob=\nNRestarts=0\n"), nil
 			}
 			if args[0] == "stop" {
 				_, err := pluginInstallCommand(ctx, "systemctl", "stop", unit)

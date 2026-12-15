@@ -1054,7 +1054,7 @@ func (s *server) adminPluginManageAcknowledge(w http.ResponseWriter, r *http.Req
 		return
 	}
 	journal, err := s.operations.currentPluginOperation()
-	if err != nil || journal == nil || journal.OperationID != req.OperationID || journal.OperationType == operationTypePluginInstall || journal.State != operationNeedsAttention {
+	if err != nil || journal == nil || journal.OperationID != req.OperationID || (journal.OperationType == operationTypePluginInstall || journal.OperationType == operationTypePluginBatchInstall) || journal.State != operationNeedsAttention {
 		writeError(w, 409, "Plugin management operation is not awaiting recovery")
 		return
 	}

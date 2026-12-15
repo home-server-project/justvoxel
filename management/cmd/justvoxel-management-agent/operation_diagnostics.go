@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -189,7 +190,7 @@ func validDiagnosticOperationType(value string) bool {
 	switch value {
 	case operationTypeMinecraftUpdate:
 		return true
-	case pluginReviewDiagnosticType, operationTypePluginAddonInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypeRestore, operationTypeDataMigration, operationTypeMinecraftReset, operationTypeFactoryReset, operationTypeMigrationExport, operationTypeMigrationImport, operationTypeMigrationRecovery, operationTypeMinecraftSwitch, operationTypeSwitchMatrix:
+	case operationTypePluginBatchInstall, pluginReviewDiagnosticType, operationTypePluginAddonInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove, operationTypeRestore, operationTypeDataMigration, operationTypeMinecraftReset, operationTypeFactoryReset, operationTypeMigrationExport, operationTypeMigrationImport, operationTypeMigrationRecovery, operationTypeMinecraftSwitch, operationTypeSwitchMatrix:
 		return true
 	}
 	return false
@@ -211,7 +212,7 @@ func diagnosticCategoryForOperationType(value string) string {
 		return "migration"
 	case operationTypeRestore:
 		return "restore"
-	case pluginReviewDiagnosticType, operationTypePluginAddonInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove:
+	case operationTypePluginBatchInstall, pluginReviewDiagnosticType, operationTypePluginAddonInstall, operationTypePluginInstall, operationTypePluginEnable, operationTypePluginDisable, operationTypePluginRemove:
 		return "plugins"
 	case operationTypeMinecraftReset, operationTypeFactoryReset:
 		return "reset"
@@ -263,16 +264,16 @@ func (s *operationStore) readDiagnosticLog(category, id string) ([]byte, error) 
 	if !validDiagnosticCategory(category) || category == "setup" {
 		return nil, errors.New("invalid diagnostic log category")
 	}
+	journal, journalErr := s.get(id)
 	if category == "operation" {
-		journal, err := s.get(id)
-		if err != nil {
-			return nil, err
+		if journalErr != nil {
+			return nil, journalErr
 		}
 		if !validDiagnosticOperationType(journal.OperationType) {
 			return nil, os.ErrNotExist
 		}
 		category = diagnosticCategoryForOperationType(journal.OperationType)
-	} else if journal, err := s.get(id); category != "support" && category != "network" && err == nil && diagnosticCategoryForOperationType(journal.OperationType) != category {
+	} else if category != "support" && category != "network" && journalErr == nil && diagnosticCategoryForOperationType(journal.OperationType) != category {
 		return nil, os.ErrNotExist
 	}
 	s.diagnosticMu.Lock()
@@ -299,7 +300,32 @@ func (s *operationStore) readDiagnosticLog(category, id string) ([]byte, error) 
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > operationDiagnosticLimit || !owned || ownership.Uid != uint32(os.Geteuid()) {
 		return nil, errors.New("unsafe diagnostic log file")
 	}
-	return io.ReadAll(io.LimitReader(file, operationDiagnosticLimit+1))
+	data, err := io.ReadAll(io.LimitReader(file, operationDiagnosticLimit+1))
+	if err != nil || journal.OperationType != operationTypePluginBatchInstall || category != "plugins" {
+		return data, err
+	}
+	// Render the report from the durable snapshot. A restart between journal
+	// persistence and a diagnostic append cannot lose a completed outcome.
+	report, err := json.MarshalIndent(struct {
+		OperationID string `json:"operation_id"`
+		InstanceID  string `json:"instance_id"`
+		StartedAt   string `json:"started_at"`
+		*pluginBatchReport
+	}{journal.OperationID, journal.InstanceID, journal.StartedAt, journal.Batch}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	heading := []byte("\nPlugin batch report\n")
+	remaining := operationDiagnosticLimit - len(heading) - len(report) - 1
+	if remaining < 0 {
+		return nil, errors.New("batch diagnostic report exceeds size limit")
+	}
+	if len(data) > remaining {
+		data = data[:remaining]
+	}
+	data = append(data, heading...)
+	data = append(data, report...)
+	return append(data, '\n'), nil
 }
 
 func (s *operationStore) listDiagnosticLogs() ([]diagnosticLogEntry, error) {
@@ -505,6 +531,7 @@ func recordPluginRollbackResult(store *operationStore, id string) {
 const pluginReviewDiagnosticType = "plugin_review"
 
 type pluginProviderDiagnosticError struct {
+	underlying          error
 	reason              string
 	values              map[string]string
 	downloadUnavailable bool

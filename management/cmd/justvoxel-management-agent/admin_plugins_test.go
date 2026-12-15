@@ -443,7 +443,7 @@ func TestModrinthCatalogUnavailablePreservesLocalInventory(t *testing.T) {
 					t.Fatalf("local %s after catalog failure: %d %s", route, rr.Code, rr.Body.String())
 				}
 				plugin := out.Plugins[0]
-				if plugin.Name != "LocalPlugin" || plugin.Version != "1.0" || plugin.Management != "manual" || plugin.UpdateStatus != "Update status unknown - manually managed" {
+				if plugin.Name != "LocalPlugin" || plugin.Version != "1.0" || plugin.Management != "manual" || plugin.UpdateStatus != "Update status unknown" {
 					t.Fatalf("local plugin changed: %#v", plugin)
 				}
 			}

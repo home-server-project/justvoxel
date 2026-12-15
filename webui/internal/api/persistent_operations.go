@@ -17,7 +17,49 @@ type PersistentOperationRollback struct {
 	Result string `json:"result,omitempty"`
 }
 
+type PluginBatchItem struct {
+	PluginBatchSelection
+	Name          string                       `json:"project_name,omitempty"`
+	VersionNumber string                       `json:"version_number,omitempty"`
+	OperationID   string                       `json:"operation_id,omitempty"`
+	Outcome       string                       `json:"outcome"`
+	Stage         string                       `json:"stage,omitempty"`
+	Reason        string                       `json:"reason,omitempty"`
+	Rollback      *PersistentOperationRollback `json:"rollback,omitempty"`
+	Recovery      string                       `json:"recovery,omitempty"`
+}
+
+type PluginBatchReport struct {
+	Server          PluginServerContext `json:"server"`
+	Items           []PluginBatchItem   `json:"items"`
+	Selected        int                 `json:"selected_count"`
+	Installed       int                 `json:"installed_count"`
+	Failed          int                 `json:"failed_count"`
+	Skipped         int                 `json:"skipped_count"`
+	NotAttempted    int                 `json:"not_attempted_count"`
+	CurrentItem     int                 `json:"current_item,omitempty"`
+	Outcome         string              `json:"outcome"`
+	Reason          string              `json:"reason,omitempty"`
+	OriginalRuntime string              `json:"original_runtime"`
+	FinalRuntime    string              `json:"final_runtime"`
+	CompletedAt     string              `json:"completed_at,omitempty"`
+}
+
+type PluginBatchResolution struct {
+	Installed    bool   `json:"installed"`
+	RuntimeState string `json:"runtime_state"`
+}
+
+type PluginBatchFailure struct {
+	Stage  string `json:"stage"`
+	Reason string `json:"reason"`
+}
+
 type PersistentOperation struct {
+	Batch           *PluginBatchReport          `json:"batch,omitempty"`
+	BatchParent     string                      `json:"batch_parent,omitempty"`
+	BatchResolution *PluginBatchResolution      `json:"batch_resolution,omitempty"`
+	BatchFailure    *PluginBatchFailure         `json:"batch_failure,omitempty"`
 	InstanceSetup   bool                        `json:"instance_setup,omitempty"`
 	InstanceID      string                      `json:"instance_id,omitempty"`
 	SchemaVersion   string                      `json:"schema_version"`
@@ -35,7 +77,8 @@ type PersistentOperation struct {
 }
 
 type PersistentOperationResponse struct {
-	Operation *PersistentOperation `json:"operation"`
+	Operation    *PersistentOperation `json:"operation"`
+	CurrentStage string               `json:"current_stage,omitempty"`
 }
 
 func (c *Client) AdminOperation(ctx context.Context, session, id string) (PersistentOperationResponse, error) {
@@ -114,7 +157,11 @@ func (c *Client) getPersistentOperation(ctx context.Context, session, path strin
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return out, readResponseError(resp)
 	}
-	if err := decodePersistentOperationResponse(resp.Body, &out); err != nil {
+	limit := int64(16 << 10)
+	if selected, _ := ctx.Value(maintenanceSelectionKey{}).(maintenanceSelection); selected.Kind == "plugins" {
+		limit = 64 << 10
+	}
+	if err := decodePersistentOperation(io.LimitReader(resp.Body, limit), &out); err != nil {
 		return out, fmt.Errorf("management API returned invalid operation response: %w", err)
 	}
 	if id := migrationSelectedID(ctx); id != "" && out.Operation != nil && out.Operation.InstanceID != id {
@@ -128,7 +175,11 @@ func (c *Client) getPersistentOperation(ctx context.Context, session, path strin
 }
 
 func decodePersistentOperationResponse(reader io.Reader, target *PersistentOperationResponse) error {
-	decoder := json.NewDecoder(io.LimitReader(reader, 16*1024))
+	return decodePersistentOperation(io.LimitReader(reader, 16<<10), target)
+}
+
+func decodePersistentOperation(reader io.Reader, target *PersistentOperationResponse) error {
+	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err
@@ -140,8 +191,16 @@ func decodePersistentOperationResponse(reader io.Reader, target *PersistentOpera
 		}
 		return err
 	}
-	if target.Operation != nil && !persistentOperationIDPattern.MatchString(target.Operation.OperationID) {
-		return errors.New("invalid operation id in response")
+	if op := target.Operation; op != nil {
+		if !persistentOperationIDPattern.MatchString(op.OperationID) {
+			return errors.New("invalid operation id in response")
+		}
+		if op.BatchParent != "" && (!persistentOperationIDPattern.MatchString(op.BatchParent) || op.BatchParent == op.OperationID) {
+			return errors.New("invalid batch parent id in response")
+		}
+		if op.Batch != nil && (op.Batch.Server.InstanceID != op.InstanceID || op.OperationType != "plugin_batch_install") {
+			return errors.New("batch report instance or operation type mismatch")
+		}
 	}
 	return nil
 }

@@ -140,7 +140,7 @@ func switchContentEvidence(ctx context.Context, record instanceRuntimeRecord, ta
 	if err != nil {
 		return nil, "", err
 	}
-	mods, err := readModInventory(data, record.Runtime.Software)
+	mods, err := readModInventoryWithDisplay(data, record.Runtime.Software, false)
 	if err != nil {
 		return nil, "", err
 	}

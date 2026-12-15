@@ -511,12 +511,48 @@ func (state instanceRuntimeStatus) canCheckStartupPlayers() bool {
 type instanceStopOptions struct {
 	warnings, allowUnknown, protectNetwork bool
 	beforeInterrupt                        func()
+	cancelQuiescentRestart                 bool // Caller owns the startup prerequisite's maintenance lock.
 }
 
 func (b *instanceRuntimeBackend) stopInstance(ctx context.Context, id string, options instanceStopOptions) error {
-	state, err := b.observe(ctx, id)
+	observe := func() (instanceRuntimeStatus, error) {
+		if !options.cancelQuiescentRestart {
+			return b.observe(ctx, id)
+		}
+		probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		for {
+			state, err := b.observeRuntime(probe, id, true)
+			// Let an automatic ExecStartPre attempt blocked on maintenance
+			// return to restart_pending before trying to cancel its restart.
+			if err != nil || !(state.automaticallyRestarted && state.startPreQuiescent ||
+				state.State == "failed" && state.containerQuiescent && !state.resettableFailure && !state.inactiveFailure) {
+				return state, err
+			}
+			if err := instancePause(probe, time.Second); err != nil {
+				return state, instanceRuntimeFailure("The failed startup state could not be verified.")
+			}
+		}
+	}
+	canCancelRestart := func(state instanceRuntimeStatus) bool {
+		return options.cancelQuiescentRestart && state.State == "restart_pending" && state.containerQuiescent
+	}
+	state, err := observe()
 	if err != nil {
 		return err
+	}
+	if canCancelRestart(state) {
+		// A restart may have advanced while storage or container state was
+		// checked. Route a now-live container through the player checks.
+		state, err = observe()
+		if err != nil {
+			return err
+		}
+		if canCancelRestart(state) {
+			stop, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return b.stopInstanceUnit(stop, id)
+		}
 	}
 	if state.State == "stopped" || state.resettableFailure || state.inactiveFailure {
 		return b.verifyStoppedRuntime(ctx, id, true)
@@ -551,20 +587,26 @@ func (b *instanceRuntimeBackend) stopInstance(ctx context.Context, id string, op
 	if options.protectNetwork && state.State == "running" && !options.allowUnknown && !errors.Is(playerErr, errInstancePlayersUnknown) {
 		return instanceRuntimeFailure(networkManagedStopMessage)
 	}
-	if playerErr != nil && (!options.allowUnknown || !errors.Is(playerErr, errInstancePlayersUnknown)) {
+	if playerErr != nil && !(errors.Is(playerErr, errInstancePlayersUnknown) && (options.allowUnknown || options.cancelQuiescentRestart)) {
 		return playerErr
 	}
 
 	// Take fresh committed and runtime evidence before the interruption. A
 	// server that became ready goes through the regular shutdown countdown.
-	latest, err := b.observe(ctx, id)
+	latest, err := observe()
 	if err != nil {
 		return err
 	}
 	if latest.State == "stopped" || latest.resettableFailure || latest.inactiveFailure {
 		return b.verifyStoppedRuntime(ctx, id, true)
 	}
+	if canCancelRestart(latest) {
+		stop, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return b.stopInstanceUnit(stop, id)
+	}
 	if latest.State != state.State || latest.containerRunning != state.containerRunning ||
+		(options.cancelQuiescentRestart && playerErr == nil && players.Online == 0) ||
 		(playerErr != nil && (latest.State == "running" || latest.canCheckStartupPlayers())) {
 		players, playerErr = interruption(latest, false)
 	}
@@ -594,14 +636,19 @@ func (b *instanceRuntimeBackend) stopInstance(ctx context.Context, id string, op
 			return err
 		}
 	case options.allowUnknown && errors.Is(err, errInstancePlayersUnknown):
-		if _, err = b.command(ctx, "systemctl", "--no-block", "stop", "--", "minecraft-"+id+".service"); err != nil {
-			return instanceRuntimeFailure("The server Stop request failed.")
-		}
-		if err = b.waitForInstanceStop(ctx, id, true, true); err != nil {
-			return errors.Join(instanceRuntimeFailure("The server could not be verified as stopped."), err)
-		}
+		return b.stopInstanceUnit(ctx, id)
 	default:
 		return err
+	}
+	return b.verifyStoppedRuntime(ctx, id, false)
+}
+
+func (b *instanceRuntimeBackend) stopInstanceUnit(ctx context.Context, id string) error {
+	if _, err := b.command(ctx, "systemctl", "--no-block", "stop", "--", "minecraft-"+id+".service"); err != nil {
+		return instanceRuntimeFailure("The server Stop request failed.")
+	}
+	if err := b.waitForInstanceStop(ctx, id, true, true); err != nil {
+		return errors.Join(instanceRuntimeFailure("The server could not be verified as stopped."), err)
 	}
 	return b.verifyStoppedRuntime(ctx, id, false)
 }
