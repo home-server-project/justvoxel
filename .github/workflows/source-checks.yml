@@ -120,7 +120,7 @@ jobs:
             # Real ownership checks need root inside a rootless user namespace.
             test_command=(bash "${test_script}")
             case "${test_script}" in
-              tests/test-instance-delete.sh|tests/test-instance-backups.sh|tests/test-instance-restore.sh|tests/test-legacy-backup-restore-exclusion.sh)
+              tests/test-instance-delete.sh|tests/test-instance-backups.sh|tests/test-instance-restore.sh|tests/test-legacy-backup-restore-exclusion.sh|tests/test-minecraft-network-runtime.sh|tests/test-network-native-migration.sh)
                 test_command=(podman unshare bash "${test_script}")
                 ;;
             esac

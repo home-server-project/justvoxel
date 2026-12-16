@@ -402,14 +402,24 @@ if [[ ${requested_bedrock_enabled} == true ]]; then
         json_error 'The resolved Minecraft release does not match the selected release.' bedrock_version_unsupported
         exit 0
     fi
-    geyser_supported_version="$(resolve_geyser_supported_java_version || true)"
-    if [[ -z ${geyser_supported_version} ]]; then
-        json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable
-        exit 0
+    geyser_supported_version=''
+    if server_supports_viaversion "${MINECRAFT_SERVER_TYPE}"; then
+        geyser_supported_version="$(resolve_geyser_supported_java_version || true)"
+        if [[ -z ${geyser_supported_version} ]]; then
+            json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable
+            exit 0
+        fi
     fi
     source /usr/libexec/justvoxel/mjust/managed-crossplay.sh
-    if ! jv_managed_crossplay_compatible "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}"; then
-        json_error 'Managed cross-play compatibility could not be confirmed. Disable cross-play to continue with Java setup.' bedrock_version_unsupported
+    if ! crossplay_check="$(jv_managed_crossplay_check "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}" 2>/dev/null)"; then
+        case "${crossplay_check}" in
+            crossplay_mod_artifacts_unverified|crossplay_mod_request_timeout)
+                json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable ;;
+            crossplay_mod_unsupported)
+                json_error 'Managed cross-play is unavailable for the selected Minecraft and loader versions.' bedrock_version_unsupported ;;
+            *)
+                json_error 'Managed cross-play compatibility could not be confirmed. Disable cross-play to continue with Java setup.' bedrock_version_unsupported ;;
+        esac
         exit 0
     fi
 fi

@@ -39,6 +39,14 @@ jv_migration_snapshot_runtime "${transaction}" "${old_java}" "${old_bedrock_enab
 jv_migration_write_state "${transaction}" ready-to-switch "${JV_MIGRATION_SOURCE}" "${source_class}"
 
 jv_migration_validate_evidence "${transaction}" || { echo 'ERROR: destination runtime snapshot validation failed.' >&2; exit 1; }
+if [[ ${native_mod_crossplay} == true ]]; then
+    archive=/usr/libexec/justvoxel/mjust/migration-archive
+    [[ $("${archive}" staged-digest "${staged_server}") == "${staged_digest}" ]] || exit 1
+    /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership native-record "${MINECRAFT_SERVER_TYPE}" \
+        "${staged_server}" "${JV_MIGRATION_INSTANCE_CONFIG%/*}/crossplay-mods.json" "${transaction}" "${source_version}" "${native_loader}"
+    jv_migration_snapshot_crossplay "${transaction}"
+    jv_migration_register_recovery "${transaction}"
+fi
 migration_args=("${JV_INSTANCE_ID}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_IMAGE_TAG}" "${source_version}" pinned "${JV_INSTANCE_IMAGE_DIGEST}" --migration "${transaction}")
 /usr/libexec/justvoxel/management-agent instance-version-migration-preflight "${migration_args[@]}"
 
@@ -92,12 +100,27 @@ if [[ ${configured} == yes && ${minecraft_stopped_by_import} == yes ]] &&
     echo 'ERROR: The selected Minecraft instance did not finish stopping. Live data was not changed.' >&2
     exit 1
 fi
+if [[ ${native_mod_crossplay} == true ]]; then
+    jv_migration_instance_terminally_stopped || {
+        echo 'ERROR: The selected destination is not fully stopped.' >&2
+        exit 1
+    }
+    [[ $(stat -Lc '%d:%i' "${DATA_PATH}") == "$(jq -r '.data_identity' "${transaction}/evidence.json")" &&
+       $(stat -Lc '%d:%i' "${staged_server}") == "$(jq -r '.staged_inode' "${transaction}/evidence.json")" ]] || {
+        echo 'ERROR: Migration data identity changed before activation.' >&2
+        exit 1
+    }
+fi
 jv_migration_write_state "${transaction}" switching "${JV_MIGRATION_SOURCE}" "${source_class}"
 live_modified=yes
 echo 'Activating staged Minecraft data.'
 jv_migration_activate_data "${transaction}" "${DATA_PATH}" "${staged_server}" "${had_existing_data}"
 
 chown -R "${MINECRAFT_UID}:${MINECRAFT_GID}" "${DATA_PATH}"
+if [[ ${native_mod_crossplay} == true ]]; then
+    sync -f "${DATA_PATH}"
+    jv_migration_publish_crossplay "${transaction}/mod-ownership.json"
+fi
 
 # Runtime definitions, ports, ownership and backup relationships stay destination-owned.
 jv_migration_write_state "${transaction}" imported-active "${JV_MIGRATION_SOURCE}" "${source_class}"
@@ -132,6 +155,7 @@ if ! rm -rf -- "${transaction}"; then
     echo 'The healthy imported server was NOT rolled back.' >&2
     exit 1
 fi
+if [[ ${native_mod_crossplay} == true ]]; then jv_migration_clear_recovery "${transaction}"; fi
 transaction=''
 live_modified=no
 minecraft_stopped_by_import=no

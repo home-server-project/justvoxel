@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "無法在「版本」工作區中套用這些更新。",
   "version.status.network_floodgate_update": "此網路伺服器有可用的 Floodgate 更新。",
   "version.status.minecraft_current": "Minecraft {installed} 已是最新版本。",
+  "network.compatibility_versions": "已安裝：{installed} · 相容 Velocity 的最新版本：{latest}",
   "runtime.stop_unverified": "無法確認伺服器已停止。",
   "runtime.stop_review_again": "停止確認已過期或與目前的要求不符。請重新檢查停止操作。",
   "runtime.stop_before_keep": "無法驗證目前的容器。保留目前版本前，請先停止伺服器。",

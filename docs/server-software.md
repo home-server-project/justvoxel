@@ -85,20 +85,39 @@ apply independently of Minecraft release number. Spigot proves installed plugin
 activation from live RCON plugin inventory; the Paper family retains strict
 PluginInitializerManager startup-log proof.
 
-Geyser-Fabric and Geyser-NeoForge downloads come only from the fixed official
-GeyserMC download API. Their publisher SHA-256 hashes are checked before replacement.
-Floodgate for both loaders comes only from Modrinth project `bWrNNfkb`, selecting
-the newest listed release for the exact game and loader. Its publisher SHA-512
-is verified before recording a local SHA-256 for installed-file ownership checks.
-Compatibility requires agreement between Geyser's published current Java release
-and dependency metadata inside the verified platform artifacts, including the
-selected loader pin. Missing, unsupported or contradictory evidence blocks
-cross-play. Older releases never gain a Bukkit ViaVersion plugin or another proxy.
+For Fabric and NeoForge, setup preview and installation resolve the same
+publisher releases for the selected Minecraft version and loader. Geyser's
+Modrinth catalog identifies release and beta candidates by game and platform. JustVoxel
+downloads the corresponding exact build from the official GeyserMC download API
+and checks its default channel, platform and SHA-256. The downloaded JAR must declare compatible Minecraft and
+loader dependencies and register the Bedrock protocol currently advertised by
+Geyser. A historical build may match Minecraft while supporting a different
+Bedrock protocol.
 
-Fabric API uses fixed Modrinth project `P7dR8mSH`, explicit Fabric loader metadata,
-and the exact game release. Only a publisher release with one primary artifact
-and its SHA-512 hash can be selected. Geyser, Floodgate and Fabric API are staged
-as one set before replacement in `mods`; no mod is placed in `plugins`.
+Floodgate and Fabric API resolve independently from their fixed Modrinth
+projects, using their own release catalogs, SHA-512 checksums and mod
+descriptors. An unsupported combination and a publisher or verification failure
+produce different results. The verified artifacts are staged together before
+replacement in `mods`.
+
+Run `tests/verify-managed-crossplay-live.sh` for an opt-in report on Minecraft 26.2
+and 26.3 on both Fabric and NeoForge. Pass platform, Minecraft version and loader
+version triples to add cases. The report includes exact artifact digests, dependency rules and Geyser
+protocol evidence. Audit, preview and installation examine eligible releases
+newest first. A temporary download failure or incompatible build permits
+fallback within the search budget. Invalid metadata or checksum failures stop
+verification. The report distinguishes a completed unsupported search from
+an incomplete search where compatibility remains unknown. Neither counts as
+a positive control. Verification errors, unresolved publisher failures or a
+missing successful resolution and suspension inspection on either platform
+cause the live check to exit with 1.
+
+For isolated offline inspection, run
+`python3 tests/managed_crossplay_evidence.py "$HOME"/justvoxel-evidence.*`
+with one directory containing the four recorded Geyser samples. This checks
+their pinned hashes, dependencies, protocol registrations and suspension
+with a synthetic Floodgate companion. It cannot establish current publisher
+availability or verify a complete live installation.
 
 Managed mods have root-private per-instance ownership evidence. Unowned canonical
 files, modified owned files and duplicate managed mod identities block replacement.

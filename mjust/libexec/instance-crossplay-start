@@ -30,10 +30,25 @@ DATA_PATH=${values[0]} MINECRAFT_UID=${values[1]} MINECRAFT_GID=${values[2]}
 [[ ${MINECRAFT_UID} =~ ^[1-9][0-9]*$ && ${MINECRAFT_GID} =~ ^[1-9][0-9]*$ && ! -L ${DATA_PATH}/plugins ]] || fail
 # Network mode has its own Floodgate-only backend preparation. Standalone
 # startup follows the existing path after restoring its saved configuration.
-if jq -e '.network_member == true' "${config}" >/dev/null || [[ -e /etc/justvoxel/instances/${id}/network-before.json || -e ${DATA_PATH}/.justvoxel-network-standalone.json ]]; then
+parked_crossplay=no
+case ${values[4]} in
+    fabric) standalone_names=(Geyser-Fabric.jar floodgate-fabric.jar) ;;
+    neoforge) standalone_names=(Geyser-NeoForge.jar floodgate-neoforge.jar) ;;
+    *) standalone_names=() ;;
+esac
+for name in "${standalone_names[@]}"; do
+    parked="${DATA_PATH}/.justvoxel-network-standalone-${name}.bin"
+    if [[ -e ${parked} || -L ${parked} ]]; then parked_crossplay=yes; fi
+done
+if jq -e '.network_member == true' "${config}" >/dev/null || [[ -e /etc/justvoxel/instances/${id}/network-before.json || -e ${DATA_PATH}/.justvoxel-network-standalone.json ]] ||
+    [[ ${parked_crossplay} == yes ]] ||
+    [[ ( ${values[4]} == fabric || ${values[4]} == neoforge ) && ( -L /etc/justvoxel/instances/${id}/network-before.json || -L ${DATA_PATH}/.justvoxel-network-standalone.json ) ]] ||
+    [[ ( ${values[4]} == fabric || ${values[4]} == neoforge ) && -z ${reviewed} && ${recovery_only} == no && -d /etc/justvoxel/instances/${id}/network-before ]]; then
     [[ -z ${reviewed} && ${recovery_only} == no ]] || fail
-    /usr/libexec/justvoxel/mjust/minecraft-network-runtime backend "${id}" || fail
+    network_result="$(/usr/libexec/justvoxel/mjust/minecraft-network-runtime backend "${id}")" || fail
     if jq -e '.network_member == true' "${config}" >/dev/null; then exit 0; fi
+    # The restored JARs and unchanged standalone settings are already verified.
+    if [[ ${network_result} == standalone-crossplay-restored && ${values[3]} == true ]]; then exit 0; fi
 fi
 # Switch verifies the installed content separately. Its temporary, committed
 # guard prevents startup from adding, deleting or updating plugin/mod files.
@@ -172,7 +187,7 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
             *) fail ;;
         esac
     else
-        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" || fail
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" "${runtime_args[@]}" || fail
     fi
     if [[ ${reuse} == no && -f ${mod_ownership} ]]; then
         copy_mod_ownership "${mod_ownership}" "${staging}/ownership-before.json" || fail
@@ -180,17 +195,21 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
     fi
     if [[ ${values[3]} == false ]]; then
         if [[ -f ${mod_ownership} ]]; then
+            # An imported Java-only Fabric receipt already has the final API binding.
+            local_result=0
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership retain-api \
+                "${ownership_args[@]}" "${runtime_args[@]}" || local_result=$?
+            case ${local_result} in
+                0) exit 0 ;;
+                2) ;;
+                *) fail ;;
+            esac
             jv_crossplay_preserve "${staging}" || fail
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership reduce \
+                "${ownership_args[@]}" "${runtime_args[@]}" || fail
             for project in geyser floodgate; do
                 rm -f -- "${DATA_PATH}/mods/$(jv_crossplay_jar_name "${project}")" || fail
             done
-            # Fabric API may also be required by other installed mods.
-            # Retain that verified shared dependency when disabling cross-play.
-            retain_api=false
-            if [[ -f ${DATA_PATH}/mods/fabric-api.jar ]]; then retain_api=true; fi
-            (umask 0077
-             jq -c --argjson retain "${retain_api}" '{schema:1,platform,artifacts:(.artifacts | with_entries(select($retain and .key == "fabric-api.jar")))}' "${mod_ownership}" > "${staging}/mod-ownership.json") || fail
-            chown 0:0 -- "${staging}/mod-ownership.json" || fail
             publish_mod_ownership || fail
         fi
         exit 0
@@ -198,7 +217,7 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
     if [[ ${reuse} == no ]]; then
         # Fresh preparation must prove the exact runtime before replacing files.
         prepare_artifacts || fail
-        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" || fail
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" "${runtime_args[@]}" || fail
         jv_crossplay_install "${staging}" || fail
         jv_crossplay_verify "${staging}" || fail
     fi

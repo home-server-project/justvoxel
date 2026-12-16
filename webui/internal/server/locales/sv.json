@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "De här uppdateringarna kan inte tillämpas från arbetsytan Version.",
   "version.status.network_floodgate_update": "En uppdatering av Floodgate är tillgänglig för den här servern i nätverket.",
   "version.status.minecraft_current": "Minecraft {installed} är uppdaterat.",
+  "network.compatibility_versions": "Installerad: {installed} · Senaste Velocity-kompatibla version: {latest}",
   "runtime.stop_unverified": "Det gick inte att bekräfta att servern är stoppad.",
   "runtime.stop_review_again": "Bekräftelsen har löpt ut eller motsvarar inte längre begäran. Granska stoppet igen.",
   "runtime.stop_before_keep": "Den aktuella containern kunde inte verifieras. Stoppa servern innan du behåller den aktuella versionen.",

@@ -42,11 +42,32 @@ mjust export
 mjust import
 ```
 
-Every valid registered JustVoxel server instance can be exported. Native Export uses the software and runtime configuration of the selected instance. A native JustVoxel export is one portable `justvoxel-migration-*.tar.gz` file. It contains the full persistent Minecraft data tree, a versioned source manifest, and a SHA-256 integrity index. SHA-256 detects corruption; it does **not** prove who created the file or make an untrusted bundle trusted.
+Every valid registered JustVoxel server instance can be exported. Native Export uses the software and runtime configuration of the selected instance. A native JustVoxel export is one portable `justvoxel-migration-*.tar.gz` file. It contains the portable Minecraft data tree, a versioned source manifest, and a SHA-256 integrity index. SHA-256 detects corruption; it does **not** prove who created the file or make an untrusted bundle trusted.
 
 ## Supported Import sources in migration v1
 
 Native Import restores every valid registered JustVoxel server type to a destination running the same software. The verified manifest supplies the exact Minecraft release and, for mod loaders, the loader version. Cross-software native imports require a supported conversion. External source detection and import support are narrower.
+
+For a Fabric or NeoForge member of Minecraft Network, native Export streams a
+standalone archive while the source is stopped. It preserves the original
+standalone Bedrock preference, Geyser and Floodgate JARs, Fabric API when in use,
+configuration, Floodgate keys, and player data. It restores the standalone
+forwarding configuration and writes online mode for Java players authenticated by
+Velocity. The source data tree and membership stay intact.
+
+Review and confirm the native Import on a compatible standalone destination.
+That confirmation authorizes the exact indexed executable content. JustVoxel
+validates the staged files, checks matching publisher metadata when available,
+and records destination-local ownership for the exact imported artifacts. An
+unavailable publisher does not require replacing historical JARs or downloading
+new ones. When enabling Bedrock on a destination that has no assigned Bedrock
+port, the import plan reserves the destination's reviewed TCP and UDP port.
+Legacy portable schema 4 suspension data can be reconstructed in a reviewed
+native Import when the export includes a consistent standalone online-mode
+representation and the expected artifacts and configuration. Historical Network
+exports that recorded `online-mode=false` cannot establish authenticated player
+identity for standalone Import. Ordinary full backups retain same-instance
+recovery behavior.
 
 Supported Import sources:
 

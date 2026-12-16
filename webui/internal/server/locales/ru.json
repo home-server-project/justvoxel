@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "Эти обновления нельзя применить в рабочей области «Версия».",
   "version.status.network_floodgate_update": "Для этого сервера в сети доступно обновление Floodgate.",
   "version.status.minecraft_current": "Minecraft {installed} уже актуален.",
+  "network.compatibility_versions": "Установлена: {installed} · Последняя версия, совместимая с Velocity: {latest}",
   "runtime.stop_unverified": "Не удалось подтвердить, что сервер остановлен.",
   "runtime.stop_review_again": "Срок подтверждения истёк или оно больше не соответствует запросу. Проверьте остановку ещё раз.",
   "runtime.stop_before_keep": "Не удалось проверить текущий контейнер. Остановите сервер, прежде чем сохранить текущую версию.",

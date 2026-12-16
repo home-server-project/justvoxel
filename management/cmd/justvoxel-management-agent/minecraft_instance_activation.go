@@ -563,7 +563,9 @@ func (b *instanceRuntimeBackend) validateSoftware(ctx context.Context, c minecra
 		}
 	}
 	_, err := b.command(ctx, instanceRuntimeHelper, args...)
-	if err == nil && c.BedrockEnabled && (c.Software == "fabric" || c.Software == "neoforge") {
+	migration, _ := ctx.Value(reviewedMigrationInstanceKey{}).(reviewedMigrationInstance)
+	if err == nil && c.BedrockEnabled && (c.Software == "fabric" || c.Software == "neoforge") &&
+		!(migration.id == c.ID && migration.crossplayVerified) {
 		_, err = b.command(ctx, instanceRuntimeHelper, "crossplay", c.Software, c.Version, c.LoaderVersion)
 	}
 	if err != nil {
@@ -1117,6 +1119,11 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	next.Firewall = owned
 	evidence.Target = next
 	evidence.Changes = changes
+	if reviewedMigration && (next.Runtime.Software == "fabric" || next.Runtime.Software == "neoforge") {
+		if err = b.writeJSON(filepath.Join(migration.transaction, "runtime-publication.json"), evidence, false); err != nil {
+			return errInstanceRecovery
+		}
+	}
 	pendingPath := filepath.Join(dir, "pending.json")
 	// Publication may succeed even if its directory sync fails. Leave cleanup to
 	// the existing confirmed success/rollback paths from this point onward.

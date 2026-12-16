@@ -12,14 +12,14 @@ sed -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-mods|${fixture_dir}/fix
     -e 's/^jv_crossplay_artifact_state()/fixture_actual_artifact_state()/' \
     "${repo_root}/mjust/libexec/managed-crossplay.sh" > "${fixture_dir}/managed-crossplay.sh"
 # Route the real mod preparer through an offline publisher transport.
-sed '/^import tomllib$/a from fixture_mod_publisher import urlopen\nurllib.request.urlopen = urlopen' \
+sed -E '/^import .*\burllib\.request\b/a from fixture_mod_publisher import urlopen\nurllib.request.urlopen = urlopen' \
     "${repo_root}/mjust/libexec/managed-crossplay-mods" > "${fixture_dir}/prepare-mods"
 grep -Fxq 'urllib.request.urlopen = urlopen' "${fixture_dir}/prepare-mods"
 cat > "${fixture_dir}/fixture-mods" <<'STUB'
 #!/usr/bin/bash
 set -euo pipefail
 printf '%s %s %s\n' "$1" "$2" "$3" >> "${CROSSPLAY_CALLS}"
-PYTHONPATH="${STATUS_FIXTURE_DIR}" exec bash "${STATUS_FIXTURE_DIR}/prepare-mods" "$@"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${STATUS_FIXTURE_DIR}:${STATUS_REPO_TESTS}" exec bash "${STATUS_FIXTURE_DIR}/prepare-mods" "$@"
 STUB
 chmod 0755 "${fixture_dir}/fixture-mods"
 cat > "${fixture_dir}/fixture_mod_publisher.py" <<'PY'
@@ -30,6 +30,8 @@ import os
 import sys
 import urllib.parse
 import zipfile
+
+from managed_crossplay_protocol_fixture import PROTOCOL_CLASS, protocol_class
 
 GEYSER = 'https://download.geysermc.org/v2/projects/geyser'
 FLOODGATE = 'bWrNNfkb'
@@ -53,6 +55,8 @@ modId = "neoforge"
 versionRange = "[{loader}]"
 '''
             archive.writestr(zipfile.ZipInfo('META-INF/neoforge.mods.toml'), content)
+        if identity.startswith('geyser'):
+            archive.writestr(zipfile.ZipInfo(PROTOCOL_CLASS), protocol_class(2259, platform=platform))
     return stream.getvalue()
 
 
@@ -62,11 +66,17 @@ def publisher_body(url):
     loader = os.environ['FABRIC_LOADER'] if platform == 'fabric' else f'{game}.12'
     supported = os.environ['GEYSER_SUPPORT']
     if url == 'https://raw.githubusercontent.com/GeyserMC/GeyserWebsite/refs/heads/master/src/data/versions.json':
-        return {'java': {'supported': supported}}
+        return {'java': {'supported': supported}, 'bedrock': {'latest': {'id': 2259, 'name': '26.70'}}}
 
     identity = 'geyser-fabric' if platform == 'fabric' else 'geyser_neoforge'
     geyser = jar(platform, identity, game, loader)
-    if url == f'{GEYSER}/versions/latest/builds/latest':
+    if url.startswith('https://api.modrinth.com/v2/project/wKkoqHrH/version?'):
+        if urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['game_versions'] != [json.dumps([game])]:
+            return []
+        return [{'project_id': 'wKkoqHrH', 'id': 'geyserFixture', 'version_type': 'release',
+                 'version_number': '2.99.0-b19', 'game_versions': [game],
+                 'loaders': [platform], 'date_published': '2026-10-22'}]
+    if url == f'{GEYSER}/versions/2.99.0/builds/19':
         return {'project_id': 'geyser', 'version': '2.99.0', 'build': 19, 'channel': 'default',
                 'downloads': {platform: {'sha256': hashlib.sha256(geyser).hexdigest()}}}
     if url == f'{GEYSER}/versions/2.99.0/builds/19/downloads/{platform}':
@@ -105,6 +115,7 @@ def urlopen(request, *, timeout):
     body = publisher_body(request.full_url)
     response = io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode())
     response.url = request.full_url
+    response.length = None
     return response
 PY
 cat >> "${fixture_dir}/managed-crossplay.sh" <<'STUB'
@@ -125,6 +136,7 @@ sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/
     -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
     -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
     "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
+export STATUS_REPO_TESTS="${repo_root}/tests"
 export OLDER=26.2 TARGET=26.3 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"
 export STATUS_FIXTURE_DIR="${fixture_dir}"
 cat >> "${fixture_dir}/common.sh" <<'STUB'
@@ -900,8 +912,10 @@ rm "${log}"
 status="$(JOURNAL_BANNER="${quilt_banner}" bash "${fixture_dir}/status" --instance jv-aaaaaa)"
 jq -e --arg game "${OLDER}" '.installed == $game' <<< "${status}" >/dev/null
 : > "${RUNTIME_CALLS}"
+# Both the loader and generic banner probes reject the non-JSON inspect reply.
 status="$(RETAINED_CONTAINER=yes MALFORMED_CONTAINER_INSPECT=yes JOURNAL_BANNER="${quilt_banner}" \
-    bash "${fixture_dir}/status" --instance jv-aaaaaa)"
+    bash "${fixture_dir}/status" --instance jv-aaaaaa 2>"${fixture_dir}/malformed-inspect.err")"
+grep -q 'jq: parse error:' "${fixture_dir}/malformed-inspect.err"
 jq -e '.installed == "" and .minecraft_state == "unavailable"' <<< "${status}" >/dev/null
 if grep -q '^journalctl ' "${RUNTIME_CALLS}"; then
     echo 'Malformed container inspection allowed journal fallback' >&2

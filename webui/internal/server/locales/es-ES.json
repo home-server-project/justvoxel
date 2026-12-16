@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "Estas actualizaciones no se pueden aplicar desde el espacio de trabajo Versión.",
   "version.status.network_floodgate_update": "Hay una actualización de Floodgate para este servidor de la red.",
   "version.status.minecraft_current": "Minecraft {installed} está al día.",
+  "network.compatibility_versions": "Instalada: {installed} · Última versión compatible con Velocity: {latest}",
   "runtime.stop_unverified": "No se pudo comprobar que el servidor esté detenido.",
   "runtime.stop_review_again": "La confirmación ha caducado o ya no coincide. Vuelve a revisar la detención.",
   "runtime.stop_before_keep": "No se pudo comprobar el contenedor actual. Detén el servidor antes de conservar la versión actual.",

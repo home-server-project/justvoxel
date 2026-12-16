@@ -359,7 +359,11 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 		return out, &adminSetupPlanningError{status: http.StatusInternalServerError, message: "first-run setup request could not be prepared"}
 	}
 
-	ctx, cancel := context.WithTimeout(parent, adminSetupPlanTimeout)
+	timeout := adminSetupPlanTimeout
+	if helperRequest.Server.BedrockEnabled && (helperRequest.Minecraft.ServerType == "fabric" || helperRequest.Minecraft.ServerType == "neoforge") {
+		timeout += 50 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	output, err := runAdminSetupPlanHelper(ctx, payload)
 	if err != nil {

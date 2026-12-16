@@ -175,7 +175,7 @@ func main() {
 		if err := instanceRuntimes.repairBedrockAtStartPre(ctx, args[1]); err != nil {
 			fatal("Bedrock startup repair: %v", err)
 		}
-	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
+	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-migration-rollback", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
 			if args[0] == "instance-container-publish" {
 				traceInheritedOperationMessage(err.Error())

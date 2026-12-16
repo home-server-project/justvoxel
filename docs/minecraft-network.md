@@ -23,10 +23,15 @@ Managed backend availability is checked against each server's exact current game
 loader, Java context and installed mods. Fabric/Quilt require verified
 FabricProxy-Lite compatibility; Forge/NeoForge require verified Proxy Compatible
 Forge compatibility. Unavailable combinations remain standalone, with a short
-reason under **Standalone / unsupported servers** in Network. Availability can
-change when upstream publishes a newly compatible release that passes the same
-strict artifact and packaged contract verification. Refresh Network to check
-again; verified availability is cached in the Management Agent for up to five
+reason under **Standalone / unsupported servers** in Network. If PCF has no
+listed release for the installed Minecraft version and loader family, Network
+can show the installed version alongside the highest stable Minecraft version
+advertised in PCF's release metadata for Forge or NeoForge respectively. This
+comparison is informational. Joining still requires verification of the
+server's exact runtime and compatible artifact. Availability can change when
+upstream publishes a newly compatible release that passes the same strict
+artifact and packaged contract verification. Refresh Network to check again.
+The Management Agent caches compatibility results for up to five
 minutes, with a shorter retry period for check failures. Provider/check failures
 never force-enable a backend. Status checks do not stage or install components.
 Apply always repeats authoritative pre-downtime verification and does not trust
@@ -255,6 +260,59 @@ content/hash or absent state and the fixed Network PCF ownership hash. It embeds
 no JAR bytes. Standalone restore verifies PCF identity and ownership before
 removing that artifact. Paper schema 1 and Fabric schema 2 are unchanged.
 
+### Standalone cross-play on Fabric and NeoForge
+
+While a Fabric or NeoForge server belongs to Network, Velocity provides its
+Bedrock entrance. Apply verifies the standalone Geyser and Floodgate JARs
+against the selected instance's private `crossplay-mods.json` receipt before
+stopping the server. The check covers artifact identities, checksums and any
+recorded runtime compatibility evidence. Apply refuses unmanaged or conflicting
+copies, changed files, and required dependencies on suspended components,
+including dependencies declared by nested mods. Availability uses the same
+ownership and compatibility checks without writing files. A server with no
+managed standalone cross-play can join without a receipt.
+
+During the stopped-server transaction, JustVoxel records the suspension in
+the private Network snapshot and moves the two original JARs to fixed recovery
+filenames outside `mods/`. This keeps their exact bytes without making another
+copy. Fabric API stays installed with its original ownership evidence. The
+standalone configuration, Floodgate key material and saved Bedrock preference
+stay in place. Member startup checks that the originals are still suspended
+before publishing the verified forwarding component from local staging. For a
+member enrolled before suspension was introduced, Apply can suspend an intact,
+verified standalone set using the existing compatibility staging. Startup
+refuses to run a member with an active standalone Geyser or Floodgate copy.
+
+Leaving Network, including disabling Network, moves the verified originals
+back to their original filenames without contacting a cross-play publisher.
+The private receipt and compatibility attribute stay with the instance. The
+existing Network transaction restores the standalone forwarding configuration
+and handles restarting servers. An interrupted change can retry using the
+private snapshot and the verified location of each JAR. If an artifact changes
+or a destination is occupied, recovery preserves the files and reports the
+conflict.
+
+Full instance backups retain the parked JARs and portable schema 4
+configuration evidence for same-instance recovery. Native Export of a Fabric
+or NeoForge member instead writes a standalone representation. It puts the
+exact suspended JARs back under their active filenames in the archive, retains
+the original Fabric API and user mods, and restores the original forwarding
+configuration. The live member stays enrolled. The archive omits Network-owned
+forwarding binaries and injected forwarding secrets. The manifest and
+`server.properties` both use online mode so Java players keep the authenticated
+UUIDs Velocity used.
+
+A confirmed native Import can activate those same JARs on a compatible
+standalone instance with a different ID. The existing confirmation covers
+running the reviewed executable content. JustVoxel verifies the staged index,
+mod descriptors, dependencies and exact bytes before publishing a private
+receipt bound to the new instance and its selected runtime. It records exact
+publisher matches when available and records the reviewed Import as provenance
+for other validated artifacts. The receipt and its compatibility attribute
+stay on the destination. An earlier schema 4 export can use this path when its
+suspension and standalone online identity are complete. SHA-256 detects
+changes to the reviewed bundle. It does not establish publisher identity.
+
 There is exactly one private infrastructure bind mount:
 
 - Velocity: `/etc/justvoxel/minecraft-network/velocity:/server:Z`
@@ -334,8 +392,8 @@ are verified as a complete set and reused with their private hash evidence; an
 ordinary configuration change does not silently update them. Download failures
 and checksum mismatches fail closed.
 
-Floodgate uses shared private identity material on the proxy and backend plugins.
-Backend Geyser binaries are suspended while enrolled. Container-written configuration is
+Paper-family Floodgate uses shared private identity material on the proxy and backend plugins.
+Paper-family backend Geyser binaries are suspended while enrolled. Container-written configuration is
 regenerated from authoritative state before infrastructure startup, because
 upstream configuration loaders may normalize their own files.
 

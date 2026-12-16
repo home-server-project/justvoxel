@@ -461,6 +461,48 @@ func TestMinecraftNetworkDynamicCardsAndBadges(t *testing.T) {
 	}
 }
 
+func TestMinecraftNetworkAdvertisedVersionPresentation(t *testing.T) {
+	const comparison = "Installed: 111.12.13 · Latest Velocity-compatible: 110.12.10"
+	for _, tc := range []struct {
+		software, status, latest, reason string
+		eligible, showComparison         bool
+	}{
+		{"forge", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
+		{"neoforge", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
+		{"neoforge", "compatibility-unavailable", "", "Exact compatibility unavailable.", false, false},
+		{"neoforge", "compatibility-unavailable", "111.12.13", "Exact compatibility unavailable.", false, false},
+		{"forge", "compatibility-check-unavailable", "110.12.10", "Network compatibility could not be checked. Refresh to retry.", false, false},
+		{"vanilla", "unsupported", "110.12.10", "Not supported by Minecraft Network", false, false},
+		{"neoforge", "supported", "110.12.10", "Exact compatibility unavailable.", true, false},
+	} {
+		t.Run(tc.software+"/"+tc.status+"/"+tc.latest, func(t *testing.T) {
+			app, f := newNetworkTestApp(t)
+			f.network.Config.Members = []string{"jv-family1"}
+			f.network.Servers = []api.MinecraftNetworkServer{{
+				ID: "jv-family1", Software: tc.software, Eligible: tc.eligible, State: "running",
+				CompatibilityStatus: tc.status, CompatibilityReason: tc.reason,
+				InstalledMinecraftVersion: "111.12.13", LatestAdvertisedMinecraftVersion: tc.latest,
+			}}
+			req := authenticatedAdminRequest(http.MethodGet, "http://example/workspace/minecraft-network", "")
+			req.AddCookie(&http.Cookie{Name: languageCookie, Value: "en"})
+			rr := httptestResponse(app, req)
+			body := rr.Body.String()
+			if rr.Code != http.StatusOK || strings.Contains(body, comparison) != tc.showComparison {
+				t.Fatal(rr.Code, body)
+			}
+			if strings.Contains(body, `name="members" value="jv-family1" checked`) != tc.eligible {
+				t.Fatal("incorrect server selection", body)
+			}
+			if strings.Contains(body, tc.reason) != (!tc.eligible && !tc.showComparison) {
+				t.Fatal("incorrect compatibility explanation", body)
+			}
+			if strings.Contains(body, `class="muted minecraft-network-unavailable"`) == tc.eligible {
+				t.Fatal("incorrect standalone presentation", body)
+			}
+		})
+	}
+}
+
 type authoritativeNetworkSaveAPI struct {
 	*networkTestAPI
 	savedEnabled bool

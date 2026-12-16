@@ -47,8 +47,12 @@ func TestGatewayMinecraftNetworkProjectionOmitsUnauthorizedInstancesAndSecrets(t
 	config.Enabled = true
 	config.Members = []string{"jv-abcdef", "jv-fedcba"}
 	scoped := gatewayConnection{Level: 1, InstanceIDs: []string{"jv-abcdef"}}
-	servers := []map[string]any{{"id": "jv-abcdef", "software": "paper", "eligible": true, "state": "running", "forwarding_secret": "private"}, {"id": "jv-fedcba", "software": "purpur", "eligible": true, "state": "running"}}
-	raw, _ := json.Marshal(gatewayProjectNetwork(scoped, config, servers, false, true))
+	servers := []map[string]any{
+		{"id": "jv-abcdef", "software": "neoforge", "eligible": false, "state": "running", "forwarding_secret": "private",
+			"installed_minecraft_version": "26.3", "latest_advertised_minecraft_version": "26.2"},
+		{"id": "jv-fedcba", "software": "purpur", "eligible": true, "state": "running"},
+	}
+	raw, _ := json.Marshal(gatewayNetworkPublicValue(gatewayProjectNetwork(scoped, config, servers, false, true)))
 	for _, forbidden := range []string{"jv-fedcba", "forwarding_secret", "private", "whitelist", "welcome_message"} {
 		// whitelist_enforced is an intentional public boolean.
 		if forbidden == "whitelist" {
@@ -61,8 +65,10 @@ func TestGatewayMinecraftNetworkProjectionOmitsUnauthorizedInstancesAndSecrets(t
 			t.Fatal("projection leaked unauthorized field", forbidden)
 		}
 	}
-	if !strings.Contains(string(raw), "jv-abcdef") || !strings.Contains(string(raw), `"eligible":true`) {
-		t.Fatal("authorized member missing")
+	for _, expected := range []string{"jv-abcdef", `"eligible":false`, `"installed_minecraft_version":"26.3"`, `"latest_advertised_minecraft_version":"26.2"`} {
+		if !strings.Contains(string(raw), expected) {
+			t.Fatal("authorized server field missing", expected)
+		}
 	}
 }
 

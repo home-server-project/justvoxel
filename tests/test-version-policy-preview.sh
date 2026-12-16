@@ -145,7 +145,7 @@ touch "${fixture_dir}/planner-storage.sh"
 cat > "${fixture_dir}/planner-crossplay.sh" <<'STUB'
 jv_crossplay_mod_compatible() {
     printf '%s\n' "$*" >> "${DATA_PATH}.planner-crossplay-checks"
-    [[ ${CROSSPLAY_VERIFIED:-no} == yes ]]
+    [[ ${CROSSPLAY_VERIFIED:-no} == yes ]] || return 8
 }
 STUB
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/planner-common.sh|" \
@@ -273,7 +273,7 @@ leaf_release_catalog() {
 }
 jv_crossplay_mod_compatible() {
     printf '%s\n' "$*" >> "${DATA_PATH}.mod-checks"
-    [[ ${CROSSPLAY_VERIFIED:-no} == yes ]]
+    [[ ${CROSSPLAY_VERIFIED:-no} == yes && $2 != "${NEWER}" ]] || return 8
 }
 curl() {
     case "${*: -1}" in
@@ -363,7 +363,11 @@ for series in 47 58; do
             preview="$(CROSSPLAY_VERIFIED="${proof}" bash "${fixture_dir}/status" --server-type "${software}" pinned "${TARGET}" yes)"
             jq -e --arg loader "${loader}" --arg proof "${proof}" '.loader_version == $loader and .server_supported
                 and .managed_crossplay_available and .crossplay_enabled and .crossplay_compatible == ($proof == "yes")' <<< "${preview}" >/dev/null
-            [[ $(cat "${DATA_PATH}.publisher-checks") == geyser ]]
+            if [[ ${proof} == yes ]]; then
+                [[ ! -e ${DATA_PATH}.publisher-checks ]]
+            else
+                [[ $(cat "${DATA_PATH}.publisher-checks") == geyser ]]
+            fi
             [[ $(cat "${DATA_PATH}.mod-checks") == "${software} ${TARGET} ${loader}" ]]
         done
         rm -f "${DATA_PATH}.publisher-checks" "${DATA_PATH}.mod-checks"
@@ -371,7 +375,9 @@ for series in 47 58; do
         jq -e --arg newer "${NEWER}" --arg target "${TARGET}" '.selected_candidate == $newer and (.crossplay_compatible | not)
             and .crossplay_supported_version == $target' <<< "${preview}" >/dev/null
         [[ $(cat "${DATA_PATH}.publisher-checks") == geyser ]]
-        [[ $(cat "${DATA_PATH}.mod-checks") == "${software} ${TARGET} ${loader}" ]]
+        newer_loader="${loader}"
+        [[ ${software} != neoforge ]] || newer_loader="${NEWER}.12"
+        [[ $(cat "${DATA_PATH}.mod-checks") == "$(printf '%s %s %s\n' "${software}" "${NEWER}" "${newer_loader}" "${software}" "${TARGET}" "${loader}")" ]]
     done
     for software in vanilla forge quilt; do
         preview="$(bash "${fixture_dir}/status" --server-type "${software}" recommended '' no)"

@@ -58,15 +58,24 @@ if [[ ${1:-} == matrix-crossplay || ${1:-} == matrix-crossplay-preflight ]]; the
     else
         validate_java_server_selection "${software}" pinned "${game}" "${loader}" "${image}" || exit 1
     fi
-    geyser_status=0
-    geyser="$(resolve_geyser_supported_java_version)" || geyser_status=$?
-    case "${geyser_status}" in
-        0) reason="$(jv_managed_crossplay_check "${software}" "${game}" "${loader}" "${geyser}" 2>/dev/null)" ||
-            reason="${reason:-crossplay_helper_failed}" ;;
-        4) reason=geyser_request_timeout ;;
-        6) reason=geyser_response_invalid ;;
-        *) reason=geyser_request_failed ;;
-    esac
+    if [[ $1 == matrix-crossplay-preflight ]]; then
+        # The matrix only uses preflight to prune definitive incompatibility.
+        # Loader-specific evidence is established by the exact probe.
+        reason=crossplay_loader_missing
+    elif server_supports_viaversion "${software}"; then
+        geyser_status=0
+        geyser="$(resolve_geyser_supported_java_version)" || geyser_status=$?
+        case "${geyser_status}" in
+            0) reason="$(jv_managed_crossplay_check "${software}" "${game}" "${loader}" "${geyser}" 2>/dev/null)" ||
+                reason="${reason:-crossplay_helper_failed}" ;;
+            4) reason=geyser_request_timeout ;;
+            6) reason=geyser_response_invalid ;;
+            *) reason=geyser_request_failed ;;
+        esac
+    else
+        reason="$(jv_managed_crossplay_check "${software}" "${game}" "${loader}" '' 2>/dev/null)" ||
+            reason="${reason:-crossplay_helper_failed}"
+    fi
     if [[ -z ${reason} ]] && server_supports_viaversion "${software}"; then
         # A fresh fixture needs the same publisher artifacts as standalone
         # startup and the production Paper-family Switch review.
@@ -399,8 +408,8 @@ if [[ ${switch_preview} != no ]]; then
                 switch_unverified target_crossplay_unverified
             }
         else
-            # The mod preparation helper checks the official Geyser game
-            # release itself and verifies the exact downloaded artifacts.
+            # The resolver verifies the target against the platform-specific
+            # artifacts. Retain the verified game in the Switch fingerprint.
             geyser="${candidate}"
         fi
         crossplay_review=replace
@@ -410,7 +419,12 @@ if [[ ${switch_preview} != no ]]; then
         managed_artifacts="$(MINECRAFT_VERSION="${candidate}" MINECRAFT_LOADER_VERSION="${loader}" \
             classify_exact_release=1 retry_exact_release_transport=1 \
             jv_crossplay_switch_review "${geyser}" "${crossplay_review}")" || {
-                case "$?" in 4|10) switch_unverified target_crossplay_publisher_transient ;; esac
+                case "$?" in
+                    4|10) switch_unverified target_crossplay_publisher_transient ;;
+                    8) if [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+                        switch_unverified target_publisher_unsupported
+                    fi ;;
+                esac
                 switch_unverified target_crossplay_unverified
             }
     fi
@@ -493,20 +507,32 @@ if (( $# == 3 )); then
     [[ $3 != yes ]] || enabled=true
     if server_supports_managed_crossplay "${target_type}"; then
         managed=true
-        if [[ ${enabled} == true ]]; then
-            geyser="$(resolve_geyser_supported_java_version || true)"
+        if [[ ${enabled} == true && -n ${candidate} ]]; then
+            if server_supports_viaversion "${target_type}"; then
+                geyser="$(resolve_geyser_supported_java_version || true)"
+            fi
+            if check="$(jv_managed_crossplay_check "${target_type}" "${candidate}" "${loader}" "${geyser}" 2>/dev/null)"; then
+                compatible=true
+                geyser="${geyser:-${candidate}}"
+            else
+                case "${check}" in
+                    crossplay_mod_unsupported) reason='Managed cross-play is unavailable for the selected Minecraft and loader versions.' ;;
+                    *) reason='Managed cross-play compatibility could not be confirmed. Disable cross-play to continue with Java setup.' ;;
+                esac
+                if [[ -z ${geyser} && ${check} == crossplay_mod_unsupported ]]; then
+                    geyser="$(resolve_geyser_supported_java_version || true)"
+                fi
+                if [[ -n ${geyser} ]]; then
+                    if [[ ${policy} == pinned && ( ${target_type} == spigot || ${target_type} == pufferfish ) ]]; then
+                        recommended="$(resolve_setup_java_runtime "${target_type}" recommended '' | jq -r .game || true)"
+                    fi
+                    supported_version="$(find_crossplay_supported_version "${candidate}" "${geyser}" "${recommended}" "${latest}" "${catalog:-}" || true)"
+                    if [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+                        geyser="${supported_version}"
+                    fi
+                fi
+            fi
         fi
-    fi
-    if [[ -n ${geyser} ]] && jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "${geyser}"; then
-        compatible=true
-    elif [[ -n ${geyser} ]]; then
-        if [[ ${policy} == pinned && ( ${target_type} == spigot || ${target_type} == pufferfish ) ]]; then
-            recommended="$(resolve_setup_java_runtime "${target_type}" recommended '' | jq -r .game || true)"
-        fi
-        supported_version="$(find_crossplay_supported_version "${candidate}" "${geyser}" "${recommended}" "${latest}" "${catalog:-}" || true)"
-    fi
-    if [[ ${managed} == true && ${enabled} == true && ${compatible} == false && -n ${candidate} ]]; then
-        reason='Managed cross-play compatibility could not be confirmed. Disable cross-play to continue with Java setup.'
     fi
     jq -n --argjson resolved "${resolved}" --argjson leaf_versions "${leaf_versions}" --arg server_type "${target_type}" \
         --arg software "$(server_software_display_name "${target_type}")" \
@@ -642,8 +668,7 @@ if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fab
 fi
 candidate_crossplay_compatible() {
     if [[ ( ${target_type} == fabric || ${target_type} == neoforge ) && ${candidate} == "${installed}" && ${loader} == "${installed_loader}" ]]; then
-        [[ -n ${candidate} && ${candidate} == "${geyser_version}" ]] &&
-            jq -e '.complete and has("geyser") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
+        jq -e '.complete and has("geyser") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
     else
         jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "${geyser_version}"
     fi
@@ -653,27 +678,42 @@ if [[ ${network_member} == false ]]; then
         managed_crossplay_available=true
     elif [[ ${bedrock} != yes && -n ${candidate} && -n ${loader} ]] && server_supports_managed_crossplay "${target_type}"; then
         # The settings toggle requires proof for the exact installed mod pair.
-        if jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "$(resolve_geyser_supported_java_version || true)"; then
+        if jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" ''; then
             managed_crossplay_available=true
         fi
     fi
 fi
 if [[ ${network_member} == false && ${bedrock} == yes ]]; then
-    geyser_version="$(resolve_geyser_supported_java_version || true)"
-    if [[ -z ${geyser_version} ]]; then
-        reason='Geyser/Floodgate compatibility could not be confirmed.'
-    elif candidate_crossplay_compatible; then
+    if server_supports_viaversion "${target_type}"; then
+        geyser_version="$(resolve_geyser_supported_java_version || true)"
+    fi
+    if candidate_crossplay_compatible; then
         crossplay_compatible=true
         managed_crossplay_available=true
-        if [[ ${policy} == recommended && ${target_type} != leaf && -n ${available} && ${available} != "${candidate}" ]] &&
-            ! jv_managed_crossplay_compatible "${target_type}" "${available}" "${loader}" "${geyser_version}"; then
-            waiting_for_compatibility=true
+        geyser_version="${geyser_version:-${candidate}}"
+        if [[ ${policy} == recommended && ${target_type} != leaf && -n ${available} && ${available} != "${candidate}" ]]; then
+            available_loader="${loader}"
+            if [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+                available_loader="$(jq -r '.loader // empty' <<< "${discovered_runtime}")"
+            fi
+            if ! jv_managed_crossplay_compatible "${target_type}" "${available}" "${available_loader}" "${geyser_version}"; then
+                waiting_for_compatibility=true
+            fi
         fi
     elif [[ -n ${candidate} ]]; then
-        reason="Managed cross-play compatibility could not be confirmed for Minecraft ${candidate}."
-    fi
-    if [[ ${crossplay_compatible} == false ]]; then
-        supported_version="$(find_crossplay_supported_version "${candidate}" "${geyser_version}" "${recommended}" "${available}" "${catalog:-}" || true)"
+        if [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 ]]; then
+            reason="Managed cross-play is unavailable for Minecraft ${candidate} with the selected loader."
+        else
+            reason="Managed cross-play compatibility could not be confirmed for Minecraft ${candidate}."
+        fi
+        if [[ ${target_type} == fabric || ${target_type} == neoforge ]] &&
+            [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 ]]; then
+            advertised_java="$(resolve_geyser_supported_java_version || true)"
+            supported_version="$(find_crossplay_supported_version "${candidate}" "${advertised_java}" "${recommended}" "${available}" "${catalog:-}" || true)"
+            geyser_version="${supported_version}"
+        elif [[ -n ${geyser_version} ]]; then
+            supported_version="$(find_crossplay_supported_version "${candidate}" "${geyser_version}" "${recommended}" "${available}" "${catalog:-}" || true)"
+        fi
     fi
 fi
 geyser_state=disabled

@@ -191,9 +191,49 @@ jv_migration_write_state() {
     jv_migration_publish_private "${tmp}" "${transaction}/state"
 }
 
-# Portable import never changes appliance storage, backups or firewall ownership.
+# Portable import retains appliance storage and backup ownership.
 jv_migration_runtime_paths() {
     printf '%s\n' "/etc/justvoxel/instances/${JV_INSTANCE_ID:?}/config.json" "/etc/justvoxel/instances/${JV_INSTANCE_ID}/minecraft.env" "/etc/containers/systemd/minecraft-${JV_INSTANCE_ID}.container"
+}
+
+jv_migration_copy_crossplay_receipt() {
+    install -o 0 -g 0 -m0600 -- "$1" "$2" &&
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership copy-compatibility "$1" "$2" &&
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "$1" "$2"
+}
+
+jv_migration_snapshot_crossplay() {
+    local transaction="$1" receipt="${JV_MIGRATION_INSTANCE_CONFIG%/*}/crossplay-mods.json"
+    local snapshot="${transaction}/destination-state/crossplay" pending
+    [[ ! -e ${receipt%/*}/crossplay-staging && ! -L ${receipt%/*}/crossplay-staging &&
+       ! -e ${snapshot} && ! -L ${snapshot} ]] || return 1
+    pending="$(mktemp -d "${transaction}/destination-state/.crossplay.XXXXXX")" || return 1
+    chown root:root "${pending}" || return 1
+    if [[ -e ${receipt} || -L ${receipt} ]]; then
+        [[ -f ${receipt} && ! -L ${receipt} && $(stat -c '%u:%a:%h' -- "${receipt}") == 0:600:1 ]] || return 1
+        jv_migration_copy_crossplay_receipt "${receipt}" "${pending}/receipt.json" || return 1
+    fi
+    sync -f "${pending}" && mv -T -- "${pending}" "${snapshot}" && sync -f "${snapshot}"
+}
+
+jv_migration_publish_crossplay() {
+    local source="$1" receipt="${JV_MIGRATION_INSTANCE_CONFIG%/*}/crossplay-mods.json" temporary
+    # The fixed temporary file stays in the private instance directory so its
+    # rename is atomic even when Minecraft data is on a separate filesystem.
+    temporary="${receipt}.migration"
+    rm -f -- "${temporary}" || return 1
+    if [[ -e ${source} || -L ${source} ]]; then
+        [[ -f ${source} && ! -L ${source} && $(stat -c '%u:%a:%h' -- "${source}") == 0:600:1 ]] || return 1
+        jv_migration_copy_crossplay_receipt "${source}" "${temporary}" || return 1
+        sync -f "${temporary}" && mv -fT -- "${temporary}" "${receipt}" || return 1
+    else
+        rm -f -- "${receipt}" || return 1
+    fi
+    if [[ -f ${source} ]]; then
+        cmp -s -- "${source}" "${receipt}" &&
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "${source}" "${receipt}" || return 1
+    fi
+    sync -f "${receipt%/*}"
 }
 jv_migration_snapshot_runtime() {
     local transaction="$1" path tmp
@@ -207,8 +247,9 @@ jv_migration_snapshot_runtime() {
         --arg config "$(sha256sum "${JV_MIGRATION_INSTANCE_CONFIG}" | awk '{print $1}')" \
         --arg data_identity "$(stat -Lc '%d:%i' "${DATA_PATH}")" \
         --arg staged "$(if [[ -d ${transaction}/staged-server ]]; then jv_migration_source_identity "${transaction}/staged-server"; elif [[ $(basename -- "${transaction}") == .justvoxel-export-* ]]; then printf export; else printf pending; fi)" \
+        --arg staged_inode "$(if [[ ${native_mod_crossplay:-false} == true && -d ${transaction}/staged-server ]]; then stat -Lc '%d:%i' "${transaction}/staged-server"; fi)" \
         --arg source "${source_identity:-}" --argjson running "$([[ ${minecraft_was_active} == yes ]] && echo true || echo false)" \
-        '{schema:1,instance_id:$id,data_path:$data,transaction:$tx,config_identity:$config,data_identity:$data_identity,staged_identity:$staged,source_identity:$source,was_running:$running}' > "${tmp}" || return 1
+        '{schema:1,instance_id:$id,data_path:$data,transaction:$tx,config_identity:$config,data_identity:$data_identity,staged_identity:$staged,source_identity:$source,was_running:$running} + (if $staged_inode != "" then {staged_inode:$staged_inode} else {} end)' > "${tmp}" || return 1
     jv_migration_publish_private "${tmp}" "${transaction}/evidence.json"
 }
 jv_migration_validate_evidence() {
@@ -309,6 +350,14 @@ jv_migration_normalize_legacy_evidence() (
 jv_migration_restore_runtime() {
     local transaction="$1" path tmp
     jv_migration_validate_evidence "${transaction}" || return 1
+    if [[ -e ${transaction}/runtime-publication.json || -L ${transaction}/runtime-publication.json ]]; then
+        /usr/libexec/justvoxel/management-agent instance-version-migration-rollback "${JV_INSTANCE_ID}" "${transaction}" || return 1
+    fi
+    if [[ -e ${transaction}/destination-state/crossplay || -L ${transaction}/destination-state/crossplay ]]; then
+        local snapshot="${transaction}/destination-state/crossplay"
+        [[ -d ${snapshot} && ! -L ${snapshot} && $(stat -c '%u:%g:%a' -- "${snapshot}") == 0:0:700 ]] || return 1
+        jv_migration_publish_crossplay "${snapshot}/receipt.json" || return 1
+    fi
     while IFS= read -r path; do
         tmp="$(mktemp "$(dirname -- "${path}")/.migration-recovery.XXXXXX")" || return 1
         cp -a -- "${transaction}/destination-state/$(basename -- "${path}")" "${tmp}" || return 1
@@ -334,10 +383,11 @@ jv_migration_start_with_maintenance_handoff() {
 
 # Recovery is idempotent across interruption between either rename and state write.
 jv_migration_recover_selected() {
-    local transaction="$1" phase running current_identity
+    local transaction="$1" phase running staged_inode
     jv_migration_validate_evidence "${transaction}" || return 1
     phase="$(sed -n 's/^phase=//p' "${transaction}/state")"
     running="$(jq -r '.was_running' "${transaction}/evidence.json")"
+    staged_inode="$(jq -r '.staged_inode // empty' "${transaction}/evidence.json")"
     if [[ $(basename -- "${transaction}") == .justvoxel-export-* ]]; then
         jv_migration_validate_data || return 1
         [[ $(stat -Lc '%d:%i' "${DATA_PATH}") == $(jq -r '.data_identity' "${transaction}/evidence.json") ]] || return 1
@@ -355,6 +405,7 @@ jv_migration_recover_selected() {
         [[ $(stat -Lc '%d:%i' "${transaction}/pre-import") == $(jq -r '.data_identity' "${transaction}/evidence.json") ]] || return 1
         if [[ -e ${DATA_PATH} ]]; then
             [[ -d ${DATA_PATH} && ! -L ${DATA_PATH} && ! -e ${transaction}/failed-import ]] || return 1
+            [[ -z ${staged_inode} || $(stat -Lc '%d:%i' "${DATA_PATH}") == "${staged_inode}" ]] || return 1
             mv -- "${DATA_PATH}" "${transaction}/failed-import" || return 1
         fi
         mv -- "${transaction}/pre-import" "${DATA_PATH}" || return 1
@@ -392,13 +443,13 @@ jv_migration_validate_setting_values() {
 }
 
 jv_migration_normalize_staged_runtime_files() {
-    local root="$1" bedrock_enabled="$2"
-    python3 - "${root}" "${bedrock_enabled}" <<'PY'
+    local root="$1" bedrock_enabled="$2" software="${3:-}"
+    python3 - "${root}" "${bedrock_enabled}" "${software}" <<'PY'
 import os
 import re
 import sys
 
-root, bedrock = sys.argv[1:3]
+root, bedrock, software = sys.argv[1:4]
 props_path = os.path.join(root, "server.properties")
 
 if not os.path.isfile(props_path):
@@ -434,7 +485,7 @@ for key, value in replacements.items():
 with open(props_path, "w", encoding="iso-8859-1", newline="\n") as f:
     f.write("\n".join(out) + "\n")
 
-if bedrock == "yes":
+if bedrock == "yes" and software not in ("fabric", "neoforge"):
     geyser = os.path.join(root, "plugins", "Geyser-Spigot", "config.yml")
     if os.path.isfile(geyser):
         with open(geyser, "r", encoding="utf-8", errors="replace") as f:
@@ -488,7 +539,7 @@ jv_migration_activate_data() {
             return 1
         fi
     fi
-    mv -- "${staged_server}" "${data_path}"
+    mv -T -- "${staged_server}" "${data_path}"
 }
 
 jv_migration_rollback_data() {

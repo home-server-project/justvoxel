@@ -175,6 +175,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 			return instanceRuntimeFailure("Verified Minecraft Network components are unavailable. Existing server definitions were preserved.")
 		}
 	}
+	var historicalSuspensions []string
 	for _, record := range nextRecords {
 		if !affected[record.Runtime.ID] {
 			continue
@@ -183,8 +184,12 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		if record.NetworkMember {
 			mode = "member"
 		}
-		if _, err = b.command(ctx, minecraftNetworkHelper, "backend-preflight", record.Runtime.ID, mode); err != nil {
+		output, checkErr := b.command(ctx, minecraftNetworkHelper, "backend-preflight", record.Runtime.ID, mode)
+		if checkErr != nil {
 			return instanceRuntimeFailure("No verified Minecraft Network compatibility component is available for this server version and loader, or installed mods conflict. The server was not changed.")
+		}
+		if strings.TrimSpace(string(output)) == "historical-suspension" {
+			historicalSuspensions = append(historicalSuspensions, record.Runtime.ID)
 		}
 	}
 	// Each independent normal lifecycle retains its own player check and bounded
@@ -287,7 +292,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	if encoded, e := json.Marshal(after); e != nil || len(encoded) > 256*1024 {
 		return instanceRuntimeFailure("Minecraft Network whitelist exceeds the private state size limit.")
 	}
-	journal := minecraftNetworkJournal{Schema: 1, Before: before, After: after, Files: []minecraftNetworkFile{}}
+	journal := minecraftNetworkJournal{Schema: 1, Before: before, After: after, Files: []minecraftNetworkFile{}, HistoricalSuspensions: historicalSuspensions}
 	for _, f := range rendered {
 		if !affected[f.ID] {
 			continue
@@ -394,7 +399,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	fail := func() error {
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		rollbackErr := networkRollbackDurable(recoveryCtx, b, journal)
+		rollbackErr := networkRollbackDurable(recoveryCtx, b, journal, stopped)
 		if rollbackErr != nil && networkPending(b) != nil {
 			return instanceRuntimeFailure("Minecraft Network needs recovery. Use Retry recovery in Minecraft Network.")
 		}
@@ -443,6 +448,16 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		return errInstanceRecovery
 	}
 	committed = true
+	for _, id := range networkStandaloneBackends(journal, true) {
+		if networkContains(stopped, id) {
+			// Startup will consume the verified restoration before the normal
+			// standalone preparer can refresh or rewrite any restored content.
+			continue
+		}
+		if _, cleanupErr := b.command(ctx, minecraftNetworkHelper, "backend-finalize", id); cleanupErr != nil {
+			result = errors.Join(result, instanceRuntimeFailure("Minecraft Network was saved, but standalone recovery evidence could not be finalized. Retry the server's normal Start."))
+		}
+	}
 	if !c.Enabled {
 		if cleanupErr := networkClearRemovedFailures(ctx, b); cleanupErr != nil {
 			// The configuration is committed. Retain cleanup failures while still
@@ -596,7 +611,7 @@ func networkWriteState(b *instanceRuntimeBackend, n minecraftNetworkState) error
 	return b.writeJSON(filepath.Join(b.networkDirectory(), "state.json"), n, !errors.Is(err, os.ErrNotExist))
 }
 func networkRollback(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
-	if err := networkRollbackDurable(ctx, b, j); err != nil {
+	if err := networkRollbackDurable(ctx, b, j, nil); err != nil {
 		return err
 	}
 	if j.Before.Config.Enabled {
@@ -609,7 +624,7 @@ func networkRollback(ctx context.Context, b *instanceRuntimeBackend, j minecraft
 
 // Configure restores durable state under maintenance, then releases maintenance
 // before its deferred runtime restoration. Recovery callers keep their behavior.
-func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
+func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal, restarting []string) error {
 	// Refuse paths and contents not attributable to this bounded feature journal.
 	if err := networkValidateJournal(b, j); err != nil {
 		return err
@@ -650,7 +665,11 @@ func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j mi
 	for _, f := range j.Files {
 		if filepath.Base(f.Path) == "config.json" {
 			id := filepath.Base(filepath.Dir(f.Path))
-			if _, err := b.command(ctx, minecraftNetworkHelper, "backend-publish", id); err != nil {
+			action := "backend-rollback"
+			if networkContains(j.HistoricalSuspensions, id) {
+				action = "backend-rollback-historical-suspension"
+			}
+			if _, err := b.command(ctx, minecraftNetworkHelper, action, id); err != nil {
 				return err
 			}
 		}
@@ -673,12 +692,41 @@ func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j mi
 	if err := b.clearPending(filepath.Join(b.networkDirectory(), "pending.json")); err != nil {
 		return err
 	}
-	if !j.Before.Config.Enabled {
-		if err := networkClearRemovedFailures(ctx, b); err != nil {
-			return instanceRuntimeFailure("Minecraft Network configuration was restored, but stale Network service failure state could not be cleared: " + err.Error())
+	var cleanupErr error
+	for _, id := range networkStandaloneBackends(j, false) {
+		if networkContains(restarting, id) {
+			continue
+		}
+		if _, err := b.command(ctx, minecraftNetworkHelper, "backend-finalize", id); err != nil {
+			cleanupErr = instanceRuntimeFailure("Minecraft Network configuration was restored, but standalone recovery evidence could not be finalized. Retry the server's normal Start.")
 		}
 	}
-	return nil
+	if !j.Before.Config.Enabled {
+		if err := networkClearRemovedFailures(ctx, b); err != nil {
+			return errors.Join(cleanupErr, instanceRuntimeFailure("Minecraft Network configuration was restored, but stale Network service failure state could not be cleared: "+err.Error()))
+		}
+	}
+	return cleanupErr
+}
+
+func networkStandaloneBackends(j minecraftNetworkJournal, after bool) []string {
+	var ids []string
+	for _, file := range j.Files {
+		if filepath.Base(file.Path) != "config.json" {
+			continue
+		}
+		data := file.Before
+		if after {
+			data = file.After
+		}
+		var record instanceRuntimeRecord
+		id := filepath.Base(filepath.Dir(file.Path))
+		if instanceIDPattern.MatchString(id) && instanceDecode(data, &record) == nil && record.Runtime.ID == id && !record.NetworkMember &&
+			(record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // Only call after committing or restoring a disabled Network configuration.
@@ -732,6 +780,15 @@ func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal
 			return errInstanceRecovery
 		}
 		seen[f.Path] = true
+	}
+	historical := map[string]bool{}
+	for _, id := range j.HistoricalSuspensions {
+		if !instanceIDPattern.MatchString(id) || historical[id] || !seen[filepath.Join(b.root, id, "config.json")] ||
+			!j.Before.Config.Enabled || !j.After.Config.Enabled ||
+			!networkContains(j.Before.Config.Members, id) || !networkContains(j.After.Config.Members, id) {
+			return errInstanceRecovery
+		}
+		historical[id] = true
 	}
 	for _, c := range j.Changes {
 		if !instanceFirewallZonePattern.MatchString(c.Rule.Zone) || c.Rule.Port < 1024 || c.Rule.Port > 65535 || (c.Rule.protocol() != "tcp" && c.Rule.protocol() != "udp") {

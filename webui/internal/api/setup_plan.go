@@ -198,6 +198,9 @@ func (c *Client) AdminSetupPlan(ctx context.Context, session string, request Adm
 
 	client := *c.http
 	client.Timeout = adminSetupPlanClientTimeout
+	if request.Server.BedrockEnabled && (request.Minecraft.ServerType == "fabric" || request.Minecraft.ServerType == "neoforge") {
+		client.Timeout += 50 * time.Second
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, fmt.Errorf("management API unavailable: %w", err)

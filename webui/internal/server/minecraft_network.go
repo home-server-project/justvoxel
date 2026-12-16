@@ -163,6 +163,11 @@ func (a *App) minecraftNetwork(w http.ResponseWriter, r *http.Request) {
 		if server.Eligible {
 			data.SupportedServers = append(data.SupportedServers, row)
 		} else {
+			if server.CompatibilityStatus == "compatibility-unavailable" && (server.Software == "forge" || server.Software == "neoforge") &&
+				server.InstalledMinecraftVersion != "" && server.LatestAdvertisedMinecraftVersion != "" &&
+				server.InstalledMinecraftVersion != server.LatestAdvertisedMinecraftVersion {
+				row.CompatibilityReason = ui(w, "network.compatibility_versions", "installed", server.InstalledMinecraftVersion, "latest", server.LatestAdvertisedMinecraftVersion)
+			}
 			data.UnsupportedServers = append(data.UnsupportedServers, row)
 		}
 	}

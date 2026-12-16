@@ -72,6 +72,17 @@ func TestCatalogCompatibilityAndFallback(t *testing.T) {
 	}
 }
 
+func TestMinecraftNetworkVersionComparisonTranslations(t *testing.T) {
+	const key = "network.compatibility_versions"
+	english := translate("en", key, "installed", "111.12.13", "latest", "110.12.10")
+	for _, locale := range supportedLocales {
+		text := translate(locale, key, "installed", "111.12.13", "latest", "110.12.10")
+		if (locale != "en" && text == english) || !strings.Contains(text, "111.12.13") || !strings.Contains(text, "110.12.10") {
+			t.Errorf("%s: missing localized comparison or version: %q", locale, text)
+		}
+	}
+}
+
 func TestWebUILanguageSelection(t *testing.T) {
 	for _, locale := range supportedLocales {
 		t.Run("cookie/"+locale, func(t *testing.T) {

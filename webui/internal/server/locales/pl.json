@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "Tych aktualizacji nie można zastosować w obszarze roboczym Wersja.",
   "version.status.network_floodgate_update": "Dostępna jest aktualizacja Floodgate dla tego serwera w sieci.",
   "version.status.minecraft_current": "Minecraft {installed} jest aktualny.",
+  "network.compatibility_versions": "Zainstalowana wersja: {installed} · Najnowsza wersja zgodna z Velocity: {latest}",
   "runtime.stop_unverified": "Nie można potwierdzić, że serwer został zatrzymany.",
   "runtime.stop_review_again": "Potwierdzenie wygasło lub nie dotyczy już tego żądania. Sprawdź ponownie zatrzymanie serwera.",
   "runtime.stop_before_keep": "Nie można zweryfikować bieżącego kontenera. Zatrzymaj serwer przed zachowaniem bieżącej wersji.",

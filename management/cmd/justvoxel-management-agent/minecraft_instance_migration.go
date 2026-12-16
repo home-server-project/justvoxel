@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -25,6 +29,7 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 		ConfigIdentity string `json:"config_identity"`
 		DataIdentity   string `json:"data_identity"`
 		StagedIdentity string `json:"staged_identity"`
+		StagedInode    string `json:"staged_inode,omitempty"`
 		SourceIdentity string `json:"source_identity"`
 		WasRunning     bool   `json:"was_running"`
 	}
@@ -52,9 +57,23 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 		EnforceWhitelist bool   `json:"enforce_whitelist"`
 		MaxPlayers       int    `json:"max_players"`
 		MOTD             string `json:"motd"`
+		BedrockEnabled   *bool  `json:"bedrock_enabled,omitempty"`
+		BedrockPort      int    `json:"bedrock_port,omitempty"`
 	}
 	if instanceDecode(data, &portable) != nil || portable.InstanceID != previous.Runtime.ID {
 		return next, errInstanceRecovery
+	}
+	if portable.BedrockEnabled != nil {
+		if previous.NetworkMember || previous.Runtime.Software != portable.SourceSoftware ||
+			(portable.SourceSoftware != "fabric" && portable.SourceSoftware != "neoforge") {
+			return next, errInstanceRecovery
+		}
+		next.Runtime.BedrockEnabled = *portable.BedrockEnabled
+		next.Runtime.BedrockPort = portable.BedrockPort
+		if (next.Runtime.BedrockEnabled && previous.Runtime.BedrockPort != 0 && previous.Runtime.BedrockPort != portable.BedrockPort) ||
+			!instanceCrossplayValid(next.Runtime) {
+			return next, errInstanceRecovery
+		}
 	}
 	if portable.Version != "" {
 		if portable.SourceSoftware != "" {
@@ -69,7 +88,7 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 				}
 			}
 			next.Runtime.LoaderVersion = portable.LoaderVersion
-			next.Runtime.PreserveContent = true
+			next.Runtime.PreserveContent = portable.BedrockEnabled == nil
 		} else if previous.Runtime.Software != "paper" && previous.Runtime.Software != "purpur" {
 			return next, errInstanceRecovery
 		}
@@ -89,4 +108,41 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 	next.Runtime.MaxPlayers = portable.MaxPlayers
 	next.Runtime.MOTD = portable.MOTD
 	return next, nil
+}
+
+// Migration validates Minecraft after publication. Keep the same publication
+// undo record until the enclosing data transaction commits.
+func (b *instanceRuntimeBackend) rollbackMigrationPublication(ctx context.Context, current instanceRuntimeRecord, transaction string) error {
+	if filepath.Dir(transaction) != filepath.Dir(current.Storage.DataPath) || !strings.HasPrefix(filepath.Base(transaction), ".justvoxel-import-") {
+		return errInstanceRecovery
+	}
+	raw, err := b.readPrivate(filepath.Join(transaction, "runtime-publication.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var publication instanceActivationEvidence
+	if err != nil || instanceDecode(raw, &publication) != nil || publication.SchemaVersion != 1 ||
+		publication.ID != current.Runtime.ID ||
+		(!reflect.DeepEqual(current, publication.Previous) && !reflect.DeepEqual(current, publication.Target)) {
+		return errInstanceRecovery
+	}
+	previous, err := b.readPrivate(filepath.Join(transaction, "destination-state", "config.json"))
+	var snapshot instanceRuntimeRecord
+	if err != nil || instanceDecode(previous, &snapshot) != nil || !reflect.DeepEqual(snapshot, publication.Previous) {
+		return errInstanceRecovery
+	}
+	dir, _, _ := b.paths(current.Runtime.ID)
+	pending := filepath.Join(dir, "pending.json")
+	data, err := b.readPrivate(pending)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = b.writeJSON(pending, publication, false); err != nil {
+			return err
+		}
+	} else {
+		var existing instanceActivationEvidence
+		if err != nil || instanceDecode(data, &existing) != nil || !reflect.DeepEqual(existing, publication) {
+			return errInstanceRecovery
+		}
+	}
+	return b.rollbackActivation(ctx, publication, false)
 }

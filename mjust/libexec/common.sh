@@ -498,17 +498,18 @@ jv_crossplay_viaversion_supports() {
     fi
 }
 
-# Verify an exact runtime against the current Geyser Java target.
+# Verify an exact runtime using its standalone platform.
 jv_managed_crossplay_compatible() {
     jv_managed_crossplay_check "$@" >/dev/null
 }
 
 # The matrix records only fixed failure codes from the same compatibility check.
 jv_managed_crossplay_check() {
-    local software="$1" game="$2" loader="$3" geyser="$4" reason status
-    [[ -n ${software} && ${game} =~ ^[0-9]+([.][0-9]+){1,2}$ && ${geyser} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] &&
+    local software="$1" game="$2" loader="$3" geyser="${4:-}" reason status
+    [[ -n ${software} && ${game} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] &&
         server_supports_managed_crossplay "${software}" || { printf crossplay_selection_invalid; return 1; }
     if server_supports_viaversion "${software}"; then
+        [[ ${geyser} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] || { printf geyser_request_failed; return 1; }
         bedrock_crossplay_supports_version "${game}" "${geyser}" && return 0
         if [[ $(printf '%s\n' "${game}" "${geyser}" | sort -V | tail -n1) != "${geyser}" ]]; then
             reason=geyser_java_target_mismatch
@@ -524,16 +525,17 @@ jv_managed_crossplay_check() {
                 *) reason=viaversion_release_unverified ;;
             esac
         fi
-    elif ! bedrock_crossplay_supports_version "${game}" "${geyser}"; then
-        reason=geyser_java_target_mismatch
     elif [[ -z ${loader} ]]; then
         reason=crossplay_loader_missing
     elif jv_crossplay_mod_compatible "${software}" "${game}" "${loader}" >/dev/null; then
         return 0
     else
         status=$?
-        reason=crossplay_mod_artifacts_unverified
-        [[ ${status} != 124 ]] || reason=crossplay_mod_request_timeout
+        case ${status} in
+            8) reason=crossplay_mod_unsupported ;;
+            124) reason=crossplay_mod_request_timeout ;;
+            *) reason=crossplay_mod_artifacts_unverified ;;
+        esac
     fi
     printf '%s' "${reason}"
     return 1

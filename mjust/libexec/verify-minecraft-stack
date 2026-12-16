@@ -215,18 +215,23 @@ case "${MINECRAFT_SERVER_TYPE-paper}" in
         podman exec "${probe_container}" rcon-cli list >/dev/null || {
             verification_failed 49 'ERROR: Minecraft final RCON check failed.'
         }
-        if [[ ${BEDROCK_ENABLED} == yes ]]; then
+        if [[ ${JV_NETWORK_MEMBER:-no} == yes && ( ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ) ]]; then
+            /usr/libexec/justvoxel/mjust/minecraft-network-runtime backend-suspension-check "${JV_INSTANCE_ID}" >/dev/null || {
+                verification_failed 50 'ERROR: suspended cross-play mod ownership could not be verified.'
+            }
+        elif [[ ${BEDROCK_ENABLED} == yes ]]; then
             [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ]] || {
                 verification_failed 50 'ERROR: managed cross-play mod ownership could not be verified.'
             }
             [[ -n ${JV_INSTANCE_ID:-} ]] || {
                 verification_failed 50 'ERROR: managed cross-play mod ownership could not be verified.'
             }
-            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-mods.json" '' || {
-                verification_failed 50 'ERROR: managed cross-play mod ownership could not be verified.'
+            ownership="/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-mods.json"
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${MINECRAFT_SERVER_TYPE}" \
+                "${DATA_PATH}" "${ownership}" '' "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" || {
+                verification_failed 50 'ERROR: managed cross-play runtime ownership could not be verified.'
             }
             if [[ ${switch_verification} == yes ]]; then
-                ownership="/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-mods.json"
                 count=2
                 [[ ${MINECRAFT_SERVER_TYPE} != fabric ]] || count=3
                 jq -e --argjson count "${count}" '.artifacts | length == $count' "${ownership}" >/dev/null || verification_failed 50

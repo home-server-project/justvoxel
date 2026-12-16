@@ -6,7 +6,7 @@ if [[ ${1:-} == start-velocity ]]; then
     exec 9>/run/justvoxel-minecraft-maintenance.lock
     flock -w 5 9 || { echo 'ERROR: Minecraft Network is busy.' >&2; exit 1; }
 fi
-exec python3 - "$@" <<'PYTHON'
+exec python3 - "$@" 3<&0 <<'PYTHON'
 """Fixed Minecraft Network file preparation; called only by the root Agent/units.
 
 No relabel operations. Container volumes use the dedicated private Velocity label.
@@ -349,7 +349,7 @@ def accepts(rule, value):
     return False
 
 
-def jar_descriptors(data):
+def jar_descriptors(data, *, strict=False):
     import io
     import zipfile
     result = {}
@@ -363,12 +363,14 @@ def jar_descriptors(data):
             if len(entries)>8192:
                 raise ValueError('oversized archive')
             names = [e.filename for e in entries]
-            if len(names) != len(set(names)):
+            if len(names) != len(set(names)) or (strict and any(e.flag_bits & 1 for e in entries)):
                 raise ValueError('ambiguous archive')
             info = jar.getinfo('fabric.mod.json')
             if info.file_size>65536:
                 raise ValueError('oversized mod descriptor')
-            desc = json.loads(jar.read(info))
+            desc = json.loads(jar.read(info),object_pairs_hook=unique_fields if strict else None)
+            if not isinstance(desc,dict):
+                raise ValueError('invalid mod descriptor')
             identity = desc.get('id')
             if not isinstance(identity,str) or not re.fullmatch('[a-z][a-z0-9_-]{1,63}',identity) or identity in result or not isinstance(desc.get('version'),str):
                 raise ValueError('ambiguous mod identity')
@@ -377,6 +379,8 @@ def jar_descriptors(data):
             if not isinstance(nested,list) or len(nested)>256:
                 raise ValueError('invalid nested mods')
             for item in nested:
+                if not isinstance(item,dict):
+                    raise ValueError('invalid nested mod metadata')
                 name = item['file']
                 if not isinstance(name,str) or not re.fullmatch(r'META-INF/jars/[A-Za-z0-9._+-]+\.jar',name):
                     raise ValueError('unsafe nested mod')
@@ -419,27 +423,52 @@ def modrinth_metadata(url):
         raise CompatibilityCheckUnavailable() from error
 
 
-def modrinth_release(project, game, version_id=None, platform="fabric"):
-    query = urllib.parse.urlencode({'loaders':json.dumps([platform]), 'game_versions':json.dumps([game])})
+MODRINTH_RELEASE_DATE = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z'
+
+
+def modrinth_release(project, game, version_id=None, platform="fabric", *, availability=False):
+    filters = {'loaders':json.dumps([platform])}
+    if game is not None:
+        filters['game_versions'] = json.dumps([game])
+    query = urllib.parse.urlencode(filters)
     address = 'https://api.modrinth.com/v2/' + ('version/'+version_id if version_id else 'project/'+project+'/version?'+query)
-    versions = modrinth_metadata(address)
+    try:
+        versions = modrinth_metadata(address)
+    except (ValueError,RecursionError) as error:
+        if availability:
+            raise CompatibilityCheckUnavailable() from error
+        raise
+    invalid = CompatibilityCheckUnavailable if availability else ValueError
     if version_id:
         versions = [versions]
     if not isinstance(versions,list) or len(versions)>1000:
-        raise ValueError('invalid release list')
+        raise invalid('invalid release list')
     releases = []
     for release in versions:
         if not isinstance(release,dict):
-            raise ValueError('invalid release')
+            raise invalid('invalid release')
+        if availability and (
+                release.get('project_id') != project
+                or release.get('version_type') not in ('release','beta','alpha')
+                or release.get('status') not in ('listed','archived','draft','unlisted','scheduled','unknown')
+                or not isinstance(release.get('id'),str) or not re.fullmatch(r'[A-Za-z0-9]{1,64}',release['id'])
+                or not isinstance(release.get('version_number'),str) or not 0<len(release['version_number'])<=128
+                or not isinstance(release.get('date_published'),str) or not re.fullmatch(MODRINTH_RELEASE_DATE,release['date_published'])
+                or any(not isinstance(release.get(field),list) or not release[field]
+                       or any(not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,31}',value)
+                              for value in release[field]) for field in ('game_versions','loaders'))):
+            raise invalid('invalid release metadata')
         if (release.get('project_id') == project and release.get('version_type') == 'release'
                 and (version_id is None or release.get('id') == version_id)
                 and isinstance(release.get('game_versions'),list) and all(isinstance(v,str) for v in release['game_versions'])
                 and isinstance(release.get('loaders'),list) and all(isinstance(v,str) for v in release['loaders'])
-                and release.get('status','listed') == 'listed' and game in release.get('game_versions',[])
+                and release.get('status','listed') == 'listed' and (game is None or game in release['game_versions'])
                 and platform in release.get('loaders',[]) and isinstance(release.get('date_published'),str)
                 and isinstance(release.get('id'),str) and re.fullmatch('[A-Za-z0-9]{1,64}',release['id'])):
             releases.append(release)
-    if not releases:
+    if game is None:
+        return releases
+    if not releases and not availability:
         raise ValueError('no compatible release')
     # Bounded candidates; each must pass descriptor/dependency verification too.
     return sorted(releases,key=lambda v:(v['date_published'],v['id']),reverse=True)[:16]
@@ -565,24 +594,32 @@ def fabric_loader(record):
     return provided[0]['version']
 
 
-def user_mod_descriptors(data):
+def user_mod_descriptors(data, *, strict=False):
     import io
     import zipfile
     with zipfile.ZipFile(io.BytesIO(data)) as jar:
         entries = jar.infolist()
-        if len(entries)>8192 or len({e.filename for e in entries})!=len(entries):
+        if (len(entries)>8192 or len({e.filename for e in entries})!=len(entries)
+                or (strict and any(e.flag_bits & 1 for e in entries))):
             raise ValueError('ambiguous user mod archive')
         if any(e.filename=='fabric.mod.json' for e in entries):
-            return jar_descriptors(data)
+            return jar_descriptors(data,strict=strict)
         # Quilt-only mods need not contain a Fabric descriptor. Inspect their
         # identity without pretending they are Fabric artifacts or adopting them.
         quilt = [e for e in entries if e.filename=='quilt.mod.json']
         if quilt:
             if quilt[0].file_size>65536:
                 raise ValueError('oversized Quilt descriptor')
-            desc = json.loads(jar.read(quilt[0]))['quilt_loader']
+            document = json.loads(jar.read(quilt[0]),object_pairs_hook=unique_fields if strict else None)
+            if not isinstance(document,dict) or not isinstance(document.get('quilt_loader'),dict):
+                raise ValueError('invalid Quilt descriptor')
+            desc = document['quilt_loader']
             protected = {'fabricproxy-lite','fabric-api','fabric-networking-api-v1'}
             provided = desc.get('provides',[])
+            if not isinstance(provided,list) or any(
+                    not isinstance(p,str) and (not isinstance(p,dict) or not isinstance(p.get('id'),str))
+                    for p in provided):
+                raise ValueError('invalid Quilt aliases')
             aliases = {p if isinstance(p,str) else p['id'] for p in provided}
             if desc.get('id') in protected or aliases.intersection(protected) or desc.get('jars'):
                 raise ValueError('unproven Quilt compatibility mod identity')
@@ -700,7 +737,7 @@ def load_fabric_stage(instance,record,root,evidence,strict_inventory=True):
             raise ValueError('staged identity mismatch')
         mods.update(components)
     inventory,api = scan_fabric_mods(root,artifacts if evidence else None)
-    if strict_inventory and inventory!=manifest.get('inventory'):
+    if strict_inventory and stage_inventory(inventory,evidence)!=manifest.get('inventory'):
         raise ValueError('installed mods changed since preflight')
     if set(mods).intersection(api):
         raise ValueError('duplicate staged and user API identities')
@@ -790,14 +827,17 @@ def resolve_fabric(record,root):
     return context,loader,inventory,original,selected
 
 
-def prepare_fabric(instance,record,root,evidence):
+def prepare_fabric(instance,record,root,evidence,crossplay=None):
     global COMPONENT_DEADLINE, COMPONENT_REQUESTS, COMPONENT_BYTES
     COMPONENT_DEADLINE, COMPONENT_REQUESTS, COMPONENT_BYTES = time.monotonic()+150, 0, 0
     if evidence:
         manifest = load_fabric_stage(instance,record,root,evidence,strict_inventory=False)
+        if 'crossplay' in evidence and manifest.get('crossplay')!=evidence['crossplay']:
+            raise ValueError('staged standalone ownership changed')
         # Mods may legitimately change between Network operations. Bind this
         # Apply to its current verified inventory without resolving new releases.
-        manifest['inventory'],_ = scan_fabric_mods(root,manifest['artifacts'])
+        inventory,_ = scan_fabric_mods(root,manifest['artifacts'])
+        update_stage_suspension(manifest,inventory,evidence,crossplay)
         atomic(INSTANCE_ROOT+'/'+instance+'/network-staging/manifest.json',json.dumps(manifest).encode())
         return
     context,loader,inventory,original,selected = resolve_fabric(record,root)
@@ -806,6 +846,7 @@ def prepare_fabric(instance,record,root,evidence):
     for name,(data,entry) in selected.items():
         atomic(folder+'/'+name.split('/')[-1],data)
     manifest = {'schema':1,'instance':instance,'context':context,'fabric_loader':loader,'inventory':inventory,'original_config_sha256':hashlib.sha256(original).hexdigest() if os.path.exists(root+'/'+FPL_CONFIG) else None,'artifacts':{name:entry for name,(data,entry) in selected.items()}}
+    update_stage_suspension(manifest,inventory,evidence,crossplay)
     atomic(folder+'/manifest.json',json.dumps(manifest).encode())
     load_fabric_stage(instance,record,root,None)
 
@@ -878,7 +919,7 @@ PCF_CONFIG = 'config/proxy-compatible-forge.toml'
 # Later versions must prove this same packaged contract; version alone grants nothing.
 
 
-def forge_descriptors(data, platform=None, selected_descriptors=None):
+def forge_descriptors(data, platform=None, selected_descriptors=None, *, strict=False, primary=None, neoforge_descriptors=None):
     """Same TOML identities/dependencies as the existing mod inspection helpers.
 
     Inspect both platform descriptors for ownership; select the actual platform
@@ -895,7 +936,8 @@ def forge_descriptors(data, platform=None, selected_descriptors=None):
             raise ValueError('oversized nested mod set')
         with zipfile.ZipFile(io.BytesIO(blob)) as jar:
             entries = jar.infolist()
-            if len(entries)>8192 or len({e.filename for e in entries})!=len(entries):
+            if (len(entries)>8192 or len({e.filename for e in entries})!=len(entries)
+                    or (strict and any(e.flag_bits & 1 for e in entries))):
                 raise ValueError('ambiguous mod archive')
             def bounded(name,limit=65536):
                 entry = jar.getinfo(name)
@@ -913,6 +955,8 @@ def forge_descriptors(data, platform=None, selected_descriptors=None):
                     raise ValueError('missing mod identities')
                 seen = set()
                 for mod in mods:
+                    if not isinstance(mod,dict):
+                        raise ValueError('invalid mod descriptor')
                     identity = mod.get('modId')
                     if not isinstance(identity,str) or not re.fullmatch('[a-z][a-z0-9_]{1,63}',identity) or identity in seen:
                         raise ValueError('ambiguous mod identity')
@@ -924,20 +968,28 @@ def forge_descriptors(data, platform=None, selected_descriptors=None):
                         raise ValueError('platform identity disagreement')
                     local[identity] = version
                 descriptors[loader] = desc
-                if selected_descriptors is not None and loader==platform:
+                if neoforge_descriptors is not None and loader=='neoforge':
+                    neoforge_descriptors.append(desc)
+                if selected_descriptors is not None and (platform is None or loader==platform):
                     selected_descriptors.append(desc)
             if set(identities).intersection(local) or len(identities)+len(local)>256:
                 raise ValueError('duplicate nested mod identity')
             identities.update(local)
+            if depth==0 and primary is not None:
+                primary.update(descriptors)
             nested = 'META-INF/jarjar/metadata.json'
             if nested in jar.namelist():
-                items = json.loads(bounded(nested)).get('jars')
+                document = json.loads(bounded(nested),object_pairs_hook=unique_fields if strict else None)
+                items = document.get('jars') if isinstance(document,dict) else None
                 if not isinstance(items,list) or len(items)>256:
                     raise ValueError('invalid nested mod evidence')
+                paths = set()
                 for item in items:
-                    name = item.get('path')
-                    if not isinstance(name,str) or not re.fullmatch(r'META-INF/jarjar/[A-Za-z0-9._+-]+\.jar',name):
+                    name = item.get('path') if isinstance(item,dict) else None
+                    if (not isinstance(name,str) or not re.fullmatch(r'META-INF/(?:jarjar|jars)/[A-Za-z0-9._+-]+\.jar',name)
+                            or (strict and name in paths)):
                         raise ValueError('unsafe nested mod')
+                    paths.add(name)
                     visit(bounded(name,MAX_JAR),depth+1)
             return descriptors
     descriptors = visit(data,0)
@@ -1122,18 +1174,45 @@ def scan_forge_mods(root,owned=None):
     return inventory
 
 
-def resolve_pcf(context):
+class PCFGameUnavailable(ValueError):
+    def __init__(self, game, latest):
+        super().__init__('PCF does not advertise the selected game')
+        self.game = game
+        self.latest = latest
+
+
+def resolve_pcf(context, *, availability=False):
     import zipfile
-    project = modrinth_metadata('https://api.modrinth.com/v2/project/'+PCF_SLUG)
+    try:
+        project = modrinth_metadata('https://api.modrinth.com/v2/project/'+PCF_SLUG)
+    except (ValueError,RecursionError) as error:
+        if availability:
+            raise CompatibilityCheckUnavailable() from error
+        raise
     if (not isinstance(project,dict) or project.get('slug')!=PCF_SLUG or project.get('title')!='Proxy Compatible Forge'
             or project.get('project_type')!='mod' or project.get('source_url') not in
             ('https://github.com/adde0109/Proxy-Compatible-Forge','https://github.com/adde0109/Proxy-Compatible-Forge/')
             or not isinstance(project.get('id'),str) or not re.fullmatch('[A-Za-z0-9]{1,64}',project['id'])):
+        if availability:
+            raise CompatibilityCheckUnavailable('unexpected PCF project identity')
         raise ValueError('unexpected PCF project identity')
-    for release in modrinth_release(project['id'],context['game'],platform=context['software']):
+    game,platform = context['game'],context['software']
+    releases = modrinth_release(project['id'],game,platform=platform,availability=availability)
+    if availability and not releases:
+        # Use loader-specific release records. Project-wide versions mix loaders,
+        # and the exact-release candidate cap would hide older advertisements.
+        catalog = modrinth_release(project['id'],None,platform=platform,availability=True)
+        versions = {version for release in catalog for version in release['game_versions']}
+        stable = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,2}'
+        if game not in versions and len(game)<=32 and re.fullmatch(stable,game):
+            stable_versions = [v for v in versions if re.fullmatch(stable,v)]
+            if stable_versions and all(numeric(v)!=numeric(game) for v in stable_versions):
+                latest = max(stable_versions,key=lambda v:(numeric(v),v))
+                raise PCFGameUnavailable(game,latest)
+    for release in releases:
         try:
             if (not isinstance(release.get('version_number'),str) or release.get('status')!='listed'
-                    or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z',release.get('date_published',''))):
+                    or not re.fullmatch(MODRINTH_RELEASE_DATE,release.get('date_published',''))):
                 continue
             dependencies = release.get('dependencies',[])
             files = release.get('files')
@@ -1179,28 +1258,31 @@ def load_forge_stage(instance,record,root,evidence,strict_inventory=True):
     if original!=manifest.get('original_config_sha256'):
         raise ValueError('configuration changed since preflight')
     inventory = scan_forge_mods(root,artifacts if evidence else None)
-    if strict_inventory and inventory!=manifest.get('inventory'):
+    if strict_inventory and stage_inventory(inventory,evidence)!=manifest.get('inventory'):
         raise ValueError('installed mods changed since preflight')
     return manifest
 
 
-def resolve_forge(record,root):
+def resolve_forge(record,root,*,availability=False):
     if os.path.lexists(safe(root+'/'+PORTABLE_NAME)):
         raise ValueError('complete standalone restoration before Network enrollment')
     context = forge_context(record)
     inventory = scan_forge_mods(root)
     forge_config(root,'0'*64)
     selected_runtime(record,context)
-    data,entry = resolve_pcf(context)
+    data,entry = resolve_pcf(context,availability=availability)
     return context,inventory,data,entry
 
 
-def prepare_forge(instance,record,root,evidence):
+def prepare_forge(instance,record,root,evidence,crossplay=None):
     global COMPONENT_DEADLINE, COMPONENT_REQUESTS, COMPONENT_BYTES
     COMPONENT_DEADLINE, COMPONENT_REQUESTS, COMPONENT_BYTES = time.monotonic()+150,0,0
     if evidence:
         manifest = load_forge_stage(instance,record,root,evidence,strict_inventory=False)
-        manifest['inventory'] = scan_forge_mods(root,manifest['artifacts'])
+        if 'crossplay' in evidence and manifest.get('crossplay')!=evidence['crossplay']:
+            raise ValueError('staged standalone ownership changed')
+        inventory = scan_forge_mods(root,manifest['artifacts'])
+        update_stage_suspension(manifest,inventory,evidence,crossplay)
         atomic(INSTANCE_ROOT+'/'+instance+'/network-staging/manifest.json',json.dumps(manifest).encode())
         return
     context,inventory,data,entry = resolve_forge(record,root)
@@ -1211,6 +1293,7 @@ def prepare_forge(instance,record,root,evidence):
     manifest = {'schema':1,'instance':instance,'context':context,'project_id':entry['project_id'],
                 'inventory':inventory,'original_config_sha256':hashlib.sha256(read(original,256*1024)).hexdigest() if os.path.exists(original) else None,
                 'artifacts':{PCF_FILE:entry}}
+    update_stage_suspension(manifest,inventory,evidence,crossplay)
     atomic(folder+'/manifest.json',json.dumps(manifest).encode())
     load_forge_stage(instance,record,root,None)
 
@@ -1278,6 +1361,329 @@ def backend_paths(profile):
     return BACKEND_PROFILES[profile]
 
 
+STANDALONE_MODS = {
+    'fabric': {'Geyser-Fabric.jar':'geyser-fabric', 'floodgate-fabric.jar':'floodgate'},
+    'neoforge': {'Geyser-NeoForge.jar':'geyser_neoforge', 'floodgate-neoforge.jar':'floodgate'},
+}
+
+
+def suspended_path(root,name):
+    return safe(root+'/.justvoxel-network-standalone-'+name+'.bin')
+
+
+def evidence_identity(info):
+    return (info.st_dev,info.st_ino,info.st_mode,info.st_uid,info.st_gid,
+            info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+
+def single_file(path, limit=MAX_JAR):
+    fd = os.open(safe(path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=limit:
+            raise ValueError('unsafe standalone artifact')
+        data = stream.read(limit+1)
+        if (len(data)!=info.st_size or evidence_identity(os.lstat(path))!=evidence_identity(info)
+                or evidence_identity(os.fstat(fd))!=evidence_identity(info)):
+            raise ValueError('standalone artifact changed')
+    return data
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result)!=len(pairs):
+        raise ValueError('duplicate evidence field')
+    return result
+
+
+def crossplay_receipt(instance,record,root):
+    import subprocess
+    base = safe(INSTANCE_ROOT+'/'+instance)
+    receipt = safe(base+'/crossplay-mods.json')
+    if os.path.lexists(safe(base+'/crossplay-staging')):
+        raise ValueError('standalone cross-play recovery is pending')
+    if not os.path.lexists(receipt):
+        return None
+    owner = os.stat(base)
+    if not stat.S_ISDIR(owner.st_mode) or owner.st_uid!=0 or stat.S_IMODE(owner.st_mode)!=0o700:
+        raise ValueError('unsafe standalone ownership directory')
+    runtime = record['runtime']
+    try:
+        output = subprocess.check_output(['/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership',
+                                          'network-read',runtime['software'],root,receipt,'',
+                                          runtime['version'],runtime['loader_version']],timeout=60)
+    except subprocess.CalledProcessError as error:
+        raise ValueError('standalone ownership could not be verified') from error
+    return json.loads(output,object_pairs_hook=unique_fields)
+
+
+def standalone_mod_metadata(data,software,owned=False,affected=()):
+    import lzma
+    import zipfile
+    import zlib
+    try:
+        if software=='fabric':
+            desc,components = jar_descriptors(data,strict=True) if owned else user_mod_descriptors(data,strict=True)
+            aliases,required = set(),[]
+            for component in components.values():
+                provides,depends = component.get('provides',[]),component.get('depends',{})
+                if (not isinstance(provides,list) or any(not isinstance(name,str) for name in provides)
+                        or len(set(provides))!=len(provides) or not isinstance(depends,dict)):
+                    raise ValueError('ambiguous Fabric mod metadata')
+                if aliases.intersection(provides):
+                    raise ValueError('duplicate Fabric alias')
+                aliases.update(provides)
+                for name in depends.keys() & affected:
+                    rule = depends[name]
+                    if not isinstance(rule,str) and (not isinstance(rule,list)
+                            or any(not isinstance(item,str) for item in rule)):
+                        raise ValueError('invalid Fabric dependency rule')
+                    required.append((name,rule))
+            if components.keys() & aliases:
+                raise ValueError('ambiguous Fabric alias')
+            return {desc['id']} if desc else set(),components,aliases,required
+        descriptors,root_descriptors,selected = [],{},[]
+        _,identities = forge_descriptors(data,None,descriptors,strict=True,
+                                         primary=root_descriptors,neoforge_descriptors=selected)
+        primary = {mod['modId'] for desc in root_descriptors.values() for mod in desc['mods']}
+        if owned:
+            # Ownership must be declared in the selected loader's root descriptor.
+            expected = set(STANDALONE_MODS[software].values()) & primary
+            if not expected <= {mod['modId'] for mod in root_descriptors.get('neoforge',{}).get('mods',[])}:
+                raise ValueError('missing selected standalone mod identity')
+        # A Forge-only descriptor can reveal a conflict, but does not prove
+        # that its mod is available under NeoForge.
+        providers = dict.fromkeys(identities)
+        required = []
+        for component in descriptors:
+            dependencies = component.get('dependencies',{})
+            if not isinstance(dependencies,dict):
+                raise ValueError('invalid NeoForge dependencies')
+            for entries in dependencies.values():
+                if not isinstance(entries,list) or len(entries)>128:
+                    raise ValueError('invalid NeoForge dependencies')
+                for entry in entries:
+                    if not isinstance(entry,dict) or not isinstance(entry.get('modId'),str):
+                        raise ValueError('invalid NeoForge dependency identity')
+                    if entry['modId'] not in affected:
+                        continue
+                    kind,mandatory = entry.get('type'),entry.get('mandatory')
+                    if (kind not in (None,'required','optional','incompatible','discouraged')
+                            or (mandatory is not None and type(mandatory) is not bool)
+                            or (kind is None and mandatory is None)
+                            or (kind is not None and mandatory is not None and mandatory!=(kind=='required'))):
+                        raise ValueError('ambiguous NeoForge dependency')
+                    if kind=='required' or mandatory is True:
+                        required.append((entry['modId'],entry.get('versionRange')))
+        for component in selected:
+            for mod in component['mods']:
+                providers[mod['modId']] = {'version':mod['version'],'mod':mod,
+                                           'loader':component.get('modLoader'),
+                                           'loader_version':component.get('loaderVersion'),
+                                           'dependencies':component.get('dependencies',{}).get(mod['modId'],[])}
+        return primary,providers,set(),required
+    except (zipfile.BadZipFile,zlib.error,lzma.LZMAError,EOFError,OSError,
+            NotImplementedError,KeyError,RecursionError) as error:
+        raise ValueError('invalid standalone mod archive metadata') from error
+
+
+def same_nested_provider(expected,candidate):
+    return (expected is not None and expected==candidate
+            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}',expected['version']) is not None)
+
+
+def inspect_suspension(instance,record,root,location='active',enrolling=False,*,reviewed_artifacts=None):
+    """Verify ownership and every active or parked source before taking action."""
+    software = record['runtime']['software']
+    names = STANDALONE_MODS.get(software)
+    if names is None:
+        return None
+    folder = safe(root+'/mods')
+    entries = os.listdir(folder) if os.path.lexists(folder) else []
+    if len(entries)>1024:
+        raise ValueError('too many mod files')
+    receipt = (crossplay_receipt(instance,record,root) if reviewed_artifacts is None else
+               {'artifacts':reviewed_artifacts,'receipt':None,'compatibility':None})
+    hashes = {name:receipt['artifacts'][name] for name in names if receipt and name in receipt['artifacts']}
+    removed,owned_primary,owned_aliases = {},set(),set()
+    for name,identity in names.items():
+        active,parked = safe(folder+'/'+name),suspended_path(root,name)
+        present,stored = os.path.lexists(active),os.path.lexists(parked)
+        if name not in hashes:
+            if present or stored:
+                raise ValueError('unowned standalone cross-play artifact')
+            continue
+        if (present==stored or (location=='active' and stored) or (location=='parked' and present)):
+            raise ValueError('standalone cross-play artifact in unexpected location')
+        data = single_file(parked if stored else active)
+        if hashlib.sha256(data).hexdigest()!=hashes[name]:
+            raise ValueError('standalone cross-play artifact checksum changed')
+        primary,providers,aliases,_ = standalone_mod_metadata(data,software,owned=True)
+        components = providers.keys() | aliases
+        if (identity not in primary or (set(names.values()) & components)!={identity}
+                or primary & removed.keys() or owned_primary & components
+                or owned_aliases & components or aliases & removed.keys()):
+            raise ValueError('ambiguous standalone cross-play identity')
+        for mod,provider in providers.items():
+            removed.setdefault(mod,[]).append(provider)
+        owned_primary.update(primary)
+        owned_aliases.update(aliases)
+    protected = set(names.values()) | owned_primary | owned_aliases
+    retained,retained_primary,required = {},set(),[]
+    affected = (removed.keys() | owned_aliases) if enrolling else set()
+    accepts_dependency = accepts if software=='fabric' else forge_accepts
+    # Both owned parents leave together. Keep all of their nested candidates
+    # for collision checks. Only providers still present after suspension can
+    # satisfy a retained dependency.
+    for name in entries:
+        if name in hashes or not name.lower().endswith('.jar'):
+            continue
+        primary,providers,aliases,dependencies = standalone_mod_metadata(single_file(folder+'/'+name),software,affected=affected)
+        if name=='fabric-api.jar' and receipt and name in receipt['artifacts'] and primary!={'fabric-api'}:
+            raise ValueError('managed Fabric API identity changed')
+        shared = removed.keys() & providers.keys()
+        if (protected & (providers.keys() | aliases) or removed.keys() & aliases
+                or retained_primary & primary & shared
+                or any(not any(same_nested_provider(candidate,providers[mod]) for candidate in removed[mod])
+                       for mod in shared)):
+            raise ValueError('installed mod conflicts with standalone cross-play suspension')
+        for mod in shared:
+            retained.setdefault(mod,[]).append(providers[mod])
+        retained_primary.update(primary & shared)
+        required.extend(dependencies)
+    for mod,rule in required:
+        candidates = retained.get(mod,[])
+        if not candidates or any(
+                provider is None or provider.get('environment') not in (None,'*','server')
+                or not accepts_dependency(rule,provider['version']) for provider in candidates):
+            raise ValueError('installed mod conflicts with standalone cross-play suspension')
+    if not hashes:
+        return None
+    if set(hashes)!=set(names):
+        raise ValueError('incomplete standalone cross-play set')
+    mount = path_mount(root)
+    if mount!=path_mount(folder):
+        raise ValueError('standalone artifact cannot be moved within selected storage')
+    for name in receipt['artifacts']:
+        active = safe(folder+'/'+name)
+        path = active if os.path.lexists(active) else suspended_path(root,name)
+        if path_mount(path)!=mount:
+            raise ValueError('standalone artifact is a separate mount')
+    if reviewed_artifacts is not None:
+        return
+    return {'receipt':receipt['receipt'],'compatibility':receipt['compatibility'],'artifacts':hashes,
+            'context':fabric_context(record) if software=='fabric' else forge_context(record),
+            'storage':record['storage']}
+
+
+def path_mount(path):
+    fd = os.open(safe(path),os.O_PATH|os.O_NOFOLLOW)
+    try:
+        with open('/proc/self/fdinfo/'+str(fd)) as stream:
+            return next(line.split()[1] for line in stream if line.startswith('mnt_id:'))
+    finally:
+        os.close(fd)
+
+
+def sync_directory(path):
+    fd = os.open(safe(path),os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def verify_offline_reuse(instance,record,root,plan):
+    # A standalone instance with Bedrock enabled must be able to use the
+    # restored set through the ordinary local-only path, including old receipts.
+    if plan is None or not record['runtime'].get('bedrock_enabled',False):
+        return
+    import subprocess
+    runtime = record['runtime']
+    receipt_path = INSTANCE_ROOT+'/'+instance+'/crossplay-mods.json'
+    receipt = json.loads(single_file(receipt_path,65536),object_pairs_hook=unique_fields)
+    artifacts = {}
+    for name,digest in receipt['artifacts'].items():
+        project = 'geyser' if name.startswith('Geyser-') else 'floodgate' if name.startswith('floodgate-') else 'fabric-api'
+        artifacts[project] = (name,digest)
+    if hashlib.sha256(single_file(receipt_path,65536)).hexdigest()!=plan['receipt']:
+        raise ValueError('standalone receipt changed')
+    legacy = plan['compatibility'] is None or os.lstat(receipt_path).st_gid!=0
+    mode = 'legacy' if receipt['schema']==1 and legacy else 'local'
+    subprocess.check_call(['/usr/libexec/justvoxel/mjust/managed-crossplay-mods',
+                           runtime['software'],runtime['version'],runtime['loader_version'],
+                           root+'/mods',mode,json.dumps(artifacts)],timeout=150,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
+
+def stage_inventory(inventory,evidence):
+    # Add only the exact snapshot-owned files that were active when reviewed.
+    # Existing entries win so a changed active hash still fails validation.
+    parked = evidence.get('crossplay',{}).get('artifacts',{}) if evidence else {}
+    return {**parked,**inventory}
+
+
+def update_stage_suspension(manifest,inventory,evidence,plan):
+    manifest['inventory'] = stage_inventory(inventory,evidence)
+    if plan is not None:
+        manifest['crossplay'] = plan
+    else:
+        manifest.pop('crossplay',None)
+
+
+def move_suspension(root,plan,parking):
+    import ctypes
+    libc = ctypes.CDLL('libc.so.6',use_errno=True)
+    with_directory = os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+    data_fd = os.open(safe(root),with_directory)
+    try:
+        mods_fd = os.open('mods',with_directory,dir_fd=data_fd)
+        try:
+            if (not os.path.samestat(os.fstat(data_fd),os.lstat(root))
+                    or not os.path.samestat(os.fstat(mods_fd),os.lstat(root+'/mods'))):
+                raise ValueError('standalone storage changed')
+            for name,digest in plan['artifacts'].items():
+                parked = os.path.basename(suspended_path(root,name))
+                source,destination = ((mods_fd,name),(data_fd,parked)) if parking else ((data_fd,parked),(mods_fd,name))
+                source_fd,source_name = source
+                dest_fd,dest_name = destination
+                try:
+                    fd = os.open(source_name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=source_fd)
+                except FileNotFoundError:
+                    # inspect_suspension already verified the destination in an
+                    # earlier interrupted pass. Check it again on the pinned dir.
+                    fd = os.open(dest_name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=dest_fd)
+                    source_fd = None
+                with os.fdopen(fd,'rb') as stream:
+                    info = os.fstat(fd)
+                    observed_fd,observed_name = destination if source_fd is None else source
+                    identity = evidence_identity(info)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=MAX_JAR
+                            or hashlib.sha256(stream.read(MAX_JAR+1)).hexdigest()!=digest
+                            or evidence_identity(os.fstat(fd))!=identity
+                            or evidence_identity(os.stat(observed_name,dir_fd=observed_fd,follow_symlinks=False))!=identity):
+                        raise ValueError('standalone artifact changed while moving')
+                    if source_fd is not None:
+                        os.fsync(fd)
+                        if libc.renameat2(source_fd,os.fsencode(source_name),dest_fd,os.fsencode(dest_name),1)!=0:
+                            raise OSError(ctypes.get_errno(),'standalone artifact move failed')
+                        # Rename can update ctime. Verify the moved inode and
+                        # checksum again against a fresh, stable identity.
+                        moved = evidence_identity(os.fstat(fd))
+                        stream.seek(0)
+                        if (moved[:-1]!=identity[:-1]
+                                or hashlib.sha256(stream.read(MAX_JAR+1)).hexdigest()!=digest
+                                or evidence_identity(os.fstat(fd))!=moved
+                                or evidence_identity(os.stat(dest_name,dir_fd=dest_fd,follow_symlinks=False))!=moved):
+                            raise ValueError('standalone artifact changed while moving')
+                    os.fsync(dest_fd)
+                    os.fsync(source[0])
+        finally:
+            os.close(mods_fd)
+    finally:
+        os.close(data_fd)
+
+
 def validate_backend_evidence(instance, evidence):
     if not re.fullmatch(r'jv-[a-z0-9]{6,12}',instance) or not isinstance(evidence,dict):
         raise ValueError('invalid standalone evidence')
@@ -1286,6 +1692,8 @@ def validate_backend_evidence(instance, evidence):
     paths = backend_paths(profile)
     if evidence.get('id') != instance or not isinstance(evidence.get('files'),dict) or set(evidence['files']) != set(paths['files']):
         raise ValueError('invalid standalone evidence')
+    if 'crossplay' in evidence and (profile=='paper-family' or not isinstance(evidence['crossplay'],dict)):
+        raise ValueError('invalid standalone cross-play evidence')
     return profile
 
 
@@ -1297,7 +1705,10 @@ def backend_context(instance):
     if not root.endswith('/minecraft-instances/'+instance+'/data') or not os.path.isdir(root):
         raise ValueError('wrong storage')
     snapshot = INSTANCE_ROOT+'/'+instance+'/network-before.json'
-    evidence = private_json(snapshot) if os.path.exists(snapshot) else None
+    snapshot_exists = os.path.lexists if record['runtime']['software'] in STANDALONE_MODS else os.path.exists
+    evidence = private_json(snapshot) if snapshot_exists(snapshot) else None
+    if isinstance(evidence,dict) and 'crossplay' in evidence:
+        evidence = json.loads(single_file(snapshot,1024*1024),object_pairs_hook=unique_fields)
     if evidence is not None:
         profile = validate_backend_evidence(instance,evidence)
         if record.get('network_member',False) and backend_profile(record['runtime']['software']) != profile:
@@ -1318,6 +1729,22 @@ def availability_key(instance):
                (INSTANCE_ROOT+'/'+instance+'/network-staging',False))
     config = FPL_CONFIG if profile=='fabric-family' else PCF_CONFIG
     paths = [INSTANCE_ROOT+'/'+instance+'/network-before.json',root+'/'+PORTABLE_NAME,root+'/'+config]
+    receipt = None
+    ownership_paths = set()
+    names = STANDALONE_MODS.get(record['runtime']['software'])
+    if names:
+        receipt = INSTANCE_ROOT+'/'+instance+'/crossplay-mods.json'
+        parked = [suspended_path(root,name) for name in names]
+        paths.extend([receipt,*parked])
+        ownership_paths.update([*parked,*(root+'/mods/'+name for name in names)])
+        if record['runtime']['software']=='fabric':
+            ownership_paths.add(root+'/mods/fabric-api.jar')
+        digest.update(str(os.path.lexists(INSTANCE_ROOT+'/'+instance+'/crossplay-staging')).encode())
+        owner = os.stat(os.path.dirname(receipt))
+        digest.update(str((owner.st_uid,owner.st_gid,owner.st_mode,owner.st_ino)).encode())
+        digest.update(path_mount(root).encode())
+        if os.path.isdir(safe(root+'/mods')):
+            digest.update(path_mount(root+'/mods').encode())
     for folder,jars_only in folders:
         safe(folder)
         digest.update(folder.encode())
@@ -1343,9 +1770,21 @@ def availability_key(instance):
             digest.update(b'absent')
             continue
         info = os.stat(path)
-        digest.update(str((info.st_uid,info.st_gid,info.st_mode,info.st_ino)).encode())
-        data = read(path,MAX_JAR)
+        digest.update(str((info.st_uid,info.st_gid,info.st_mode,info.st_ino,info.st_nlink)).encode())
+        data = read(path,65536 if path==receipt else MAX_JAR)
         digest.update(hashlib.sha256(data).digest())
+        if path in ownership_paths:
+            digest.update(path_mount(path).encode())
+        if path==receipt:
+            import errno
+            for name in ('user.justvoxel.crossplay-compatibility', 'user.justvoxel.crossplay-metadata'):
+                try:
+                    attribute = os.getxattr(path,name,follow_symlinks=False)
+                except OSError as error:
+                    if error.errno not in (errno.ENODATA,errno.EOPNOTSUPP):
+                        raise
+                    attribute = b''
+                digest.update(hashlib.sha256(attribute).digest())
     return digest.hexdigest()
 
 
@@ -1356,17 +1795,25 @@ def backend_availability(instance):
     try:
         record,root,profile,evidence = backend_context(instance)
         if profile == 'paper-family':
-            return 'supported'
+            return {'status':'supported'}
+        expected = evidence.get('crossplay') if evidence else None
+        plan = inspect_suspension(instance,record,root,'parked' if expected else 'active',enrolling=True)
+        if expected and plan!=expected:
+            raise ValueError('standalone ownership changed')
+        if not expected:
+            verify_offline_reuse(instance,record,root,plan)
         if evidence:
             # Existing private publisher evidence and staged bytes remain subject
             # to the same context, hash, dependency and ownership checks as Apply.
             if profile == 'fabric-family':
                 validate_fabric_owned(instance,root,evidence)
-                load_fabric_stage(instance,record,root,evidence,strict_inventory=False)
+                stage = load_fabric_stage(instance,record,root,evidence,strict_inventory=False)
             else:
                 validate_forge_owned(instance,root,evidence)
-                load_forge_stage(instance,record,root,evidence,strict_inventory=False)
-            return 'supported'
+                stage = load_forge_stage(instance,record,root,evidence,strict_inventory=False)
+            if expected and stage.get('crossplay')!=expected:
+                raise ValueError('staged standalone ownership changed')
+            return {'status':'supported'}
         # Identify local conflicts before contacting any provider.
         if profile == 'fabric-family':
             scan_fabric_mods(root)
@@ -1376,12 +1823,15 @@ def backend_availability(instance):
         if profile == 'fabric-family':
             resolve_fabric(record,root)
         else:
-            resolve_forge(record,root)
-        return 'supported'
+            resolve_forge(record,root,availability=True)
+        return {'status':'supported'}
+    except PCFGameUnavailable as error:
+        return {'status':'compatibility-unavailable','installed_minecraft_version':error.game,
+                'latest_advertised_minecraft_version':error.latest}
     except CompatibilityCheckUnavailable:
-        return 'compatibility-check-unavailable'
+        return {'status':'compatibility-check-unavailable'}
     except Exception:
-        return 'compatibility-conflict' if phase=='local' else 'compatibility-unavailable'
+        return {'status':'compatibility-conflict' if phase=='local' else 'compatibility-unavailable'}
 
 
 def backend_preflight(instance, joining=True):
@@ -1389,21 +1839,41 @@ def backend_preflight(instance, joining=True):
     if joining and backend_profile(record['runtime']['software']) != profile:
         raise ValueError('backend snapshot profile mismatch')
     paths = backend_paths(profile)
+    expected = evidence.get('crossplay') if evidence else None
+    crossplay = (inspect_suspension(instance,record,root,'parked' if expected else 'active',enrolling=joining)
+                 if profile!='paper-family' else None)
+    if expected and crossplay!=expected:
+        raise ValueError('standalone ownership changed')
+    if joining and not expected:
+        verify_offline_reuse(instance,record,root,crossplay)
     # Restoration needs only its saved evidence, not publication artifacts.
     if profile == 'fabric-family':
         if joining:
-            prepare_fabric(instance,record,root,evidence)
+            prepare_fabric(instance,record,root,evidence,crossplay)
         elif evidence:
             validate_fabric_owned(instance,root,evidence)
     elif profile == 'forge-family':
         if joining:
-            prepare_forge(instance,record,root,evidence)
+            prepare_forge(instance,record,root,evidence,crossplay)
         elif evidence:
             validate_forge_owned(instance,root,evidence)
     elif joining:
         prepare_backend_profile(profile,root)
     else:
         check_backend_profile(profile,root)
+    if not joining and expected:
+        # A failed leave may need to republish the previous member. Review its
+        # current unrelated mods without requiring staged JAR bytes for restore.
+        path = INSTANCE_ROOT+'/'+instance+'/network-staging/manifest.json'
+        manifest = private_json(path)
+        if manifest.get('crossplay')!=expected:
+            raise ValueError('staged standalone ownership changed')
+        if profile=='fabric-family':
+            inventory,_ = scan_fabric_mods(root,manifest['artifacts'])
+        else:
+            inventory = scan_forge_mods(root,manifest['artifacts'])
+        manifest['inventory'] = stage_inventory(inventory,evidence)
+        atomic(path,json.dumps(manifest).encode())
     for index,name in enumerate(paths['files']):
         path = safe(root+'/'+name)
         if os.path.exists(path):
@@ -1412,20 +1882,237 @@ def backend_preflight(instance, joining=True):
             data = read(INSTANCE_ROOT+'/'+instance+'/network-before/'+str(index),MAX_JAR)
             if hashlib.sha256(data).hexdigest() != evidence['files'][name]:
                 raise ValueError('standalone evidence checksum mismatch')
+    return bool(joining and record.get('network_member',False) and evidence and crossplay and not expected)
 
 
 PORTABLE_NAME = '.justvoxel-network-standalone.json'
 
 
-def restore_portable(root,uid,gid,profile):
+def portable_backend(profile,evidence,blobdir,staged):
     paths = backend_paths(profile)
+    portable = {'schema':1,'configs':{}}
+    if profile == 'fabric-family':
+        portable.update(schema=2,profile=profile,artifacts={name:staged['artifacts'].get(name,{}).get('sha256') for name in FABRIC_ARTIFACTS})
+    if profile == 'forge-family':
+        portable.update(schema=3,profile=profile,artifacts={PCF_FILE:staged['artifacts'][PCF_FILE]['sha256']})
+    if 'crossplay' in evidence:
+        portable.update(schema=4,crossplay=evidence['crossplay']['artifacts'])
+    for name in paths['portable_configs']:
+        hashvalue = evidence['files'][name]
+        if hashvalue is None:
+            portable['configs'][name] = None
+        else:
+            data = read(blobdir+'/'+str(paths['files'].index(name)),256*1024)
+            if hashlib.sha256(data).hexdigest() != hashvalue:
+                raise ValueError('standalone evidence changed')
+            portable['configs'][name] = {'sha256':hashvalue,'data':base64.b64encode(data).decode()}
+    return portable
+
+
+def check_suspended_archive(instance):
+    record,root,profile,evidence = backend_context(instance)
+    names = STANDALONE_MODS.get(record['runtime']['software'])
+    if not record.get('network_member',False) or not names:
+        return []
+    portable_path = safe(root+'/'+PORTABLE_NAME)
+    if not evidence or 'crossplay' not in evidence:
+        if any(os.path.lexists(suspended_path(root,name)) for name in names):
+            raise ValueError('archived cross-play suspension evidence is missing')
+        if os.path.lexists(portable_path):
+            portable = json.loads(single_file(portable_path,2*1024*1024),object_pairs_hook=unique_fields)
+            if not isinstance(portable,dict) or portable.get('schema')==4:
+                raise ValueError('archived cross-play suspension evidence is missing')
+        return []
+    plan = inspect_suspension(instance,record,root,'parked')
+    if plan!=evidence['crossplay']:
+        raise ValueError('archived cross-play suspension cannot be verified')
+    portable = json.loads(single_file(portable_path,2*1024*1024),object_pairs_hook=unique_fields)
+    base = INSTANCE_ROOT+'/'+instance
+    staged = private_json(base+'/network-staging/manifest.json')
+    if staged.get('crossplay')!=plan or portable!=portable_backend(profile,evidence,base+'/network-before',staged):
+        raise ValueError('archived cross-play suspension evidence changed')
+    if profile=='fabric-family':
+        validate_fabric_owned(instance,root,evidence)
+    else:
+        validate_forge_owned(instance,root,evidence)
+    return sorted(plan['artifacts'])
+
+
+def native_export_view(instance, data_path):
+    """Describe a cold standalone export without changing the instance tree."""
+    record,root,profile,evidence = backend_context(instance)
+    software = record['runtime']['software']
+    if root != data_path or software not in STANDALONE_MODS:
+        raise ValueError('wrong native export source')
+    names = STANDALONE_MODS[software]
+    member = record.get('network_member',False)
+    receipt = crossplay_receipt(instance,record,root)
+    hashes = receipt['artifacts'] if receipt else {}
+    if record['runtime'].get('bedrock_enabled',False):
+        platform_name = 'Geyser-Fabric' if software=='fabric' else 'Geyser-NeoForge'
+        single_file(root+'/config/'+platform_name+'/config.yml',65536)
+        single_file(root+'/config/floodgate/key.pem',65536)
+    replacements, moves = {},{}
+    if member:
+        if not evidence or os.path.lexists(ROOT+'/pending.json'):
+            raise ValueError('Network export requires committed membership')
+        state = private_json(ROOT+'/state.json')
+        if not state['config']['enabled'] or instance not in state['config']['members']:
+            raise ValueError('Network membership is unverified')
+        active = inspect_suspension(instance,record,root,'parked')
+        if active != evidence.get('crossplay'):
+            raise ValueError('Network suspension disagrees with standalone ownership')
+        parked = check_suspended_archive(instance)
+        if set(parked) != names.keys() & hashes.keys():
+            raise ValueError('standalone suspension is incomplete')
+        base = INSTANCE_ROOT+'/'+instance
+        staged = private_json(base+'/network-staging/manifest.json')
+        portable = portable_backend(profile,evidence,base+'/network-before',staged)
+        if profile == 'fabric-family':
+            validate_fabric_owned(instance,root,evidence)
+        else:
+            validate_forge_owned(instance,root,evidence)
+        replacements.update(portable['configs'])
+        replacements.update({name:None for name,digest in portable['artifacts'].items() if digest is not None})
+        replacements[PORTABLE_NAME] = None
+        moves = {f'mods/{name}':os.path.basename(suspended_path(root,name)) for name in parked}
+    else:
+        if (evidence or os.path.lexists(root+'/'+PORTABLE_NAME)
+                or any(os.path.lexists(suspended_path(root,name)) for name in names)):
+            raise ValueError('Network recovery is pending')
+    return {'online':member,'replace':replacements,'moves':moves,'artifacts':hashes,
+            'releases':receipt.get('releases',{}) if receipt else {}}
+
+
+def native_mod_import(root, manifest, transaction=None):
+    """Check reviewed executable bytes. Only private transaction staging is writable."""
+    import shutil
+    import subprocess
+    root = safe(root)
+    if transaction is not None:
+        parent = os.lstat(safe(transaction))
+        if ((parent.st_uid,parent.st_gid,parent.st_mode)!=(0,0,stat.S_IFDIR|0o700)
+                or root!=transaction+'/staging-source/justvoxel-migration/server'
+                or not os.path.basename(transaction).startswith('.justvoxel-import-')):
+            raise ValueError('native preparation requires private transaction staging')
+    runtime = manifest['minecraft']
+    software,game,loader = runtime['implementation'],runtime['version'],runtime['loaderVersion']
+    names = STANDALONE_MODS[software]
+    bedrock = manifest.get('bedrock', {})
+    enabled = bedrock.get('enabled', False)
+    if type(enabled) is not bool:
+        raise ValueError('invalid standalone Bedrock preference')
+    if enabled:
+        platform_name = 'Geyser-Fabric' if software=='fabric' else 'Geyser-NeoForge'
+        single_file(root+'/config/'+platform_name+'/config.yml',65536)
+        single_file(root+'/config/floodgate/key.pem',65536)
+    single_file(root+'/server.properties',1024*1024)
+    hashes = bedrock.get('managedArtifacts',{})
+    if type(hashes) is not dict:
+        raise ValueError('invalid native mod checksums')
+    allowed = set(names) | ({'fabric-api.jar'} if software=='fabric' else set())
+    expected = allowed if enabled else set(hashes)
+    if not enabled and expected - (allowed - names.keys()):
+        raise ValueError('disabled cross-play has active managed binaries')
     path = safe(root+'/'+PORTABLE_NAME)
-    if not os.path.exists(path):
-        return
-    evidence = json.loads(read(path,2*1024*1024))
-    expected_schema = {'paper-family':1,'fabric-family':2,'forge-family':3}[profile]
-    if evidence.get('schema') != expected_schema or set(evidence.get('configs',{})) != set(paths['portable_configs']):
-        raise ValueError('invalid portable standalone evidence')
+    portable = None
+    if os.path.lexists(path):
+        portable = json.loads(single_file(path,2*1024*1024),object_pairs_hook=unique_fields)
+        profile = backend_profile(software)
+        if portable.get('schema') == 4:
+            if (not enabled or set(portable)!={'schema','profile','configs','artifacts','crossplay'}
+                    or portable.get('profile')!=profile or set(portable['crossplay'])!=set(names)):
+                raise ValueError('invalid portable suspension')
+            if any(name in hashes and hashes[name]!=digest for name,digest in portable['crossplay'].items()):
+                raise ValueError('conflicting portable checksums')
+            hashes = dict(hashes,**portable['crossplay'])
+        elif portable.get('schema') != (2 if software=='fabric' else 3):
+            raise ValueError('invalid portable profile')
+        if portable.get('profile')!=profile:
+            raise ValueError('invalid portable profile')
+        decode_portable_configs(portable,backend_paths(profile))
+        if software=='fabric':
+            validate_portable_fabric(root,portable['artifacts'])
+        else:
+            validate_portable_forge(root,portable['artifacts'])
+        for relative,digest in portable['artifacts'].items():
+            artifact = safe(root+'/'+relative)
+            if os.path.lexists(artifact) and (
+                    digest is None or hashlib.sha256(single_file(artifact)).hexdigest()!=digest):
+                raise ValueError('portable forwarding artifact changed')
+    else:
+        forwarding_files = FABRIC_ARTIFACTS if software=='fabric' else [PCF_FILE]
+        if any(os.path.lexists(safe(root+'/'+name)) for name in forwarding_files):
+            raise ValueError('native standalone data contains an unverified forwarding artifact')
+    parked = portable and portable['schema']==4
+    artifacts = {}
+    for name in expected:
+        artifact = suspended_path(root,name) if parked and name in names else safe(root+'/mods/'+name)
+        data = single_file(artifact)
+        digest = hashlib.sha256(data).hexdigest()
+        if name in hashes and hashes[name]!=digest:
+            raise ValueError('native managed artifact changed')
+        artifacts[name] = digest
+    if hashes.keys()-artifacts.keys() or any(os.path.lexists(suspended_path(root,name)) for name in names if not parked):
+        raise ValueError('unexpected native mod evidence')
+    record = {'runtime':{'software':software,'version':game,'loader_version':loader},'storage':{}}
+    if artifacts or portable:
+        inspect_suspension(None,record,root,'parked' if parked else 'active',reviewed_artifacts=artifacts)
+    if 'fabric-api.jar' in artifacts:
+        _,api_components = jar_descriptors(single_file(root+'/mods/fabric-api.jar'),strict=True)
+        for name in os.listdir(safe(root+'/mods')):
+            if name in artifacts or not name.lower().endswith('.jar'):
+                continue
+            if portable and portable['artifacts'].get('mods/'+name) is not None:
+                continue
+            _,providers,aliases,_ = standalone_mod_metadata(single_file(root+'/mods/'+name),software)
+            if 'fabric-api' in providers or 'fabric-api' in aliases:
+                raise ValueError('duplicate Fabric API provider')
+            if (api_components.keys() & aliases or any(not same_nested_provider(api_components[identity],providers[identity])
+                    for identity in api_components.keys() & providers.keys())):
+                raise ValueError('conflicting Fabric API dependency provider')
+    if artifacts:
+        projects = {'geyser' if name.startswith('Geyser-') else names.get(name,'fabric-api'):
+                    (name,digest) for name,digest in artifacts.items()}
+        with tempfile.TemporaryDirectory() as scratch:
+            for name in artifacts:
+                source = suspended_path(root,name) if parked and name in names else safe(root+'/mods/'+name)
+                shutil.copyfile(source,scratch+'/'+name)
+            mode = 'native-local' if transaction is None else 'native-publisher'
+            args = ['/usr/libexec/justvoxel/mjust/managed-crossplay-mods',software,game,loader,scratch,mode,
+                    json.dumps(projects)]
+            if transaction is not None:
+                # The publisher lookup uses only an optional Geyser build hint.
+                # Resolve the other components directly by their local hashes.
+                hints = bedrock.get('releaseHints',{})
+                geyser = hints.get('geyser',{}) if isinstance(hints,dict) else {}
+                version = geyser.get('version') if isinstance(geyser,dict) else None
+                build = geyser.get('build') if isinstance(geyser,dict) else None
+                hint = {}
+                if (isinstance(version,str) and len(version)<=64
+                        and re.fullmatch(r'[0-9]+(?:\.[0-9]+)*(?:-SNAPSHOT)?',version)
+                        and type(build) is int and 0<build<2**31):
+                    hint['geyser'] = {'version':version,'build':build}
+                args.append(json.dumps(hint))
+            verified = subprocess.check_output(args,timeout=155)
+    else:
+        verified = b'{}'
+    if transaction is not None:
+        if parked:
+            for name in names:
+                # Staging is private and active path collisions were checked above.
+                os.rename(suspended_path(root,name),safe(root+'/mods/'+name))
+            portable.pop('crossplay')
+            portable['schema'] = 2 if software=='fabric' else 3
+            atomic(path,json.dumps(portable).encode())
+        if portable:
+            restore_portable(root,0,0,backend_profile(software))
+    return {'artifacts':artifacts,'publishers':json.loads(verified or b'{}')}
+
+
+def decode_portable_configs(evidence, paths):
+    if set(evidence.get('configs',{})) != set(paths['portable_configs']):
+        raise ValueError('invalid portable standalone configuration')
     decoded = {}
     for name,entry in evidence['configs'].items():
         if entry is None:
@@ -1435,6 +2122,34 @@ def restore_portable(root,uid,gid,profile):
             if len(data)>256*1024 or hashlib.sha256(data).hexdigest() != entry['sha256']:
                 raise ValueError('invalid portable standalone checksum')
             decoded[name] = data
+    return decoded
+
+
+def restore_portable(root,uid,gid,profile,instance=None,record=None):
+    paths = backend_paths(profile)
+    path = safe(root+'/'+PORTABLE_NAME)
+    if not os.path.exists(path):
+        return
+    evidence = json.loads(read(path,2*1024*1024))
+    expected_schema = {'paper-family':1,'fabric-family':2,'forge-family':3}[profile]
+    crossplay = None
+    if evidence.get('schema') == 4 and expected_schema in (2,3):
+        evidence = json.loads(single_file(path,2*1024*1024),object_pairs_hook=unique_fields)
+        if instance is None or set(evidence)!={'schema','profile','configs','artifacts','crossplay'}:
+            raise ValueError('invalid portable cross-play evidence')
+        # The archive supplies bytes and checksums. Authority comes from the
+        # destination's existing private receipt, including any runtime binding.
+        crossplay = inspect_suspension(instance,record,root,'either')
+        if crossplay is None or evidence['crossplay']!=crossplay['artifacts']:
+            raise ValueError('portable standalone cross-play lacks trusted local ownership')
+        expected_schema = 4
+    elif record and any(os.path.lexists(suspended_path(root,name))
+                        for name in STANDALONE_MODS.get(record['runtime']['software'],{})):
+        raise ValueError('standalone cross-play has no portable suspension evidence')
+    if (evidence.get('schema') != expected_schema or ('crossplay' in evidence and crossplay is None)
+            or set(evidence.get('configs',{})) != set(paths['portable_configs'])):
+        raise ValueError('invalid portable standalone evidence')
+    decoded = decode_portable_configs(evidence,paths)
     if profile == 'fabric-family':
         if evidence.get('profile') != profile:
             raise ValueError('invalid portable profile')
@@ -1443,6 +2158,10 @@ def restore_portable(root,uid,gid,profile):
         if evidence.get('profile') != profile:
             raise ValueError('invalid portable profile')
         validate_portable_forge(root,evidence.get('artifacts'))
+    if crossplay:
+        move_suspension(root,crossplay,parking=False)
+        if inspect_suspension(instance,record,root,'active')!=crossplay:
+            raise ValueError('restored standalone cross-play changed')
     # Destination paths are fixed, relative to the validated selected data root.
     # No identity, host path, runtime settings or whitelist is imported here.
     for name,data in decoded.items():
@@ -1452,6 +2171,8 @@ def restore_portable(root,uid,gid,profile):
                 if not stat.S_ISREG(os.stat(target).st_mode):
                     raise ValueError('invalid portable target')
                 os.unlink(target)
+                if crossplay:
+                    sync_directory(os.path.dirname(target))
         else:
             safe(os.path.dirname(target))
             os.makedirs(os.path.dirname(target),mode=0o755,exist_ok=True)
@@ -1462,12 +2183,15 @@ def restore_portable(root,uid,gid,profile):
         for name,digest in evidence['artifacts'].items():
             if digest is not None and os.path.exists(root+'/'+name):
                 os.unlink(safe(root+'/'+name))
+                if crossplay:
+                    sync_directory(root+'/mods')
     os.unlink(path)
     sync = os.open(root,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(sync)
     finally:
         os.close(sync)
+    return bool(crossplay)
 
 
 def remove_paper_patch(root):
@@ -1478,7 +2202,42 @@ def remove_paper_patch(root):
         os.unlink(patch)
 
 
-def backend(instance, publishing=False):
+def rollback_historical_suspension(instance):
+    record,root,profile,evidence = backend_context(instance)
+    if (not os.path.lexists(ROOT+'/pending.json') or not record.get('network_member',False)
+            or not evidence or record['runtime']['software'] not in STANDALONE_MODS):
+        raise ValueError('historical suspension rollback lacks evidence')
+    saved = evidence.get('crossplay')
+    plan = inspect_suspension(instance,record,root,'either' if saved else 'active')
+    load_stage = load_fabric_stage if profile=='fabric-family' else load_forge_stage
+    staged = load_stage(instance,record,root,evidence)
+    if (not plan or (saved is not None and saved!=plan)
+            or staged.get('crossplay') not in (plan,None) or (saved and not staged.get('crossplay'))):
+        raise ValueError('historical suspension ownership changed')
+    base = INSTANCE_ROOT+'/'+instance
+    historical = {key:value for key,value in evidence.items() if key!='crossplay'}
+    before = portable_backend(profile,historical,base+'/network-before',staged)
+    after = portable_backend(profile,{**historical,'crossplay':plan},base+'/network-before',staged)
+    portable = root+'/'+PORTABLE_NAME
+    if json.loads(single_file(portable,2*1024*1024),object_pairs_hook=unique_fields) not in (before,after):
+        raise ValueError('historical portable evidence changed')
+    if saved:
+        move_suspension(root,plan,parking=False)
+        if inspect_suspension(instance,record,root,'active')!=plan:
+            raise ValueError('historical standalone cross-play changed')
+    state = private_json(ROOT+'/state.json')
+    if instance not in state['config']['members']:
+        raise ValueError('invalid membership')
+    publish_profile = publish_fabric if profile=='fabric-family' else publish_forge
+    publish_profile(instance,record,root,historical,state)
+    atomic(portable,json.dumps(before).encode())
+    if saved:
+        atomic(base+'/network-before.json',json.dumps(historical).encode())
+    if staged.pop('crossplay',None) is not None:
+        atomic(base+'/network-staging/manifest.json',json.dumps(staged).encode())
+
+
+def backend(instance, publishing=False, rollback=False):
     record,root,profile,evidence = backend_context(instance)
     paths = backend_paths(profile)
     backend_files = paths['files']
@@ -1486,21 +2245,47 @@ def backend(instance, publishing=False):
     snapshot = INSTANCE_ROOT+'/'+instance+'/network-before.json'
     blobdir = INSTANCE_ROOT+'/'+instance+'/network-before'
     member = record.get('network_member',False)
+    crossplay = evidence.get('crossplay') if evidence else None
+    historical_rollback = rollback and member and not crossplay and record['runtime']['software'] in STANDALONE_MODS
+    plan = None
+    if (member or crossplay) and profile!='paper-family':
+        location = 'either' if crossplay and (publishing or not member) else 'parked' if crossplay else 'active'
+        plan = inspect_suspension(instance,record,root,location,enrolling=member and not historical_rollback)
+        if crossplay and crossplay!=plan:
+            raise ValueError('standalone ownership changed')
+        if member and plan and not crossplay and not publishing:
+            raise ValueError('apply Network configuration to suspend standalone cross-play')
+    staged = None
     if member and profile == 'fabric-family':
         # Validate before even portable restoration or other data publication.
-        load_fabric_stage(instance,record,root,evidence,strict_inventory=publishing)
+        staged = load_fabric_stage(instance,record,root,evidence,strict_inventory=publishing)
     if member and profile == 'forge-family':
-        load_forge_stage(instance,record,root,evidence,strict_inventory=publishing)
+        staged = load_forge_stage(instance,record,root,evidence,strict_inventory=publishing)
+    if historical_rollback and plan:
+        # Older journals may predate the historical-transition entry.
+        # Preserve an existing active set if publication never parked it.
+        if not evidence or staged.get('crossplay') not in (None,plan):
+            raise ValueError('historical suspension rollback lacks evidence')
+        plan = None
+    elif staged is not None and staged.get('crossplay')!=plan:
+        raise ValueError('standalone cross-play changed after Network preflight')
+    portable_restored = False
     if not os.path.exists(snapshot):
-        restore_portable(root,uid,gid,profile)
+        if not member and not os.path.lexists(safe(root+'/'+PORTABLE_NAME)):
+            names = STANDALONE_MODS.get(record['runtime']['software'],{})
+            if any(os.path.lexists(suspended_path(root,name)) for name in names):
+                raise ValueError('standalone cross-play recovery evidence is missing')
+        portable_restored = restore_portable(root,uid,gid,profile,instance,record)
     if profile == 'fabric-family' and evidence is not None and not member:
         validate_fabric_owned(instance,root,evidence)
     if profile == 'forge-family' and evidence is not None and not member:
         validate_forge_owned(instance,root,evidence)
     if not member:
         if os.path.exists(snapshot):
-            evidence = private_json(snapshot)
-            validate_backend_evidence(instance,evidence)
+            if crossplay:
+                move_suspension(root,crossplay,parking=False)
+                if inspect_suspension(instance,record,root,'active')!=crossplay:
+                    raise ValueError('restored standalone cross-play changed')
             for name,hashvalue in evidence['files'].items():
                 target = safe(root+'/'+name)
                 if hashvalue is None:
@@ -1508,6 +2293,8 @@ def backend(instance, publishing=False):
                         if not stat.S_ISREG(os.stat(target).st_mode):
                             raise ValueError('not a file')
                         os.unlink(target)
+                        if crossplay:
+                            sync_directory(os.path.dirname(target))
                 else:
                     data = read(blobdir+'/'+str(backend_files.index(name)),MAX_JAR)
                     if hashlib.sha256(data).hexdigest() != hashvalue:
@@ -1515,11 +2302,17 @@ def backend(instance, publishing=False):
                     safe(os.path.dirname(target))
                     os.makedirs(os.path.dirname(target),mode=0o755,exist_ok=True)
                     atomic(target,data,uid,gid,0o600 if name.endswith('key.pem') else 0o644)
+            if crossplay and os.path.lexists(ROOT+'/pending.json'):
+                # This snapshot still authorizes rollback to membership, even
+                # after all standalone files have been restored on disk.
+                return
             portable = safe(root+'/'+PORTABLE_NAME)
             if os.path.exists(portable):
                 if not stat.S_ISREG(os.stat(portable).st_mode):
                     raise ValueError('invalid portable evidence')
                 os.unlink(portable)
+                if crossplay:
+                    sync_directory(root)
             os.unlink(snapshot)
             sync = os.open(INSTANCE_ROOT+'/'+instance,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -1537,7 +2330,7 @@ def backend(instance, publishing=False):
                     raise ValueError('unsafe standalone snapshot file')
                 os.unlink(path)
             os.rmdir(blobdir)
-        return
+        return bool(crossplay) or portable_restored
     if not publishing:
         check()
     state = private_json(ROOT+'/state.json')
@@ -1557,29 +2350,22 @@ def backend(instance, publishing=False):
                 evidence['files'][name] = hashlib.sha256(data).hexdigest()
             else:
                 evidence['files'][name] = None
+        if plan:
+            evidence['crossplay'] = plan
+        atomic(snapshot,json.dumps(evidence).encode())
+    elif plan and not crossplay:
+        evidence['crossplay'] = plan
         atomic(snapshot,json.dumps(evidence).encode())
     # Backups/exports carry bounded standalone configuration evidence. A restored
     # member can join this network; an imported standalone server can restore its
     # original proxy/identity settings without copying appliance state or IDs.
     evidence = private_json(snapshot)
     validate_backend_evidence(instance,evidence)
-    portable = {'schema':1,'configs':{}}
-    if profile == 'fabric-family':
-        staged = load_fabric_stage(instance,record,root,evidence,strict_inventory=publishing)
-        portable.update(schema=2,profile=profile,artifacts={name:staged['artifacts'].get(name,{}).get('sha256') for name in FABRIC_ARTIFACTS})
-    if profile == 'forge-family':
-        staged = load_forge_stage(instance,record,root,evidence,strict_inventory=publishing)
-        portable.update(schema=3,profile=profile,artifacts={PCF_FILE:staged['artifacts'][PCF_FILE]['sha256']})
-    for name in paths['portable_configs']:
-        hashvalue = evidence['files'][name]
-        if hashvalue is None:
-            portable['configs'][name] = None
-        else:
-            data = read(blobdir+'/'+str(backend_files.index(name)),256*1024)
-            if hashlib.sha256(data).hexdigest() != hashvalue:
-                raise ValueError('standalone evidence changed')
-            portable['configs'][name] = {'sha256':hashvalue,'data':base64.b64encode(data).decode()}
-    atomic(root+'/'+PORTABLE_NAME,json.dumps(portable).encode())
+    atomic(root+'/'+PORTABLE_NAME,json.dumps(portable_backend(profile,evidence,blobdir,staged)).encode())
+    if plan and publishing:
+        move_suspension(root,plan,parking=True)
+        if inspect_suspension(instance,record,root,'parked')!=plan:
+            raise ValueError('suspended standalone cross-play changed')
     if profile == 'fabric-family':
         publish_fabric(instance,record,root,evidence,state,strict_inventory=publishing)
     elif profile == 'forge-family':
@@ -1718,6 +2504,17 @@ def retire_backend_stage(instance, apply=False, resume=False):
         artifacts = manifest['artifacts']
         if not isinstance(artifacts,dict):
             raise ValueError('invalid staging artifacts')
+        if 'crossplay' in manifest:
+            plan = manifest['crossplay']
+            names = STANDALONE_MODS.get(context['software'])
+            if (names is None or set(plan)!={'receipt','compatibility','artifacts','context','storage'}
+                    or plan['context']!=context or set(plan['artifacts'])!=set(names)
+                    or plan['storage']['data_path']!=context['data_path']
+                    or not re.fullmatch('[a-f0-9]{64}',plan['receipt'])
+                    or (plan['compatibility'] is not None and not re.fullmatch('[a-f0-9]{64}',plan['compatibility']))
+                    or any(not re.fullmatch('[a-f0-9]{64}',digest) for digest in plan['artifacts'].values())):
+                raise ValueError('invalid staged standalone ownership')
+            fields.add('crossplay')
         if profile=='fabric-family':
             if (set(manifest)!=fields|{'fabric_loader'} or set(context)!=common|{'java'}
                     or context['java'] not in ('21.0','25.0') or not manifest['fabric_loader']
@@ -1809,11 +2606,58 @@ def main():
     elif len(sys.argv) == 3 and sys.argv[1] == 'backend-availability-key':
         print(availability_key(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == 'backend-availability':
-        print(json.dumps({'status':backend_availability(sys.argv[2])}))
+        print(json.dumps(backend_availability(sys.argv[2])))
+    elif len(sys.argv) == 3 and sys.argv[1] == 'backend-suspension-check':
+        print(json.dumps(check_suspended_archive(sys.argv[2])))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'native-export-view':
+        print(json.dumps(native_export_view(*sys.argv[2:])))
+    elif len(sys.argv) in (3,4) and sys.argv[1] == 'native-mod-import':
+        try:
+            limit = int(os.environ.get('JV_MIGRATION_MAX_MANIFEST_BYTES', str(1024*1024)))
+            if limit <= 0:
+                raise ValueError('invalid limit')
+            with os.fdopen(3, 'rb') as manifest_input:
+                raw = manifest_input.read(limit + 1)
+            if len(raw) > limit:
+                print('ERROR: Native migration manifest exceeds its size limit.', file=sys.stderr)
+                sys.exit(1)
+            def invalid_constant(_):
+                raise ValueError('invalid manifest number')
+
+            manifest = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+            if not isinstance(manifest, dict):
+                raise ValueError('invalid manifest')
+        except (OSError, ValueError, OverflowError, RecursionError):
+            print('ERROR: Invalid native migration manifest input.', file=sys.stderr)
+            sys.exit(1)
+        try:
+            result = native_mod_import(sys.argv[2],manifest,sys.argv[3] if len(sys.argv)==4 else None)
+        except ValueError as error:
+            # Fixed diagnostic text only, never filenames or descriptor values.
+            reasons = {
+                'installed mod conflicts with standalone cross-play suspension': 'standalone cross-play suspension conflict',
+                'ambiguous standalone cross-play identity': 'invalid standalone cross-play mod identity',
+            }
+            reason = reasons.get(str(error))
+            if reason is None:
+                raise
+            print('ERROR: Native migration: ' + reason + '.', file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(result))
     elif len(sys.argv) == 4 and sys.argv[1] == 'backend-preflight' and sys.argv[3] in ['member','standalone']:
-        backend_preflight(sys.argv[2],joining=sys.argv[3] == 'member')
-    elif len(sys.argv) == 3 and sys.argv[1] in ['backend','backend-publish']:
-        backend(sys.argv[2],publishing=sys.argv[1] == 'backend-publish')
+        if backend_preflight(sys.argv[2],joining=sys.argv[3] == 'member'):
+            print('historical-suspension')
+    elif len(sys.argv) == 3 and sys.argv[1] == 'backend-finalize':
+        record,_,_,evidence = backend_context(sys.argv[2])
+        if not record.get('network_member',False) and evidence and 'crossplay' in evidence:
+            if os.path.lexists(ROOT+'/pending.json'):
+                raise ValueError('Network recovery is pending')
+            backend(sys.argv[2],publishing=True)
+    elif len(sys.argv) == 3 and sys.argv[1] == 'backend-rollback-historical-suspension':
+        rollback_historical_suspension(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ['backend','backend-publish','backend-rollback']:
+        if backend(sys.argv[2],publishing=sys.argv[1]!='backend',rollback=sys.argv[1]=='backend-rollback'):
+            print('standalone-crossplay-restored')
     else:
         raise ValueError('invalid operation')
 

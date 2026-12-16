@@ -66,11 +66,12 @@ type minecraftNetworkFile struct {
 	Existed bool   `json:"existed"`
 }
 type minecraftNetworkJournal struct {
-	Schema  int                      `json:"schema"`
-	Before  minecraftNetworkState    `json:"before"`
-	After   minecraftNetworkState    `json:"after"`
-	Files   []minecraftNetworkFile   `json:"files"`
-	Changes []instanceFirewallChange `json:"changes"`
+	Schema                int                      `json:"schema"`
+	Before                minecraftNetworkState    `json:"before"`
+	After                 minecraftNetworkState    `json:"after"`
+	Files                 []minecraftNetworkFile   `json:"files"`
+	Changes               []instanceFirewallChange `json:"changes"`
+	HistoricalSuspensions []string                 `json:"historical_suspensions,omitempty"`
 }
 
 var networkUUIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
@@ -409,6 +410,10 @@ func (s *server) minecraftNetworkStatus(w http.ResponseWriter, r *http.Request) 
 				member["eligible"] = compatibility.Status == "supported"
 				member["compatibility_status"] = compatibility.Status
 				member["compatibility_reason"] = compatibility.Reason
+				if compatibility.LatestAdvertisedMinecraftVersion != "" {
+					member["installed_minecraft_version"] = compatibility.InstalledMinecraftVersion
+					member["latest_advertised_minecraft_version"] = compatibility.LatestAdvertisedMinecraftVersion
+				}
 			}
 			members[index] = member
 		}(index, record)

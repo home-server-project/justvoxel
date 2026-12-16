@@ -134,7 +134,12 @@ func (a *App) resolveSetupRuntime(ctx context.Context, session string, draft *se
 		if required == "" || status.ImageTag != required {
 			return errors.New(uiText("ui.4f91c4c63533"))
 		}
-		if draft.Minecraft.ServerType != "spigot" && draft.Minecraft.ServerType != "pufferfish" && draft.Minecraft.ServerType != "leaf" && !regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,3}$`).MatchString(status.LoaderVersion) {
+		loaderPattern := `^[0-9]+(\.[0-9]+){1,3}$`
+		if draft.Minecraft.ServerType == "fabric" || draft.Minecraft.ServerType == "neoforge" {
+			loaderPattern = `^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$`
+		}
+		if draft.Minecraft.ServerType != "spigot" && draft.Minecraft.ServerType != "pufferfish" && draft.Minecraft.ServerType != "leaf" &&
+			(len(status.LoaderVersion) > 64 || !regexp.MustCompile(loaderPattern).MatchString(status.LoaderVersion)) {
 			return errors.New(uiText("ui.e100c7053df0"))
 		}
 		if (draft.Minecraft.ServerType == "pufferfish" || draft.Minecraft.ServerType == "leaf") && status.LoaderVersion != "" {

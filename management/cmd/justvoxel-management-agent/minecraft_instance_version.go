@@ -15,8 +15,10 @@ import (
 type reviewedMigrationInstanceKey struct{}
 
 type reviewedMigrationInstance struct {
-	id        string
-	preflight bool
+	id                string
+	preflight         bool
+	transaction       string
+	crossplayVerified bool
 }
 
 type instanceVersionKey struct{}
@@ -125,6 +127,12 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "instance-version-migration-rollback" {
+		if len(args) != 3 {
+			return errInstanceID
+		}
+		return b.rollbackMigrationPublication(ctx, previous, args[2])
+	}
 	if args[0] == "instance-version-preference-publish" {
 		if len(args) != 6 {
 			return errInstanceID
@@ -189,7 +197,25 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 			if args[2] != previous.Runtime.Software || args[3] != previous.Runtime.ImageTag || args[6] != previous.Runtime.ImageDigest || args[5] != "pinned" || next.Runtime.VersionPolicy != "pinned" || args[4] != next.Runtime.Version {
 				return errInstanceRecovery
 			}
-			ctx = context.WithValue(ctx, reviewedMigrationInstanceKey{}, reviewedMigrationInstance{id: id, preflight: preflight})
+			review := reviewedMigrationInstance{id: id, preflight: preflight, transaction: args[8]}
+			if !next.Runtime.PreserveContent &&
+				(next.Runtime.Software == "fabric" || next.Runtime.Software == "neoforge") {
+				dataPath := next.Storage.DataPath
+				mode := "native-live-verify"
+				if preflight {
+					mode = "native-verify"
+					dataPath = filepath.Join(review.transaction, "staged-server")
+				}
+				dir, _, _ := b.paths(id)
+				_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership",
+					mode, next.Runtime.Software, dataPath, filepath.Join(dir, "crossplay-mods.json"),
+					review.transaction, next.Runtime.Version, next.Runtime.LoaderVersion, strconv.FormatBool(next.Runtime.BedrockEnabled))
+				if err != nil {
+					return instanceRuntimeFailure("The reviewed native cross-play artifacts could not be verified.")
+				}
+				review.crossplayVerified = true
+			}
+			ctx = context.WithValue(ctx, reviewedMigrationInstanceKey{}, review)
 		} else {
 			next.Runtime.PreserveContent = previous.Runtime.SwitchCloneExclusions || os.Getenv("JUSTVOXEL_SWITCH_PRESERVE_CONTENT") == "yes"
 		}

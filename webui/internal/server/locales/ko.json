@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "이 업데이트는 버전 작업 공간에서 적용할 수 없습니다.",
   "version.status.network_floodgate_update": "네트워크에 연결된 이 서버에 Floodgate 업데이트가 있습니다.",
   "version.status.minecraft_current": "Minecraft {installed}은(는) 최신 상태입니다.",
+  "network.compatibility_versions": "설치된 버전: {installed} · Velocity와 호환되는 최신 버전: {latest}",
   "runtime.stop_unverified": "서버가 중지되었는지 확인할 수 없습니다.",
   "runtime.stop_review_again": "중지 확인이 만료되었거나 현재 요청과 일치하지 않습니다. 중지 작업을 다시 검토하세요.",
   "runtime.stop_before_keep": "현재 컨테이너를 확인할 수 없습니다. 현재 버전을 유지하기 전에 서버를 중지하세요.",

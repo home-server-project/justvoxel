@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
@@ -9,8 +11,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -91,6 +95,19 @@ func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]t
 	default:
 		return nil, errors.New("Invalid runtime mod ownership evidence")
 	}
+	if bytes.HasPrefix(raw, []byte("\n\t")) {
+		record, err := instanceRuntimes.readRecord(server.InstanceID)
+		if err != nil || record.Storage.DataPath != dataPath || record.Runtime.Software != server.ServerType {
+			return nil, errors.New("Imported runtime mod ownership binding could not be verified")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		evidence, err := instanceRuntimes.command(ctx, matrixCrossplayOwnershipHelper, "metadata", server.ServerType,
+			dataPath, filepath.Join(directory, "crossplay-mods.json"), "", record.Runtime.Version, record.Runtime.LoaderVersion)
+		if err != nil || string(bytes.TrimSpace(evidence)) != instanceHash(raw) {
+			return nil, errors.New("Imported runtime mod ownership binding could not be verified")
+		}
+	}
 	names := make([]string, 0, len(manifest.Artifacts))
 	for name, expected := range manifest.Artifacts {
 		if !safePluginFilename(name) || len(expected) != 64 || strings.Trim(expected, "0123456789abcdef") != "" {
@@ -99,12 +116,19 @@ func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]t
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	suspended, err := suspendedRuntimeMods(server.InstanceID, directory, dataPath, names)
+	if err != nil {
+		return nil, &runtimeModArtifactError{err, names}
+	}
 	root, err := openContentDirectory(dataPath, "mods")
 	if err != nil {
 		return nil, &runtimeModArtifactError{err, names}
 	}
 	defer root.Close()
 	for _, name := range names {
+		if slices.Contains(suspended, name) {
+			continue
+		}
 		jar, err := openPluginAt(root, name)
 		if err != nil {
 			return nil, &runtimeModArtifactError{errors.New("Runtime-owned mod missing or unsafe"), names}
@@ -124,4 +148,34 @@ func runtimeOwnedModComponents(server pluginServerContext, dataPath string) ([]t
 		out = append(out, trustedModComponent{Filename: name, SHA512: hash, Size: n, IDs: ids})
 	}
 	return out, nil
+}
+
+// Dependency and installed-content inventory use active mods only. Network's
+// verifier still checks every suspended file and its private ownership evidence.
+func suspendedRuntimeMods(id, directory, dataPath string, names []string) ([]string, error) {
+	if _, err := os.Lstat(filepath.Join(directory, "network-before.json")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	record, err := instanceRuntimes.readRecord(id)
+	if err != nil || record.Storage.DataPath != dataPath {
+		return nil, errors.New("Network mod storage binding could not be verified")
+	}
+	if !record.NetworkMember {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	out, err := instanceRuntimes.command(ctx, minecraftNetworkHelper, "backend-suspension-check", id)
+	var suspended []string
+	if err != nil || len(out) > 256 || instanceDecode(out, &suspended) != nil || (len(suspended) != 0 && len(suspended) != 2) {
+		return nil, errors.New("Network mod suspension could not be verified")
+	}
+	for _, name := range suspended {
+		if name == "fabric-api.jar" || !slices.Contains(names, name) {
+			return nil, errors.New("Network mod suspension does not match runtime ownership")
+		}
+	}
+	return suspended, nil
 }

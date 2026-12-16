@@ -74,6 +74,7 @@
   "version.status.update_unsupported": "これらの更新は「バージョン」ワークスペースから適用できません。",
   "version.status.network_floodgate_update": "ネットワーク内のこのサーバーで Floodgate の更新が利用可能です。",
   "version.status.minecraft_current": "Minecraft {installed} は最新です。",
+  "network.compatibility_versions": "インストール済み：{installed} · Velocity 対応の最新バージョン：{latest}",
   "runtime.stop_unverified": "サーバーが停止したことを確認できませんでした。",
   "runtime.stop_review_again": "停止の確認が期限切れか、現在の操作と一致しません。停止操作をもう一度確認してください。",
   "runtime.stop_before_keep": "現在のコンテナを確認できませんでした。現在のバージョンを維持する前に、サーバーを停止してください。",

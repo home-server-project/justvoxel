@@ -90,6 +90,8 @@ done
 # Exercise actual import ownership selection independently of host transport.
 selected='{"geyserEnabled":true,"geyserAuthType":"floodgate","floodgateEnabled":true,"pluginJars":["old-geyser.jar","old-floodgate.jar"]}'
 source_bedrock_manifest=''
+native_mod_crossplay=false
+BEDROCK_PORT=19132
 native_software=paper
 native_loader=''
 source_version=1.21.1
@@ -118,7 +120,7 @@ if (( EUID != 0 )); then
     }
 fi
 source "${repo_root}/mjust/libexec/migration-common.sh"
-source <(sed -n '/^source_geyser=/,/^# The destination/p' "${repo_root}/mjust/libexec/migration-import-plan-destination.sh" | sed '$d')
+source <(sed -n '/^source_geyser=/,/^# Restore destination-owned/p' "${repo_root}/mjust/libexec/migration-import-plan-destination.sh" | sed '$d')
 [[ ${BEDROCK_ENABLED} == yes && ${BEDROCK_MANAGED_PLUGINS} == yes ]]
 jq -e --arg id "${JV_INSTANCE_ID}" '.instance_id == $id and .game_mode == "survival" and .whitelist == true' "${transaction}/portable.json" >/dev/null
 if (( EUID != 0 )); then
