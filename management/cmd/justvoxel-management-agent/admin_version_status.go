@@ -151,7 +151,11 @@ func (s *server) adminSetupVersionPreview(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "Invalid server type")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if bedrock == "yes" && (serverType == "fabric" || serverType == "neoforge") {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	output, err := runSetupVersionPreview(ctx, policy, version, bedrock, serverType)
 	if err != nil {

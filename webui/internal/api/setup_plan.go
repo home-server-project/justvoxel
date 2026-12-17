@@ -199,7 +199,7 @@ func (c *Client) AdminSetupPlan(ctx context.Context, session string, request Adm
 	client := *c.http
 	client.Timeout = adminSetupPlanClientTimeout
 	if request.Server.BedrockEnabled && (request.Minecraft.ServerType == "fabric" || request.Minecraft.ServerType == "neoforge") {
-		client.Timeout += 50 * time.Second
+		client.Timeout += 10 * time.Minute
 	}
 	resp, err := client.Do(req)
 	if err != nil {

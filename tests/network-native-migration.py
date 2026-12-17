@@ -112,7 +112,7 @@ class NativeMigration:
     def archive(self, *args):
         return self.command('migration-archive',*args)
 
-    def join(self, enabled=True):
+    def join(self, enabled=True, translated=False):
         nested = {identity:{'shared-library.jar':self.mod_jar('shared_library',version=version)}
                   for identity,version in zip(runtime['STANDALONE_MODS'][self.software].values(),('2.1.0','3.0.0'))} if enabled else None
         self.install_crossplay(enabled=enabled, schema=2, nested_by_identity=nested)
@@ -153,6 +153,39 @@ class NativeMigration:
         self.geyser_path = 'config/'+next(name[:-4] for name in self.names if name.startswith('Geyser-'))+'/config.yml'
         self.write(self.geyser_path,self.geyser_config)
 
+        if translated:
+            import runpy
+            helper = self.libexec/'managed-crossplay-proxy.py'
+            source = (fixture.SOURCE.parent/helper.name).read_text()
+            self.cache = self.work/'gateway-cache'
+            self.cache.mkdir(mode=0o700)
+            helper.write_text(source.replace('/var/lib/justvoxel-crossplay',str(self.cache)))
+            helper.chmod(0o700)
+            tools = runpy.run_path(str(helper))
+            game,loader = (self.record['runtime'][k] for k in ('version','loader_version'))
+            (self.root/'mods'/geyser_name).unlink()
+            (self.root/self.geyser_path).unlink()
+            self.names = {k:v for k,v in self.names.items() if k!=geyser_name}
+            del self.jars[geyser_name],document['artifacts'][geyser_name]
+            self.receipt.write_text(json.dumps(document))
+            binding['receipt_sha256'] = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+            os.setxattr(self.receipt,COMPATIBILITY,json.dumps(binding,sort_keys=True).encode())
+            os.setxattr(self.receipt,METADATA,json.dumps({'binding':binding}).encode())
+            release = self.cache/'release'
+            release.mkdir(mode=0o700)
+            for name in tools['artifacts'](self.software):
+                project = name.split('.')[0]
+                if name.endswith('.jar'):
+                    jar = self.jars.get('floodgate-'+self.software+'.jar' if project=='floodgate' else name,project.encode())
+                    (release/name).write_bytes(jar)
+                else:
+                    (release/name).write_text(json.dumps(dict(platform=self.software,game=game,loader=loader,
+                        project=project,sha256=tools['digest'](release/(project+'.jar')))))
+            self.identity = tools['manifest'](release,self.software,game,loader)
+            release.rename(self.cache/self.identity)
+            self.record['runtime']['translation_sha256'] = self.identity
+            self.save_record()
+
         # Keep actual publisher resolution fixtures for Velocity components,
         # and route local ownership checks to real helpers on isolated paths.
         def ownership(instance,record,root):
@@ -173,6 +206,8 @@ class NativeMigration:
         self.source_config.chmod(0o600)
         with mock.patch('subprocess.check_call',side_effect=local_call):
             runtime['backend_preflight'](self.instance)
+            if translated:
+                self.record['suspended_translation_sha256'] = self.record['runtime'].pop('translation_sha256')
             self.membership(True)
             runtime['backend'](self.instance,publishing=True)
             # Simulate the container writing the member environment to properties.
@@ -411,6 +446,31 @@ fi
         finally:
             self.state['config']['members'] = old
 
+    def test_translated_portable_import(self):
+        self.join(translated=True)
+        bundle,digest = self.export()
+        tx,root = self.stage(bundle,digest)
+        self.assertFalse(self.receipt_target.exists())
+        release = self.cache/self.identity
+        jar = release/'viaproxy.jar'
+        original = jar.read_bytes()
+        jar.write_bytes(b'changed')
+        with self.assertRaises(FixtureCommandError):
+            self.prepare(tx,root,digest)
+        self.assertFalse((tx/'crossplay-import.json').exists())
+        self.assertFalse(self.receipt_target.exists())
+        jar.write_bytes(original)
+        staged = self.prepare(tx,root,digest)
+        self.assertEqual(json.loads((tx/'crossplay-import.json').read_bytes())['translation'],self.identity)
+        receipt = tx/'mod-ownership.json'
+        self.assertEqual(json.loads(os.getxattr(receipt,COMPATIBILITY))['instance'],self.destination_id)
+        self.assertEqual(json.loads(os.getxattr(receipt,METADATA))['import_index'],digest)
+        self.assertEqual((staged/'config/floodgate/key.pem').read_bytes(),b'identity key')
+        for name,data in self.jars.items():
+            self.assertEqual((staged/'mods'/name).read_bytes(),data)
+        self.assertEqual((staged/'mods/user.jar').read_bytes(),self.unowned['mods/user.jar'])
+        self.assertFalse(list(staged.glob('.justvoxel-network-*')))
+
     def test_disabled_migration(self):
         self.join(enabled=False)
         bundle,digest = self.export(enabled=False)
@@ -581,6 +641,7 @@ if __name__ == '__main__':
     methods = (
         'test_migration_and_later_network_round_trip',
         'test_disabled_migration',
+        'test_translated_portable_import',
         'test_legacy_suspension_requires_review',
         'test_reject_changed_index_bytes_identity_loader_and_conflicts',
         'test_receipt_and_data_rollback_at_activation_boundaries',
@@ -588,5 +649,5 @@ if __name__ == '__main__':
     )
     suite = unittest.TestSuite(cls(name) for cls in (FabricMigration, NeoForgeMigration) for name in methods)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun != 12:
+    if not result.wasSuccessful() or result.skipped or result.testsRun != 14:
         raise SystemExit(1)

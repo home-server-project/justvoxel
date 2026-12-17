@@ -361,7 +361,7 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 
 	timeout := adminSetupPlanTimeout
 	if helperRequest.Server.BedrockEnabled && (helperRequest.Minecraft.ServerType == "fabric" || helperRequest.Minecraft.ServerType == "neoforge") {
-		timeout += 50 * time.Second
+		timeout += 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()

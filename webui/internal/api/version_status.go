@@ -81,6 +81,9 @@ func (c *Client) setupVersionPreview(ctx context.Context, session, policy, versi
 	req.Header.Set("Accept", "application/json")
 	client := *c.http
 	client.Timeout = 95 * time.Second
+	if bedrock && (serverType == "fabric" || serverType == "neoforge") {
+		client.Timeout = 10*time.Minute + 5*time.Second
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, fmt.Errorf("management API unavailable: %w", err)

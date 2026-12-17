@@ -674,7 +674,12 @@ def native_data(root, software, version, artifacts=None):
     return data
 
 
-def require_native_crossplay(candidate):
+def require_native_crossplay(candidate, translation=None, key_hash=None):
+    if translation:
+        if (candidate["geyserEnabled"] or not candidate["floodgateEnabled"]
+                or not candidate["floodgateKeySha256"] or candidate["floodgateKeySha256"] != key_hash):
+            fail("translated Floodgate identity is incomplete or changed")
+        return
     if not (candidate["geyserEnabled"] and candidate["floodgateEnabled"]
             and candidate["geyserAuthType"] == "floodgate" and candidate["floodgateKeySha256"]
             and candidate["bedrockPortHint"] == 19132):
@@ -880,7 +885,9 @@ def create_native(data_dir, manifest_path, output, instance=None):
         minecraft = manifest["minecraft"]
         candidate = native_data(data_dir, minecraft["implementation"], minecraft["version"], view["artifacts"])
         if manifest["bedrock"]["enabled"]:
-            require_native_crossplay(candidate)
+            require_native_crossplay(candidate, view.get("translation"), candidate["floodgateKeySha256"])
+            if view.get("translation"):
+                manifest["bedrock"]["translationSha256"] = view["translation"]
         manifest["bedrock"].update(geyserEnabled=candidate["geyserEnabled"], floodgateEnabled=candidate["floodgateEnabled"],
                                    floodgateKeySha256=candidate["floodgateKeySha256"])
         if view["artifacts"]:
@@ -1003,6 +1010,8 @@ elif CMD in ("native-candidate", "native-prepare"):
         try:
             result = json.loads(subprocess.check_output(cmd, input=manifest_data))
         except (OSError, subprocess.CalledProcessError):
+            if preparing and manifest.get("bedrock",{}).get("translationSha256"):
+                fail("translated backend, key or exact publisher release unavailable or changed; retry with verified artifacts")
             fail("native cross-play artifacts could not be verified")
         artifacts = result["artifacts"]
         if preparing:
@@ -1015,7 +1024,8 @@ elif CMD in ("native-candidate", "native-prepare"):
                 os.fsync(stream.fileno())
     candidate = native_data(root, software, version, artifacts)
     if software in MOD_CROSSPLAY and manifest.get("bedrock", {}).get("enabled", False):
-        require_native_crossplay(candidate)
+        require_native_crossplay(candidate, manifest["bedrock"].get("translationSha256"),
+                                 manifest["bedrock"].get("floodgateKeySha256"))
     candidate.update(root=root, sourceType=software, minecraftVersion=version, supported=True)
     print(json.dumps(candidate, separators=(",", ":")))
 elif CMD == "create-native":

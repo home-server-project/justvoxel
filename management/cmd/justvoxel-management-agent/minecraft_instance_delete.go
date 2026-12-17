@@ -286,6 +286,12 @@ func (b *instanceRuntimeBackend) retireSelectedInstanceWithShutdown(ctx context.
 			return e
 		}
 		for _, entry := range entries {
+			if entry.Name() == "crossplay-mods.json" && (record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+				if e = b.checkResetCrossplayOwnership(ctx, instanceDeleteJournal{ID: id, Record: record}, "retire-check"); e != nil {
+					return e
+				}
+				continue
+			}
 			if !instanceDeleteKnownState(entry.Name()) {
 				return errInstanceRecovery
 			}
@@ -348,6 +354,9 @@ func (b *instanceRuntimeBackend) retireSelectedInstanceWithShutdown(ctx context.
 		}
 	}
 	if j.Stage == "runtime_retired" {
+		if err = b.retireResetInstanceMetadata(ctx, j); err != nil {
+			return err
+		}
 		if err = b.applyInstanceRetirementDataPolicy(ctx, j); err != nil {
 			return err
 		}
@@ -531,6 +540,12 @@ func (b *instanceRuntimeBackend) retireInstanceRuntime(ctx context.Context, j in
 	}
 	if _, err = b.command(ctx, "podman", "rm", "--ignore", "--", "minecraft-"+id); err != nil {
 		return errInstanceBusy
+	}
+	if err = b.retireTranslation(ctx, j.Record.Runtime); err != nil {
+		return err
+	}
+	if err = b.publishTranslation(j.Record.Runtime, minecraftInstanceRuntimeConfig{ID: id}, true); err != nil {
+		return err
 	}
 	_, env, q := b.paths(id)
 	for _, path := range []string{env, q, filepath.Join(instanceBackupUnits, instanceBackupUnit(id, "timer")), filepath.Join(instanceBackupUnits, instanceBackupUnit(id, "service"))} {

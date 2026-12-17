@@ -35,7 +35,23 @@ sed -n '/^jv_crossplay_viaversion_supports() {/,/^paper_version_has_stable_build
 sed -n '/^java_exact_publisher_response() {/,/^paper_version_build_channel() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' > "${fixture_dir}/publisher-helpers.sh"
 cat "${fixture_dir}/publisher-helpers.sh" >> "${fixture_dir}/common.sh"
 sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/common.sh"
-sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+cat > "${fixture_dir}/resolver" <<'STUB'
+#!/usr/bin/bash
+set -eu
+[[ $# == 4 && $1 == resolve && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
+printf '%s %s %s\n' "$2" "$3" "$4" >> "${DATA_PATH}.${RESOLVER_LOG:-mod-checks}"
+[[ $3 != "${NEWER:-}" ]] || exit 8
+case "${CROSSPLAY_VERIFIED:-no}" in
+    yes) echo native ;;
+    malformed) echo proxy-candidate ;;
+    translated) printf '%064d\n' 1 ;;
+    no) exit 8 ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod +x "${fixture_dir}/resolver"
+sed -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|${fixture_dir}/resolver|g" \
+    -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|d' \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
@@ -143,12 +159,10 @@ cat "${fixture_dir}/publisher-helpers.sh" >> "${fixture_dir}/planner-common.sh"
 sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/mjust/libexec/common.sh" | sed '$d' >> "${fixture_dir}/planner-common.sh"
 touch "${fixture_dir}/planner-storage.sh"
 cat > "${fixture_dir}/planner-crossplay.sh" <<'STUB'
-jv_crossplay_mod_compatible() {
-    printf '%s\n' "$*" >> "${DATA_PATH}.planner-crossplay-checks"
-    [[ ${CROSSPLAY_VERIFIED:-no} == yes ]] || return 8
-}
+export RESOLVER_LOG=planner-crossplay-checks
 STUB
-sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/planner-common.sh|" \
+sed -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|${fixture_dir}/resolver|g" \
+    -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/planner-common.sh|" \
     -e "s|^source /usr/libexec/justvoxel/mjust/storage-common-base.sh$|source ${fixture_dir}/planner-storage.sh|" \
     -e "s|source /usr/libexec/justvoxel/mjust/managed-crossplay.sh|source ${fixture_dir}/planner-crossplay.sh|" \
     -e '/^request="$(cat)"$/i system_memory_mib() { printf 8192; }\nport_in_use() { return 1; }' \
@@ -211,13 +225,15 @@ STUB
 for software in fabric neoforge; do
     case "${software}" in fabric) loader=0.19.5 ;; neoforge) loader=26.3.0.99 ;; esac
     resolved_request="$(jq -c --arg software "${software}" --arg loader "${loader}" '.minecraft += {server_type:$software,version_policy:"pinned",version:"26.3",loader_version:$loader,image_tag:"java25"}' <<< "${planner_request}")"
-    for proof in yes no; do
+    for proof in yes translated no malformed offline; do
         rm -f "${DATA_PATH}.planner-crossplay-checks"
         result="$(env JV_CONFIG="${fixture_dir}/absent-config" JV_QUADLET="${fixture_dir}/absent-quadlet" GEYSER_VERSION=26.3 CROSSPLAY_VERIFIED="${proof}" bash "${fixture_dir}/planner" <<< "${resolved_request}")"
-        if [[ ${proof} == yes ]]; then
+        if [[ ${proof} == yes || ${proof} == translated ]]; then
             jq -e --arg software "${software}" --arg loader "${loader}" '.ok and .normalized.server.bedrock_enabled and .normalized.minecraft.server_type == $software and .normalized.minecraft.version_policy == "pinned" and .normalized.minecraft.version == "26.3" and .normalized.minecraft.loader_version == $loader and .normalized.minecraft.image_tag == "java25"' <<< "${result}" >/dev/null
-        else
+        elif [[ ${proof} == no ]]; then
             jq -e '.ok == false and .code == "bedrock_version_unsupported"' <<< "${result}" >/dev/null
+        else
+            jq -e '.ok == false and .code == "upstream_unavailable"' <<< "${result}" >/dev/null
         fi
         [[ $(cat "${DATA_PATH}.planner-crossplay-checks") == "${software} 26.3 ${loader}" ]]
     done
@@ -271,10 +287,7 @@ leaf_release_catalog() {
     jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg newer "${NEWER}" \
         '[$newer,$target,$older] | map({game:.,image:"java25",loader:"",channel:(if . == $older then "PRODUCTION" else "TESTING" end)})'
 }
-jv_crossplay_mod_compatible() {
-    printf '%s\n' "$*" >> "${DATA_PATH}.mod-checks"
-    [[ ${CROSSPLAY_VERIFIED:-no} == yes && $2 != "${NEWER}" ]] || return 8
-}
+
 curl() {
     case "${*: -1}" in
         https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)
@@ -358,12 +371,12 @@ for series in 47 58; do
 
     for software in fabric neoforge; do
         case "${software}" in fabric) loader=0.55.6 ;; neoforge) loader="${TARGET}.12" ;; esac
-        for proof in yes no; do
+        for proof in yes translated no; do
             rm -f "${DATA_PATH}.publisher-checks" "${DATA_PATH}.mod-checks"
             preview="$(CROSSPLAY_VERIFIED="${proof}" bash "${fixture_dir}/status" --server-type "${software}" pinned "${TARGET}" yes)"
             jq -e --arg loader "${loader}" --arg proof "${proof}" '.loader_version == $loader and .server_supported
-                and .managed_crossplay_available and .crossplay_enabled and .crossplay_compatible == ($proof == "yes")' <<< "${preview}" >/dev/null
-            if [[ ${proof} == yes ]]; then
+                and .managed_crossplay_available and .crossplay_enabled and .crossplay_compatible == ($proof != "no")' <<< "${preview}" >/dev/null
+            if [[ ${proof} != no ]]; then
                 [[ ! -e ${DATA_PATH}.publisher-checks ]]
             else
                 [[ $(cat "${DATA_PATH}.publisher-checks") == geyser ]]

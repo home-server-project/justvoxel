@@ -1367,6 +1367,20 @@ STANDALONE_MODS = {
 }
 
 
+def gateway_identity(record):
+    return record.get('suspended_translation_sha256') or record['runtime'].get('translation_sha256')
+
+
+def verify_gateway(identity,runtime,hashes,root,retrieve=False):
+    import subprocess
+    key = single_file(root+'/config/floodgate/key.pem',16384)
+    if not 0<len(key)<16384:
+        raise ValueError('invalid standalone identity')
+    subprocess.check_call(['/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py',
+        'import-release' if retrieve else 'verify-release',identity,runtime['software'],
+        runtime['version'],runtime['loader_version'],json.dumps(hashes)],timeout=360)
+
+
 def suspended_path(root,name):
     return safe(root+'/.justvoxel-network-standalone-'+name+'.bin')
 
@@ -1557,9 +1571,15 @@ def inspect_suspension(instance,record,root,location='active',enrolling=False,*,
                 provider is None or provider.get('environment') not in (None,'*','server')
                 or not accepts_dependency(rule,provider['version']) for provider in candidates):
             raise ValueError('installed mod conflicts with standalone cross-play suspension')
-    if not hashes:
+    identity = gateway_identity(record)
+    if identity:
+        if set(hashes)!={'floodgate-'+software+'.jar'}:
+            raise ValueError('incomplete translation backend')
+        if reviewed_artifacts is None:
+            verify_gateway(identity,record['runtime'],receipt['artifacts'],root)
+    elif not hashes:
         return None
-    if set(hashes)!=set(names):
+    elif set(hashes)!=set(names):
         raise ValueError('incomplete standalone cross-play set')
     mount = path_mount(root)
     if mount!=path_mount(folder):
@@ -1596,7 +1616,7 @@ def sync_directory(path):
 def verify_offline_reuse(instance,record,root,plan):
     # A standalone instance with Bedrock enabled must be able to use the
     # restored set through the ordinary local-only path, including old receipts.
-    if plan is None or not record['runtime'].get('bedrock_enabled',False):
+    if gateway_identity(record) or plan is None or not record['runtime'].get('bedrock_enabled',False):
         return
     import subprocess
     runtime = record['runtime']
@@ -1938,6 +1958,75 @@ def check_suspended_archive(instance):
     return sorted(plan['artifacts'])
 
 
+def restore_gateway(instance,action):
+    record,live,profile,evidence = backend_context(instance)
+    base = INSTANCE_ROOT+'/'+instance
+    journal = private_json(base+'/restore-journal.json')
+    tx = journal['transaction']
+    if (not gateway_identity(record) or journal['id']!=instance or not re.fullmatch('[a-f0-9]{32}',tx)
+            or journal['config_sha256']!=hashlib.sha256(single_file(base+'/config.json',1048576)).hexdigest()):
+        raise ValueError('invalid restore binding')
+    member = record.get('network_member',False)
+    if action=='check':
+        root = safe(os.path.dirname(live)+'/.restore-'+tx+'/replacement/data')
+        receipt = crossplay_receipt(instance,record,root)
+        if not receipt:
+            raise ValueError('missing local standalone ownership')
+        verify_gateway(gateway_identity(record),record['runtime'],receipt['artifacts'],root,True)
+        portable = os.path.lexists(safe(root+'/'+PORTABLE_NAME))
+        if member:
+            if not evidence:
+                raise ValueError('missing suspended backup evidence')
+            plan = inspect_suspension(instance,record,root,'parked' if portable else 'active',enrolling=True)
+            stage = private_json(base+'/network-staging/manifest.json')
+            if plan!=evidence.get('crossplay') or plan!=stage.get('crossplay'):
+                raise ValueError('backup does not match Network ownership')
+            expected = portable_backend(profile,evidence,base+'/network-before',stage)
+            if portable:
+                if json.loads(single_file(root+'/'+PORTABLE_NAME,2097152),object_pairs_hook=unique_fields)!=expected:
+                    raise ValueError('backup Network snapshot changed')
+            else:
+                # A backup predating enrollment may reuse the current private
+                # snapshot only if every original forwarding file still agrees.
+                for name,digest in evidence['files'].items():
+                    path = safe(root+'/'+name)
+                    actual = hashlib.sha256(single_file(path)).hexdigest() if os.path.lexists(path) else None
+                    if actual!=digest:
+                        raise ValueError('standalone backup forwarding files differ')
+                move_suspension(root,plan,parking=True)
+                atomic(root+'/'+PORTABLE_NAME,json.dumps(expected).encode())
+            (validate_fabric_owned if profile=='fabric-family' else validate_forge_owned)(instance,root,evidence)
+            state = private_json(ROOT+'/state.json')
+            if not state['config']['enabled'] or instance not in state['config']['members']:
+                raise ValueError('Network membership changed')
+            publish = publish_fabric if profile=='fabric-family' else publish_forge
+            publish(instance,record,root,evidence,state,strict_inventory=False)
+        else:
+            if portable:
+                restore_portable(root,record['runtime']['uid'],record['runtime']['gid'],profile,instance,record)
+            inspect_suspension(instance,record,root,'active')
+        return
+    # Only the restore journal can authorize rebinding NeoForge's directory inode.
+    # Each atomic write is reversible even after interruption between the two files.
+    if not member or profile!='forge-family' or action not in ('activate','rollback'):
+        raise ValueError('invalid restore operation')
+    info = os.stat(live)
+    target = journal['original' if action=='rollback' else 'replacement']
+    if [info.st_dev,info.st_ino]!=target:
+        raise ValueError('restore directory mismatch')
+    context = forge_context(record)
+    stage = private_json(base+'/network-staging/manifest.json')
+    for saved in (stage['context'],stage['crossplay']['context'],evidence['crossplay']['context']):
+        if (dict(saved,data_inode=info.st_ino)!=context or
+                [info.st_dev,saved['data_inode']] not in (journal['original'],journal['replacement'])):
+            raise ValueError('unrelated Network ownership')
+        saved['data_inode'] = info.st_ino
+    if stage['crossplay']!=evidence['crossplay']:
+        raise ValueError('inconsistent Network ownership')
+    atomic(base+'/network-staging/manifest.json',json.dumps(stage).encode())
+    atomic(base+'/network-before.json',json.dumps(evidence).encode())
+
+
 def native_export_view(instance, data_path):
     """Describe a cold standalone export without changing the instance tree."""
     record,root,profile,evidence = backend_context(instance)
@@ -1948,7 +2037,10 @@ def native_export_view(instance, data_path):
     member = record.get('network_member',False)
     receipt = crossplay_receipt(instance,record,root)
     hashes = receipt['artifacts'] if receipt else {}
-    if record['runtime'].get('bedrock_enabled',False):
+    identity = gateway_identity(record)
+    if identity:
+        verify_gateway(identity,record['runtime'],hashes,root)
+    elif record['runtime'].get('bedrock_enabled',False):
         platform_name = 'Geyser-Fabric' if software=='fabric' else 'Geyser-NeoForge'
         single_file(root+'/config/'+platform_name+'/config.yml',65536)
         single_file(root+'/config/floodgate/key.pem',65536)
@@ -1980,7 +2072,7 @@ def native_export_view(instance, data_path):
         if (evidence or os.path.lexists(root+'/'+PORTABLE_NAME)
                 or any(os.path.lexists(suspended_path(root,name)) for name in names)):
             raise ValueError('Network recovery is pending')
-    return {'online':member,'replace':replacements,'moves':moves,'artifacts':hashes,
+    return {'translation':identity,'online':member,'replace':replacements,'moves':moves,'artifacts':hashes,
             'releases':receipt.get('releases',{}) if receipt else {}}
 
 
@@ -2002,7 +2094,10 @@ def native_mod_import(root, manifest, transaction=None):
     enabled = bedrock.get('enabled', False)
     if type(enabled) is not bool:
         raise ValueError('invalid standalone Bedrock preference')
-    if enabled:
+    identity = bedrock.get('translationSha256')
+    if identity is not None and (not enabled or not isinstance(identity,str) or not re.fullmatch('[a-f0-9]{64}',identity)):
+        raise ValueError('invalid portable translation')
+    if enabled and not identity:
         platform_name = 'Geyser-Fabric' if software=='fabric' else 'Geyser-NeoForge'
         single_file(root+'/config/'+platform_name+'/config.yml',65536)
         single_file(root+'/config/floodgate/key.pem',65536)
@@ -2011,6 +2106,11 @@ def native_mod_import(root, manifest, transaction=None):
     if type(hashes) is not dict:
         raise ValueError('invalid native mod checksums')
     allowed = set(names) | ({'fabric-api.jar'} if software=='fabric' else set())
+    managed = {name for name in names if not identity or name.startswith('floodgate-')}
+    if identity:
+        allowed = managed | (allowed - names.keys())
+        if set(hashes)!=allowed:
+            raise ValueError('missing translated mod checksums')
     expected = allowed if enabled else set(hashes)
     if not enabled and expected - (allowed - names.keys()):
         raise ValueError('disabled cross-play has active managed binaries')
@@ -2021,7 +2121,7 @@ def native_mod_import(root, manifest, transaction=None):
         profile = backend_profile(software)
         if portable.get('schema') == 4:
             if (not enabled or set(portable)!={'schema','profile','configs','artifacts','crossplay'}
-                    or portable.get('profile')!=profile or set(portable['crossplay'])!=set(names)):
+                    or portable.get('profile')!=profile or set(portable['crossplay'])!=managed):
                 raise ValueError('invalid portable suspension')
             if any(name in hashes and hashes[name]!=digest for name,digest in portable['crossplay'].items()):
                 raise ValueError('conflicting portable checksums')
@@ -2055,7 +2155,7 @@ def native_mod_import(root, manifest, transaction=None):
         artifacts[name] = digest
     if hashes.keys()-artifacts.keys() or any(os.path.lexists(suspended_path(root,name)) for name in names if not parked):
         raise ValueError('unexpected native mod evidence')
-    record = {'runtime':{'software':software,'version':game,'loader_version':loader},'storage':{}}
+    record = {'runtime':{'software':software,'version':game,'loader_version':loader,'translation_sha256':identity},'storage':{}}
     if artifacts or portable:
         inspect_suspension(None,record,root,'parked' if parked else 'active',reviewed_artifacts=artifacts)
     if 'fabric-api.jar' in artifacts:
@@ -2071,7 +2171,11 @@ def native_mod_import(root, manifest, transaction=None):
             if (api_components.keys() & aliases or any(not same_nested_provider(api_components[identity],providers[identity])
                     for identity in api_components.keys() & providers.keys())):
                 raise ValueError('conflicting Fabric API dependency provider')
-    if artifacts:
+    if identity:
+        if transaction is not None:
+            verify_gateway(identity,record['runtime'],artifacts,root,True)
+        verified = b'{}'
+    elif artifacts:
         projects = {'geyser' if name.startswith('Geyser-') else names.get(name,'fabric-api'):
                     (name,digest) for name,digest in artifacts.items()}
         with tempfile.TemporaryDirectory() as scratch:
@@ -2099,7 +2203,7 @@ def native_mod_import(root, manifest, transaction=None):
         verified = b'{}'
     if transaction is not None:
         if parked:
-            for name in names:
+            for name in managed:
                 # Staging is private and active path collisions were checked above.
                 os.rename(suspended_path(root,name),safe(root+'/mods/'+name))
             portable.pop('crossplay')
@@ -2107,7 +2211,7 @@ def native_mod_import(root, manifest, transaction=None):
             atomic(path,json.dumps(portable).encode())
         if portable:
             restore_portable(root,0,0,backend_profile(software))
-    return {'artifacts':artifacts,'publishers':json.loads(verified or b'{}')}
+    return {'artifacts':artifacts,'publishers':json.loads(verified or b'{}'), **({'translation':identity} if identity else {})}
 
 
 def decode_portable_configs(evidence, paths):
@@ -2508,7 +2612,7 @@ def retire_backend_stage(instance, apply=False, resume=False):
             plan = manifest['crossplay']
             names = STANDALONE_MODS.get(context['software'])
             if (names is None or set(plan)!={'receipt','compatibility','artifacts','context','storage'}
-                    or plan['context']!=context or set(plan['artifacts'])!=set(names)
+                    or plan['context']!=context or set(plan['artifacts']) not in (set(names),{'floodgate-'+context['software']+'.jar'})
                     or plan['storage']['data_path']!=context['data_path']
                     or not re.fullmatch('[a-f0-9]{64}',plan['receipt'])
                     or (plan['compatibility'] is not None and not re.fullmatch('[a-f0-9]{64}',plan['compatibility']))
@@ -2609,6 +2713,8 @@ def main():
         print(json.dumps(backend_availability(sys.argv[2])))
     elif len(sys.argv) == 3 and sys.argv[1] == 'backend-suspension-check':
         print(json.dumps(check_suspended_archive(sys.argv[2])))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'restore-gateway':
+        restore_gateway(*sys.argv[2:])
     elif len(sys.argv) == 4 and sys.argv[1] == 'native-export-view':
         print(json.dumps(native_export_view(*sys.argv[2:])))
     elif len(sys.argv) in (3,4) and sys.argv[1] == 'native-mod-import':

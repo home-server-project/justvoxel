@@ -207,10 +207,10 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 					dataPath = filepath.Join(review.transaction, "staged-server")
 				}
 				dir, _, _ := b.paths(id)
-				_, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership",
+				verifiedTranslation, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership",
 					mode, next.Runtime.Software, dataPath, filepath.Join(dir, "crossplay-mods.json"),
 					review.transaction, next.Runtime.Version, next.Runtime.LoaderVersion, strconv.FormatBool(next.Runtime.BedrockEnabled))
-				if err != nil {
+				if err != nil || strings.TrimSpace(string(verifiedTranslation)) != next.Runtime.Translation {
 					return instanceRuntimeFailure("The reviewed native cross-play artifacts could not be verified.")
 				}
 				review.crossplayVerified = true

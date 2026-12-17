@@ -22,6 +22,21 @@ printf '%s %s %s\n' "$1" "$2" "$3" >> "${CROSSPLAY_CALLS}"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${STATUS_FIXTURE_DIR}:${STATUS_REPO_TESTS}" exec bash "${STATUS_FIXTURE_DIR}/prepare-mods" "$@"
 STUB
 chmod 0755 "${fixture_dir}/fixture-mods"
+# Candidate resolution is independent of installed and Switch artifact checks.
+cat > "${fixture_dir}/resolver" <<'STUB'
+#!/usr/bin/bash
+set -eu
+[[ $# == 4 && $1 == resolve && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
+printf '%s %s %s\n' "$2" "$3" "$4" >> "${CROSSPLAY_CALLS}"
+[[ $3 == "${TARGET}" ]] || exit 8
+case "${RESOLVER_PROOF:-native}" in
+    native) echo native ;;
+    translated) printf '%064d\n' 1 ;;
+    incompatible) exit 8 ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod 0755 "${fixture_dir}/resolver"
 cat > "${fixture_dir}/fixture_mod_publisher.py" <<'PY'
 import hashlib
 import io
@@ -131,6 +146,7 @@ jv_crossplay_artifact_state() {
 }
 STUB
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|${fixture_dir}/resolver|g" \
     -e "s|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|source ${fixture_dir}/managed-crossplay.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
@@ -951,6 +967,17 @@ for software in fabric neoforge; do
         fabric) loader="${FABRIC_LOADER}"; older_loader="${FABRIC_LOADER}" ;;
         neoforge) loader="${TARGET}.12"; older_loader="${OLDER}.12" ;;
     esac
+    for proof in native translated incompatible unavailable; do
+        : > "${CROSSPLAY_CALLS}"
+        preview="$(RESOLVER_PROOF="${proof}" bash "${fixture_dir}/status" --server-type "${software}" pinned "${TARGET}" yes)"
+        jq -e --arg proof "${proof}" --arg target "${TARGET}" --arg loader "${loader}" '
+            .selected_candidate == $target and .loader_version == $loader and .server_supported and
+            .managed_crossplay_available and .crossplay_enabled and
+            (if $proof == "incompatible" then (.crossplay_compatible | not) and (.reason | contains("unavailable"))
+             elif $proof == "unavailable" then (.crossplay_compatible | not) and (.reason | contains("could not be confirmed"))
+             else .crossplay_compatible end)' <<< "${preview}" >/dev/null
+        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${loader}" ]]
+    done
     mkdir -p "${DATA_PATH}/mods" "${fixture_dir}/${software}-artifacts"
     "${fixture_dir}/fixture-mods" "${software}" "${TARGET}" "${loader}" "${fixture_dir}/${software}-artifacts"
     case "${software}" in

@@ -411,7 +411,20 @@ if [[ ${requested_bedrock_enabled} == true ]]; then
         fi
     fi
     source /usr/libexec/justvoxel/mjust/managed-crossplay.sh
-    if ! crossplay_check="$(jv_managed_crossplay_check "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}" 2>/dev/null)"; then
+    if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ]]; then
+        if selection="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py resolve "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" 2>/dev/null)"; then
+            [[ ${selection} == native || ${selection} =~ ^[a-f0-9]{64}$ ]] || {
+                json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable
+                exit 0
+            }
+        elif (( $? == 8 )); then
+            json_error 'Managed cross-play is unavailable for the selected Minecraft and loader versions.' bedrock_version_unsupported
+            exit 0
+        else
+            json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable
+            exit 0
+        fi
+    elif ! crossplay_check="$(jv_managed_crossplay_check "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}" 2>/dev/null)"; then
         case "${crossplay_check}" in
             crossplay_mod_artifacts_unverified|crossplay_mod_request_timeout)
                 json_error 'Bedrock compatibility could not be confirmed. Try again, or turn off Bedrock to continue.' upstream_unavailable ;;

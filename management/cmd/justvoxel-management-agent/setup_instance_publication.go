@@ -156,6 +156,10 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 		c.MOTD = name
 	}
 	next := instanceRuntimeRecord{SchemaVersion: 1, PreferredVersionPolicy: e.Request.Minecraft.PreferredVersionPolicy, Runtime: c, Storage: instanceStorageFor(snapshot, c.ID), Backups: instanceBackupsFor(snapshot, c.ID), Firewall: []instanceFirewallRule{}}
+	if err = b.selectTranslation(ctx, instanceRuntimeRecord{}, &next); err != nil {
+		return err
+	}
+	c = next.Runtime
 	candidates := instanceReplaceRecord(records, next)
 	if c.StartOnBoot {
 		if err = b.admitMemory(ctx, snapshot.TotalMemoryMiB, candidates, c, true); err != nil {
@@ -180,7 +184,7 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 			return instanceRuntimeFailure("The exact official Bedrock release could not be verified")
 		}
 	}
-	if err = b.validateSoftware(ctx, c); err != nil {
+	if err = b.validateSoftwareSelection(ctx, c, next.standaloneSelection(ctx)); err != nil {
 		return err
 	}
 	if c.Software == "bedrock" {
@@ -259,6 +263,11 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 	if err = os.Chown(bundle, b.identities().uid, b.identities().gid); err != nil {
 		return err
 	}
+	for name, data := range selected.Companions {
+		if err = b.writePrivate(filepath.Join(bundle, name), data, false); err != nil {
+			return err
+		}
+	}
 	for path, data := range map[string][]byte{filepath.Join(bundle, c.ID+".env"): selected.Environment, filepath.Join(bundle, "minecraft-"+c.ID+".container"): selected.Quadlet} {
 		if err = b.writePrivate(path, data, false); err != nil {
 			return err
@@ -306,6 +315,9 @@ func (b *instanceRuntimeBackend) prepareSetupInstance(ctx context.Context, c min
 		return err
 	}
 	if err = b.writePrivate(env, selected.Environment, false); err != nil {
+		return err
+	}
+	if err = b.publishTranslation(minecraftInstanceRuntimeConfig{ID: c.ID}, c, false); err != nil {
 		return err
 	}
 	if err = b.writePrivate(quadlet, selected.Quadlet, false); err != nil {
@@ -874,6 +886,21 @@ func (b *instanceRuntimeBackend) rollbackProvisionalSetup(ctx context.Context, e
 		}
 	}
 	if _, err = b.command(ctx, "podman", "rm", "--ignore", "--", "minecraft-"+id); err != nil {
+		return err
+	}
+	if e.Record.Runtime.Translation != "" {
+		if err = b.retireTranslation(ctx, e.Record.Runtime); err != nil {
+			return err
+		}
+		if _, statErr := os.Lstat(filepath.Join(dir, "crossplay-mods.json")); statErr == nil {
+			if err = b.checkResetCrossplayOwnership(ctx, instanceDeleteJournal{ID: id, Record: e.Record}, "retire-remove"); err != nil {
+				return err
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
+	}
+	if err = b.publishTranslation(e.Record.Runtime, minecraftInstanceRuntimeConfig{ID: id}, true); err != nil {
 		return err
 	}
 	for _, path := range []string{env, q} {

@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Fixed official publishers only. All preparation stays outside live server data.
 set -euo pipefail
-[[ ( $# == 4 || ( $# == 5 && ( $5 == status || $5 == preview || $5 == audit ) ) || ( $# == 6 && ( $5 == local || $5 == legacy || $5 == native-local ) ) ||
+[[ ( $# == 4 || ( $# == 5 && ( $5 == status || $5 == preview || $5 == audit || $5 == candidate ) ) || ( $# == 6 && ( $5 == local || $5 == legacy || $5 == native-local ) ) ||
      ( $# == 7 && $5 == native-publisher ) ) &&
    ( $1 == fabric || $1 == neoforge ) && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ &&
    $3 =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ && -d $4 && ! -L $4 ]] || exit 1
@@ -436,17 +436,18 @@ def prepare_floodgate_release(release):
                   'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
 
 
-def official_geyser_build(release, expected):
+def official_geyser_build(release, expected, target=None):
+    target = target or platform
     version, build = release.get('version'), release.get('build')
     if (release.get('project_id') != 'geyser' or release.get('channel') != 'default'
             or not isinstance(version, str) or not re.fullmatch(GEYSER_VERSION, version)
             or type(build) is not int or not 0 < build < 2**31 or (version, build) != expected):
         raise ValueError('Invalid official build identity')
-    artifact = release.get('downloads', {}).get(platform, {})
+    artifact = release.get('downloads', {}).get(target, {})
     digest = artifact.get('sha256', '')
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
         raise VerificationError('artifact checksum unavailable')
-    url = f'{BASE}geyser/versions/{version}/builds/{build}/downloads/{platform}'
+    url = f'{BASE}geyser/versions/{version}/builds/{build}/downloads/{target}'
     data = fetch(url, MAX_JAR)
     if hashlib.sha256(data).hexdigest() != digest:
         trace('checksum failed')
@@ -657,6 +658,76 @@ def prepare_fabric_api_release(release):
                   'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
 
 
+def prepare_proxy_candidate():
+    release = metadata('https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest')
+    tag = release.get('tag_name')
+    if (not isinstance(tag, str) or not re.fullmatch(r'v?[0-9]+(?:[.][0-9]+)+', tag)
+            or release.get('draft') is not False or release.get('prerelease') is not False):
+        raise VerificationError('invalid ViaProxy release')
+    filename = 'ViaProxy-' + tag.removeprefix('v') + '.jar'
+    asset, = [item for item in release['assets'] if item['name'] == filename]
+    url = 'https://github.com/ViaVersion/ViaProxy/releases/download/' + tag + '/' + filename
+    digest = asset.get('digest')
+    if (asset.get('browser_download_url') != url or not isinstance(digest, str)
+            or not re.fullmatch('sha256:[a-f0-9]{64}', digest)):
+        raise VerificationError('ViaProxy identity or checksum unavailable')
+    data = fetch(url, MAX_JAR)
+    if hashlib.sha256(data).hexdigest() != digest[7:]:
+        raise VerificationError('ViaProxy checksum verification failed')
+    manifest = descriptor(io.BytesIO(data), 'META-INF/MANIFEST.MF')
+    if not re.search(r'(?m)^Main-Class: net[.]raphimc[.]viaproxy[.][A-Za-z0-9_.]+\r?$', manifest):
+        raise VerificationError('unexpected ViaProxy entry point')
+    save_artifact('viaproxy', data, {'project':'viaproxy', 'version':tag, 'url':url,
+                  'sha256':digest[7:], 'game':game, 'loader':loader, 'platform':platform})
+
+    release = metadata(BASE + 'geyser/versions/latest/builds/latest')
+    if release['downloads']['viaproxy']['name'] != 'Geyser-ViaProxy.jar':
+        raise VerificationError('unexpected Geyser plugin')
+    identity = release['version'], release['build']
+    data, digest, url = official_geyser_build(release, identity, 'viaproxy')
+    current = metadata(VERSION_URL)['bedrock']['latest']['id']
+    protocols = bedrock_protocols(data)
+    if type(current) is not int or current <= 0 or current not in protocols:
+        raise VerificationError('current Bedrock support not proven')
+    save_artifact('geyser-viaproxy', data, {'project':'geyser-viaproxy', 'version':identity[0],
+                  'build':identity[1], 'url':url, 'sha256':digest, 'bedrock_protocols':protocols,
+                  'current_bedrock_protocol':current, 'game':game, 'loader':loader, 'platform':platform})
+
+
+def prepare_candidate():
+    # Private empty staging only. A proxy candidate still requires isolated
+    # CLI capability and generated configuration checks before activation.
+    global component_end, reserved_components, jars_left
+    if os.listdir(staging):
+        raise VerificationError('candidate staging is not empty')
+    reserved_components = 2 + (2 if platform == 'fabric' else 1)
+    component_end = min(request_end, time.monotonic() + 30)
+    available = jars_left
+    jars_left = min(available, reserved_components + 2)
+    initial = jars_left
+    try:
+        prepare_geyser()
+        mode = 'native'
+    except (Unsupported, IncompleteSearch, TransientPublisherError):
+        mode = 'proxy-candidate'
+    finally:
+        jars_left += available - initial
+    reserved_components = int(platform == 'fabric')
+    component_end = request_end - 25 * reserved_components
+    if mode == 'proxy-candidate':
+        reserved_components += 1
+        component_end -= 25
+        prepare_proxy_candidate()
+        reserved_components -= 1
+        component_end += 25
+    prepare_floodgate()
+    if platform == 'fabric':
+        reserved_components = 0
+        component_end = request_end
+        prepare_fabric_api()
+    return mode
+
+
 def prepare():
     global reserved_components, component_end
     components = [('Geyser', prepare_geyser), ('Floodgate', prepare_floodgate)]
@@ -696,6 +767,15 @@ if len(sys.argv) in (7,8):
         sys.exit(status)
     except Exception:
         sys.exit(1)
+
+if sys.argv[5:] == ['candidate']:
+    try:
+        print(prepare_candidate())
+    except Unsupported:
+        sys.exit(8)
+    except Exception:
+        sys.exit(1)
+    sys.exit(0)
 
 try:
     prepare()

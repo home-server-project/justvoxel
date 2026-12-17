@@ -169,7 +169,14 @@ func suspendedRuntimeMods(id, directory, dataPath string, names []string) ([]str
 	defer cancel()
 	out, err := instanceRuntimes.command(ctx, minecraftNetworkHelper, "backend-suspension-check", id)
 	var suspended []string
-	if err != nil || len(out) > 256 || instanceDecode(out, &suspended) != nil || (len(suspended) != 0 && len(suspended) != 2) {
+	if err != nil || len(out) > 256 || instanceDecode(out, &suspended) != nil {
+		return nil, errors.New("Network mod suspension could not be verified")
+	}
+	if record.SuspendedTranslation != "" {
+		if !record.validSuspension() || !slices.Equal(suspended, []string{"floodgate-" + record.Runtime.Software + ".jar"}) {
+			return nil, errors.New("Translated backend suspension could not be verified")
+		}
+	} else if len(suspended) != 0 && len(suspended) != 2 {
 		return nil, errors.New("Network mod suspension could not be verified")
 	}
 	for _, name := range suspended {

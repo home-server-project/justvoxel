@@ -193,6 +193,11 @@ jv_crossplay_rollback() {
             failed=1
             continue
         fi
+        if [[ ${project} == geyser && -f ${staging}/translated-install && -e ${path} ]]; then
+            # A translated install never writes this path. Preserve any new file.
+            cmp -s -- "${path}" "${staging}/previous/geyser.jar" || failed=1
+            continue
+        fi
         if [[ -f ${staging}/previous/${project}.absent ]]; then
             rm -f -- "${path}" || failed=1
         elif [[ -f ${staging}/previous/${project}.jar ]]; then
@@ -217,18 +222,43 @@ jv_crossplay_rollback() {
     (( failed == 0 ))
 }
 
+jv_crossplay_remove_native_geyser() {
+    local staging="$1" name="$2" path="${DATA_PATH}/mods/$2" expected
+    local receipt="${staging}/ownership-before.json"
+    [[ ! -e ${path} && ! -L ${path} ]] && return 0
+    [[ $(jv_crossplay_directory) == mods && -n ${mod_ownership:-} &&
+       ! -L ${receipt} && $(stat -c '%u:%g:%a:%h' -- "${receipt}") == 0:0:600:1 &&
+       ! -L ${path} && -f ${path} && $(stat -c %h -- "${path}") == 1 ]] || return 1
+    /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify \
+        "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" "${staging}" \
+        "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" || return 1
+    cmp -s -- "${receipt}" "${mod_ownership}" || return 1
+    expected="$(jq -er --arg name "${name}" '.artifacts[$name] | select(test("^[a-f0-9]{64}$"))' "${receipt}")" || return 1
+    [[ $(sha256sum -- "${path}" | cut -d ' ' -f1) == "${expected}" ]] &&
+        cmp -s -- "${path}" "${staging}/previous/geyser.jar" &&
+        rm -- "${path}"
+}
+
 jv_crossplay_install() {
     local staging="$1" project name expected temporary
     # Verify the complete prepared pair again before touching installed files.
     for project in $(jv_crossplay_projects); do
+        if [[ ${JV_TRANSLATED:-no} == yes && ${project} == geyser ]]; then continue; fi
         expected="$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "${staging}/${project}.json")" || return 1
         [[ $(sha256sum -- "${staging}/${project}.jar" | cut -d ' ' -f1) == "${expected}" ]] || return 1
     done
     [[ ! -L ${DATA_PATH} && ! -L ${DATA_PATH}/$(jv_crossplay_directory) ]] || return 1
     install -d -m0755 -o "${MINECRAFT_UID}" -g "${MINECRAFT_GID}" "${DATA_PATH}/$(jv_crossplay_directory)" || return 1
+    if [[ ${JV_TRANSLATED:-no} == yes ]]; then
+        : > "${staging}/translated-install" || return 1
+    fi
     jv_crossplay_preserve "${staging}" || return 1
     for project in $(jv_crossplay_projects); do
         name="$(jv_crossplay_jar_name "${project}")"
+        if [[ ${JV_TRANSLATED:-no} == yes && ${project} == geyser ]]; then
+            jv_crossplay_remove_native_geyser "${staging}" "${name}" || return 1
+            continue
+        fi
         if [[ $(jv_crossplay_artifact_state "${project}" "$(cat "${staging}/${project}.json")") == up_to_date ]]; then
             continue
         fi
@@ -256,6 +286,7 @@ jv_crossplay_install() {
 jv_crossplay_verify() {
     local staging="$1" project
     for project in $(jv_crossplay_projects); do
+        if [[ ${JV_TRANSLATED:-no} == yes && ${project} == geyser ]]; then continue; fi
         [[ $(jv_crossplay_artifact_state "${project}" "$(cat "${staging}/${project}.json")") == up_to_date ]] || return 1
     done
 }

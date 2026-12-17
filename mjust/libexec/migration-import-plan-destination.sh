@@ -91,7 +91,11 @@ fi
 
 # Capture the reviewed Minecraft settings with the selected destination identity.
 portable_tmp="$(jv_migration_private_temp "${transaction}/.portable.XXXXXX")"
-jq -cn --argjson crossplay "${native_mod_crossplay}" --arg enabled "${source_bedrock_manifest}" --argjson port "${BEDROCK_PORT:-0}" --arg id "${JV_INSTANCE_ID}" --arg software "$native_software" --arg version "$source_version" --arg build "${native_build:-}" --arg loader "${native_loader:-}" --arg game_mode "${GAME_MODE}" --arg difficulty "${DIFFICULTY}" --argjson whitelist "$([[ ${WHITELIST_ENABLED} == yes ]] && echo true || echo false)" --argjson enforce "$([[ ${ENFORCE_WHITELIST} == yes ]] && echo true || echo false)" --argjson max_players "${MAX_PLAYERS}" --arg motd "${MOTD}" '{instance_id:$id,game_mode:$game_mode,difficulty:$difficulty,whitelist:$whitelist,enforce_whitelist:$enforce,max_players:$max_players,motd:$motd,source_software:$software,version:$version,loader_version:$loader} + (if $build == "" then {} else {pufferfish_build:($build|tonumber)} end) + (if $crossplay then {bedrock_enabled:($enabled == "true"),bedrock_port:$port} else {} end)' > "${portable_tmp}"
+translation=""
+if [[ ${native_mod_crossplay} == true ]]; then
+    translation="$(jq -r '.translation // empty' "${transaction}/crossplay-import.json")"
+fi
+jq -cn --arg translation "$translation" --argjson crossplay "${native_mod_crossplay}" --arg enabled "${source_bedrock_manifest}" --argjson port "${BEDROCK_PORT:-0}" --arg id "${JV_INSTANCE_ID}" --arg software "$native_software" --arg version "$source_version" --arg build "${native_build:-}" --arg loader "${native_loader:-}" --arg game_mode "${GAME_MODE}" --arg difficulty "${DIFFICULTY}" --argjson whitelist "$([[ ${WHITELIST_ENABLED} == yes ]] && echo true || echo false)" --argjson enforce "$([[ ${ENFORCE_WHITELIST} == yes ]] && echo true || echo false)" --argjson max_players "${MAX_PLAYERS}" --arg motd "${MOTD}" '{instance_id:$id,game_mode:$game_mode,difficulty:$difficulty,whitelist:$whitelist,enforce_whitelist:$enforce,max_players:$max_players,motd:$motd,source_software:$software,version:$version,loader_version:$loader} + (if $build == "" then {} else {pufferfish_build:($build|tonumber)} end) + (if $translation == "" then {} else {translation_sha256:$translation} end) + (if $crossplay then {bedrock_enabled:($enabled == "true"),bedrock_port:$port} else {} end)' > "${portable_tmp}"
 jv_migration_publish_private "${portable_tmp}" "${transaction}/portable.json"
 
 # Restore destination-owned values before normalizing the staged runtime files.

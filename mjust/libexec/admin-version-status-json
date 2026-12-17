@@ -312,6 +312,14 @@ if (( $# != 3 )); then
         installed="$(installed_from_log)"
     fi
 fi
+# Setup previews, settings and update candidates share the activation resolver.
+# Keep the earlier matrix preflight and reviewed Switch artifact checks separate.
+jv_crossplay_mod_compatible() {
+    local selection
+    selection="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py resolve "$1" "$2" "$3")" || return "$?"
+    [[ ${selection} == native || ${selection} =~ ^[a-f0-9]{64}$ ]]
+}
+
 find_crossplay_supported_version() {
     local candidate="$1" geyser="$2" recommended="$3" latest="$4" catalog="${5:-}"
     local suggestions suggestion suggestion_loader alternative
@@ -663,11 +671,22 @@ fi
 managed_crossplay_available=false
 waiting_for_compatibility=false
 mod_artifacts='{}'
+translated=no
 if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fabric || ${target_type} == neoforge ) && -n ${installed} && -n ${installed_loader} ]]; then
-    mod_artifacts="$(jv_crossplay_mod_status_artifacts "${target_type}" "${installed}" "${installed_loader}" || printf '{}')"
+    if [[ -n ${JV_INSTANCE_ID:-} && ${configured_type} == "${target_type}" ]] &&
+        jq -e '.runtime.translation_sha256 != null' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
+        translated=yes
+        mod_artifacts="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py status "${JV_INSTANCE_ID}" "${target_type}" "${installed}" "${installed_loader}" 2>/dev/null || printf '{}')"
+    else
+        mod_artifacts="$(jv_crossplay_mod_status_artifacts "${target_type}" "${installed}" "${installed_loader}" || printf '{}')"
+    fi
 fi
 candidate_crossplay_compatible() {
     if [[ ( ${target_type} == fabric || ${target_type} == neoforge ) && ${candidate} == "${installed}" && ${loader} == "${installed_loader}" ]]; then
+        if [[ ${translated} == yes ]]; then
+            jq -e '.complete and has("geyser-viaproxy") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
+            return "$?"
+        fi
         jq -e '.complete and has("geyser") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
     else
         jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "${geyser_version}"
@@ -677,8 +696,8 @@ if [[ ${network_member} == false ]]; then
     if server_supports_viaversion "${target_type}"; then
         managed_crossplay_available=true
     elif [[ ${bedrock} != yes && -n ${candidate} && -n ${loader} ]] && server_supports_managed_crossplay "${target_type}"; then
-        # The settings toggle requires proof for the exact installed mod pair.
-        if jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" ''; then
+        # The settings toggle needs an exact native or translated candidate.
+        if jv_crossplay_mod_compatible "${target_type}" "${candidate}" "${loader}" >/dev/null 2>&1; then
             managed_crossplay_available=true
         fi
     fi
@@ -744,7 +763,13 @@ if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == pap
 elif [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fabric || ${target_type} == neoforge ) ]]; then
     geyser_metadata="$(jq -c '.geyser // {}' <<< "${mod_artifacts}")"
     floodgate_metadata="$(jq -c '.floodgate // {}' <<< "${mod_artifacts}")"
-    geyser_state="$(jv_crossplay_artifact_state geyser "${geyser_metadata}")"
+    if [[ ${translated} == yes ]]; then
+        if jq -e '.complete and has("geyser-viaproxy")' <<< "${mod_artifacts}" >/dev/null; then
+            geyser_state=up_to_date
+        fi
+    else
+        geyser_state="$(jv_crossplay_artifact_state geyser "${geyser_metadata}")"
+    fi
     floodgate_state="$(jv_crossplay_artifact_state floodgate "${floodgate_metadata}")"
     if [[ ${target_type} == fabric ]]; then
         fabric_api_state="$(jv_crossplay_artifact_state fabric-api "$(jq -c '."fabric-api" // {}' <<< "${mod_artifacts}")")"

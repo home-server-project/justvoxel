@@ -1808,6 +1808,78 @@ class SuspendedCrossplayCases:
         self.assertEqual((self.root/'config/standalone/settings.yml').read_bytes(),b'original cross-play settings')
         self.assertEqual((self.root/'mods/user.jar').read_bytes(),self.unowned['mods/user.jar'])
 
+    def test_cycle3c_translated_network_backup_and_repeated_leave(self):
+        import shutil
+        self.install_crossplay()
+        geyser = next(name for name in self.names if name.startswith('Geyser-'))
+        self.names = {name:value for name,value in self.names.items() if name!=geyser}
+        del self.jars[geyser]
+        (self.root/'mods'/geyser).unlink()
+        receipt = json.loads(self.raw_receipt)
+        del receipt['artifacts'][geyser]
+        self.receipt.write_text(json.dumps(receipt))
+        self.raw_receipt = self.receipt.read_bytes()
+        key = os.urandom(48)
+        self.write('config/floodgate/key.pem',key)
+        identity = hashlib.sha256(b'gateway release').hexdigest()
+        self.record['runtime']['translation_sha256'] = identity
+        self.save_record()
+
+        def check_backup():
+            tx = os.urandom(16).hex()
+            target = self.root.parent/('.restore-'+tx)/'replacement/data'
+            shutil.copytree(self.root,target)
+            config = (self.private/'config.json').read_bytes()
+            journal = dict(id=self.instance,transaction=tx,config_sha256=hashlib.sha256(config).hexdigest())
+            (self.private/'restore-journal.json').write_text(json.dumps(journal))
+            runtime['restore_gateway'](self.instance,'check')
+            self.assertEqual((target/'config/floodgate/key.pem').read_bytes(),key)
+            if self.record['network_member'] and self.software=='neoforge':
+                def inode(path):
+                    st = path.stat()
+                    return [st.st_dev,st.st_ino]
+                journal.update(original=inode(self.root),replacement=inode(target))
+                (self.private/'restore-journal.json').write_text(json.dumps(journal))
+                saved = target.parents[1]/'original'
+                self.root.rename(saved)
+                target.rename(self.root)
+                runtime['restore_gateway'](self.instance,'activate')
+                self.assert_suspended()
+                self.root.rename(target)
+                saved.rename(self.root)
+                runtime['restore_gateway'](self.instance,'rollback')
+                runtime['restore_gateway'](self.instance,'rollback')
+                self.assert_suspended()
+            artifact = self.parked(next(iter(self.names)),target) if self.record['network_member'] else target/'mods'/next(iter(self.names))
+            artifact.write_bytes(b'altered')
+            with self.assertRaises(ValueError):
+                runtime['restore_gateway'](self.instance,'check')
+
+        check_backup()
+        for cycle in range(2):
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
+            runtime['backend_preflight'](self.instance)
+            self.record['suspended_translation_sha256'] = self.record['runtime'].pop('translation_sha256')
+            self.membership(True)
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_suspended()
+            runtime['backend'](self.instance)
+            check_backup()
+            view = runtime['native_export_view'](self.instance,str(self.root))
+            self.assertEqual(view['translation'],identity)
+            self.assertEqual(set(view['moves']),{'mods/'+name for name in self.names})
+            runtime['backend_preflight'](self.instance,joining=False)
+            self.record['runtime']['translation_sha256'] = self.record.pop('suspended_translation_sha256')
+            self.membership(False)
+            if cycle:
+                self.state['config']['enabled'] = False
+                (self.network/'state.json').write_text(json.dumps(self.state))
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_restored()
+            self.assertEqual((self.root/'config/floodgate/key.pem').read_bytes(),key)
+        self.assertTrue(any(call.args[0][1:3]==['verify-release',identity]
+                            for call in self.offline_verifier.call_args_list))
+
     def test_join_restart_leave_and_disabled_network_restore_offline(self):
         self.install_crossplay()
         self.apply_join()

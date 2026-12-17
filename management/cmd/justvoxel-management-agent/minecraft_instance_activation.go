@@ -31,6 +31,7 @@ const instanceRuntimeHelper = "/usr/libexec/justvoxel/mjust/instance-runtime-pre
 type instanceRuntimeRecord struct {
 	PreferredVersionPolicy string                         `json:"preferred_version_policy,omitempty"`
 	SchemaVersion          int                            `json:"schema_version"`
+	SuspendedTranslation   string                         `json:"suspended_translation_sha256,omitempty"`
 	NetworkMember          bool                           `json:"network_member,omitempty"`
 	Runtime                minecraftInstanceRuntimeConfig `json:"runtime"`
 	Backups                *instanceRuntimeBackupStorage  `json:"backups,omitempty"`
@@ -67,19 +68,19 @@ type instanceActivationEvidence struct {
 	Changes        []instanceFirewallChange `json:"changes"`
 }
 type instanceRuntimeBackend struct {
-	networkCompatibilityCache *networkCompatibilityCache
-	consoleReadinessMu        sync.Mutex
-	consoleReadiness          map[string]*instanceConsoleReadiness
-	root, quadlets, staging   string
-	networkRoot               string // tests may isolate private Minecraft Network state
-	store                     *minecraftInstanceStore
-	command                   func(context.Context, string, ...string) ([]byte, error)
-	pause                     func(context.Context, time.Duration) error
-	snapshot                  func(context.Context) (minecraftInstanceRuntimeContext, uint32, uint32, error)
+	networkCompatibilityCache       *networkCompatibilityCache
+	consoleReadinessMu              sync.Mutex
+	consoleReadiness                map[string]*instanceConsoleReadiness
+	root, quadlets, slices, staging string
+	networkRoot                     string // tests may isolate private Minecraft Network state
+	store                           *minecraftInstanceStore
+	command                         func(context.Context, string, ...string) ([]byte, error)
+	pause                           func(context.Context, time.Duration) error
+	snapshot                        func(context.Context) (minecraftInstanceRuntimeContext, uint32, uint32, error)
 }
 
 var instanceRuntimes = &instanceRuntimeBackend{
-	root: "/etc/justvoxel/instances", quadlets: "/etc/containers/systemd", staging: "/var/lib/justvoxel-instance-runtime",
+	root: "/etc/justvoxel/instances", quadlets: "/etc/containers/systemd", slices: "/etc/systemd/system", staging: "/var/lib/justvoxel-instance-runtime",
 	command: instanceRuntimeCommand, snapshot: instanceRuntimeSnapshot,
 }
 var errInstanceRecovery = instanceRuntimeFailure("Instance runtime recovery is required. Retry the instance recovery operation.")
@@ -352,6 +353,9 @@ func (b *instanceRuntimeBackend) readRuntimeConfig(id string) (instanceRuntimeRe
 	if record.SchemaVersion != 1 || !validPreferredVersionPolicy(record.Runtime.Software, record.PreferredVersionPolicy) || record.Runtime.ID != id || (record.Runtime.ImageDigest != "" && !operationFingerprintPattern.MatchString(record.Runtime.ImageDigest)) || !validSetupServerType(record.Runtime.Software) || !instanceRuntimeSecretPattern.MatchString(record.Runtime.RCONPassword) || record.Storage.DataPath != filepath.Join(record.Storage.Root, "minecraft-instances", id, "data") {
 		return record, instanceRuntimeFailure("Invalid ID-to-runtime mapping.")
 	}
+	if !record.validSuspension() || !record.Runtime.validTranslation() || record.NetworkMember && record.Runtime.Translation != "" {
+		return record, errInstanceRecovery
+	}
 	if !instanceCrossplayValid(record.Runtime) {
 		if record.Runtime.Software == "bedrock" && !nativeBedrockVersionValid(record.Runtime) {
 			return record, errInstanceNativeBedrockVersion
@@ -457,6 +461,9 @@ func (b *instanceRuntimeBackend) verifyLive(record instanceRuntimeRecord) error 
 }
 
 func (b *instanceRuntimeBackend) readCommittedRuntimeFiles(record instanceRuntimeRecord) ([]byte, []byte, error) {
+	if err := b.verifyTranslation(record); err != nil {
+		return nil, nil, err
+	}
 	if err := networkPending(b); err != nil {
 		return nil, nil, err
 	}
@@ -543,6 +550,12 @@ func (b *instanceRuntimeBackend) storage(ctx context.Context, action string, rec
 type instanceCreateSoftwareProofKey struct{}
 
 func (b *instanceRuntimeBackend) validateSoftware(ctx context.Context, c minecraftInstanceRuntimeConfig) error {
+	return b.validateSoftwareSelection(ctx, c, false)
+}
+
+// A standalone resolver result already covers the exact game, loader and
+// managed artifacts. Reviewed imports and matrix fixtures keep their own proof.
+func (b *instanceRuntimeBackend) validateSoftwareSelection(ctx context.Context, c minecraftInstanceRuntimeConfig, selected bool) error {
 	if c.Software == "bedrock" {
 		if !nativeBedrockValid(c) {
 			return instanceRuntimeFailure("Invalid Bedrock runtime")
@@ -564,7 +577,7 @@ func (b *instanceRuntimeBackend) validateSoftware(ctx context.Context, c minecra
 	}
 	_, err := b.command(ctx, instanceRuntimeHelper, args...)
 	migration, _ := ctx.Value(reviewedMigrationInstanceKey{}).(reviewedMigrationInstance)
-	if err == nil && c.BedrockEnabled && (c.Software == "fabric" || c.Software == "neoforge") &&
+	if err == nil && !selected && c.Translation == "" && c.BedrockEnabled && (c.Software == "fabric" || c.Software == "neoforge") &&
 		!(migration.id == c.ID && migration.crossplayVerified) {
 		_, err = b.command(ctx, instanceRuntimeHelper, "crossplay", c.Software, c.Version, c.LoaderVersion)
 	}
@@ -778,8 +791,13 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		if err != nil {
 			return err
 		}
+		files.Companions = translationUnits(next.Runtime)
 		all = []minecraftInstanceRuntimeFiles{files}
 	} else {
+		if err = b.selectTranslation(ctx, previous, &next); err != nil {
+			return err
+		}
+		records = instanceReplaceRecord(records, next)
 		all, err = b.render(snapshot, records)
 		if err != nil {
 			return err
@@ -1005,7 +1023,7 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	source, hasSwitchSource := ctx.Value(switchSourcePublicationKey{}).(switchRuntimeApplyAuthorization)
 	sourceVerified := maintenance && hasSwitchSource && reflect.DeepEqual(source.previous, previous) && reflect.DeepEqual(source.next, next)
 	if !bootOnly && !whitelistOnly && !committedOnly && !createVerified && !sourceVerified {
-		if err = b.validateSoftware(ctx, next.Runtime); err != nil {
+		if err = b.validateSoftwareSelection(ctx, next.Runtime, next.standaloneSelection(ctx)); err != nil {
 			return err
 		}
 	}
@@ -1173,6 +1191,18 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 			return fail()
 		}
 	}
+	if previous.EnvironmentSHA256 != "" && previous.Runtime.Translation != "" && next.Runtime.Translation == "" {
+		if err = b.stopTranslation(ctx, previous.Runtime); err != nil {
+			return fail()
+		}
+	}
+	priorRuntime := previous.Runtime
+	if previous.EnvironmentSHA256 == "" {
+		priorRuntime.Translation = ""
+	}
+	if err = b.publishTranslation(priorRuntime, next.Runtime, false); err != nil {
+		return fail()
+	}
 	if !legacyBedrock && !bedrockVersion {
 		if err = b.writePrivate(quadlet, files.Quadlet, previous.QuadletSHA256 != ""); err != nil {
 			return fail()
@@ -1204,6 +1234,40 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		return fail()
 	}
 	diagnostic = errContainerPublishApply
+	if reviewedMigration && migration.crossplayVerified {
+		// The enclosing data transaction owns rollback through runtime validation.
+		// A standalone trial must never restore definitions against imported data.
+		if previous.Runtime.Translation != "" {
+			if err = b.removePrivate(b.translationTrial(id)); err != nil {
+				return fail()
+			}
+		}
+	} else if next.Runtime.Translation != "" && previous.EnvironmentSHA256 != "" && previous.Runtime.Translation == next.Runtime.Translation {
+		// Preserve the last known working definition across preference-only edits
+		// made between translated publication and its first start.
+		if raw, readErr := b.readPrivate(b.translationTrial(id)); readErr == nil {
+			var trial instanceActivationEvidence
+			if instanceDecode(raw, &trial) != nil || trial.ID != id || trial.Target.Runtime.ID != id {
+				return fail()
+			}
+			if len(changes) == 0 && reflect.DeepEqual(trial.Target, previous) {
+				trial.Target = next
+				if err = b.writeJSON(b.translationTrial(id), trial, true); err != nil {
+					return fail()
+				}
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return fail()
+		}
+	} else if next.Runtime.Translation != "" && previous.EnvironmentSHA256 != "" && previous.Runtime.Translation != next.Runtime.Translation {
+		if err = b.writeJSON(b.translationTrial(id), evidence, true); err != nil {
+			return fail()
+		}
+	} else if previous.Runtime.Translation != "" && next.Runtime.Translation == "" {
+		if err = b.removePrivate(b.translationTrial(id)); err != nil {
+			return fail()
+		}
+	}
 	if err = b.clearPending(pendingPath); err != nil {
 		return errInstanceRecovery
 	}
@@ -1213,6 +1277,9 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 	return nil
 }
 func (b *instanceRuntimeBackend) verifyHashes(r instanceRuntimeRecord) error {
+	if err := b.verifyTranslation(r); err != nil {
+		return err
+	}
 	_, env, q := b.paths(r.Runtime.ID)
 	e, err := b.readPrivate(env)
 	if err != nil {
@@ -1247,6 +1314,16 @@ func (b *instanceRuntimeBackend) validateBundle(ctx context.Context, path string
 		return instanceRuntimeFailure("Rendered Quadlet validation failed.")
 	}
 	for _, f := range files {
+		for name, want := range f.Companions {
+			staged, e := b.readPrivate(filepath.Join(path, name))
+			unit := strings.TrimSuffix(name, ".container") + ".service"
+			if strings.HasSuffix(name, ".network") {
+				unit = strings.TrimSuffix(name, ".network") + "-network.service"
+			}
+			if e != nil || !bytes.Equal(staged, want) || (!strings.HasSuffix(name, ".slice") && !translationGenerated(output, unit)) {
+				return errInstanceRecovery
+			}
+		}
 		if !strings.Contains(string(output), f.UnitName) {
 			return instanceRuntimeFailure("Rendered Quadlet did not generate its expected service.")
 		}
@@ -1280,6 +1357,13 @@ func (b *instanceRuntimeBackend) rollbackActivation(ctx context.Context, e insta
 				return err
 			}
 		}
+	}
+	priorRuntime := e.Previous.Runtime
+	if e.Previous.EnvironmentSHA256 == "" {
+		priorRuntime.Translation = ""
+	}
+	if err := b.publishTranslation(e.Target.Runtime, priorRuntime, true); err != nil {
+		return err
 	}
 	// Pending stays present until restoration, firewall, reload and hashes agree.
 	// No stop, start, world removal, or unrelated firewall reload occurs here.
@@ -1350,6 +1434,22 @@ func (b *instanceRuntimeBackend) rollbackActivation(ctx context.Context, e insta
 		return errInstanceRecovery
 	} else if !startPre && observed.State != "stopped" && observed.State != "running" && observed.State != "failed" {
 		return errInstanceRecovery
+	}
+	if e.Target.Runtime.Translation != "" {
+		path := b.translationTrial(id)
+		if data, readErr := b.readPrivate(path); readErr == nil {
+			var trial instanceActivationEvidence
+			if instanceDecode(data, &trial) != nil || trial.ID != id {
+				return errInstanceRecovery
+			}
+			if reflect.DeepEqual(trial, e) {
+				if err := b.removePrivate(path); err != nil {
+					return err
+				}
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return readErr
+		}
 	}
 	return b.clearPending(filepath.Join(dir, "pending.json"))
 }
@@ -1485,8 +1585,45 @@ func (b *instanceRuntimeBackend) verifyRuntimeCoverage(records []instanceRuntime
 	for _, r := range records {
 		configured[r.Runtime.ID] = r
 	}
+	// A crash can leave just the slice after the two Quadlets were retired.
+	if b.slices != "" {
+		units, err := os.ReadDir(b.slices)
+		if err != nil {
+			return err
+		}
+		for _, unit := range units {
+			name := unit.Name()
+			if !strings.HasPrefix(name, "jvcrossplay") || !strings.HasSuffix(name, ".slice") {
+				continue
+			}
+			id := "jv-" + strings.TrimSuffix(strings.TrimPrefix(name, "jvcrossplay"), ".slice")
+			if !instanceIDPattern.MatchString(id) {
+				continue
+			}
+			record, ok := configured[id]
+			if !ok {
+				return errInstanceRecovery
+			}
+			pending, e := b.pending(id)
+			if e != nil || !pending && (record.Runtime.Translation == "" || b.verifyTranslation(record) != nil) {
+				return errInstanceRecovery
+			}
+		}
+	}
 	for _, entry := range entries {
 		name := entry.Name()
+		if strings.HasPrefix(name, "crossplay-jv-") && (strings.HasSuffix(name, ".network") || strings.HasSuffix(name, ".container")) {
+			id := strings.TrimSuffix(strings.TrimPrefix(name, "crossplay-"), filepath.Ext(name))
+			r, ok := configured[id]
+			if !ok {
+				return errInstanceRecovery
+			}
+			pending, e := b.pending(id)
+			if e != nil || !pending && (r.Runtime.Translation == "" || b.verifyTranslation(r) != nil) {
+				return errInstanceRecovery
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, "minecraft-jv-") || !strings.HasSuffix(name, ".container") {
 			continue
 		}

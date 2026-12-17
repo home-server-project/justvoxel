@@ -254,6 +254,75 @@ class IndependentRestore(unittest.TestCase):
         self.assertEqual(config.read_text(), original_config)
         self.assertTrue((self.backups/'jv-aaaaaa'/self.archive).is_file())
 
+    def translated_backup(self,software):
+        import runpy
+        tools=runpy.run_path(str(REPO/'tests/test-minecraft-network-runtime.py'))
+        base=self.configs/'jv-aaaaaa'
+        record=json.loads((base/'config.json').read_bytes())
+        runtime=record['runtime']
+        runtime.update(software=software,loader_version='20.6.119',image_tag='java21',
+                       version_policy='pinned',bedrock_enabled=True)
+        cache=self.root/'cache'
+        cache.mkdir(mode=0o700)
+        for name in ('managed-crossplay-mod-ownership','managed-crossplay-proxy.py','minecraft-network-runtime'):
+            source=(REPO/'mjust/libexec'/name).read_text()
+            self.tool(self.helpers/name,source.replace('/etc/justvoxel/instances',str(self.configs))
+                      .replace('/usr/libexec/justvoxel/mjust',str(self.helpers))
+                      .replace('/var/lib/justvoxel-crossplay',str(cache)))
+        proxy=runpy.run_path(str(self.helpers/'managed-crossplay-proxy.py'))
+        release=cache/'candidate'
+        release.mkdir(mode=0o700)
+        mods=self.data/'mods'
+        mods.mkdir()
+        hashes={}
+        for name in proxy['artifacts'](software):
+            project=name.partition('.')[0]
+            if name.endswith('.json'):
+                (release/name).write_text(json.dumps(dict(project=project,platform=software,game=runtime['version'],
+                    loader=runtime['loader_version'],sha256=proxy['digest'](release/(project+'.jar')))))
+            elif project in ('floodgate','fabric-api'):
+                jar=tools['fabric_jar'](project) if software=='fabric' else tools['forge_jar'](
+                    software,project,loader='[20.6,20.7)',contract=False)
+                (release/name).write_bytes(jar)
+                target='floodgate-'+software+'.jar' if project=='floodgate' else name
+                (mods/target).write_bytes(jar)
+                hashes[target]=hashlib.sha256(jar).hexdigest()
+            else:
+                (release/name).write_bytes(project.encode())
+        release_id=proxy['manifest'](release,software,runtime['version'],runtime['loader_version'])
+        release.rename(cache/release_id)
+        runtime['translation_sha256']=release_id
+        self.private(base/'config.json',json.dumps(record))
+        receipt=base/'crossplay-mods.json'
+        self.private(receipt,json.dumps(dict(schema=1,platform=software,artifacts=hashes)))
+        binding=dict(instance=runtime['id'],game=runtime['version'],loader=runtime['loader_version'],
+                     receipt_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest())
+        os.setxattr(receipt,'user.justvoxel.crossplay-compatibility',json.dumps(binding,sort_keys=True).encode())
+        os.setxattr(receipt,'user.justvoxel.crossplay-metadata',json.dumps(dict(binding=binding)).encode())
+        key=self.data/'config/floodgate/key.pem'
+        key.parent.mkdir(parents=True)
+        token=os.urandom(64)
+        key.write_bytes(token)
+        self.run_helper('create')
+        self.archive=next(m['archive'] for m in self.inventory() if m['software']==software)
+        with tarfile.open(self.backups/'jv-aaaaaa'/self.archive) as archive:
+            self.assertEqual(archive.getmember('data').pax_headers['JUSTVOXEL.translation.sha256'],release_id)
+        key.write_bytes(b'later identity')
+        self.prepare()
+        self.restore('shutdown')
+        self.restore('activate')
+        self.assertEqual(key.read_bytes(),token)
+        for name,digest in hashes.items():
+            self.assertEqual(hashlib.sha256((mods/name).read_bytes()).hexdigest(),digest)
+        self.restore('rollback')
+        self.assertEqual(key.read_bytes(),b'later identity')
+
+    def test_cycle3c_fabric_restore(self):
+        self.translated_backup('fabric')
+
+    def test_cycle3c_neoforge_restore(self):
+        self.translated_backup('neoforge')
+
     def test_mod_loader_pin_required_for_restore(self):
         config=self.configs/'jv-aaaaaa/config.json'
         record=json.loads(config.read_text())
