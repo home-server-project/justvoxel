@@ -30,7 +30,7 @@ var (
 	setupDiagnosticInlineSecretPattern = regexp.MustCompile(`(?i)\b[a-z0-9_]*(password|secret|token|authorization|cookie|credential)[a-z0-9_]*\s*[:=]\s*[^\s]+`)
 	setupDiagnosticKeyPattern          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 	runBootcStatusJSON                 = func(ctx context.Context) ([]byte, error) {
-		return exec.CommandContext(ctx, "bootc", "status", "--json").CombinedOutput()
+		return bootcCommand(ctx, "status", "--json").CombinedOutput()
 	}
 	runSetupDiagnosticCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()

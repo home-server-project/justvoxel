@@ -70,16 +70,23 @@ type adminSystemUpdateStatus struct {
 	Message               string                       `json:"message,omitempty"`
 }
 
+// Give each bootc invocation a temporary mount namespace so storage bind
+// mounts cannot accumulate in the persistent agent (bootc-dev/bootc#2455).
+func bootcCommand(ctx context.Context, args ...string) *exec.Cmd {
+	args = append([]string{"--mount", "--propagation", "slave", "--", "/usr/bin/bootc"}, args...)
+	return exec.CommandContext(ctx, "/usr/bin/unshare", args...)
+}
+
 var runBootcStatus = func(ctx context.Context) ([]byte, error) {
-	return exec.CommandContext(ctx, "bootc", "status", "--json", "--format-version=1").Output()
+	return bootcCommand(ctx, "status", "--json", "--format-version=1").Output()
 }
 
 var runBootcUpgrade = func(ctx context.Context) ([]byte, error) {
-	return exec.CommandContext(ctx, "bootc", "upgrade", "--download-only").CombinedOutput()
+	return bootcCommand(ctx, "upgrade", "--download-only").CombinedOutput()
 }
 
 var runBootcUpgradeCheck = func(ctx context.Context) ([]byte, error) {
-	return exec.CommandContext(ctx, "bootc", "upgrade", "--check").CombinedOutput()
+	return bootcCommand(ctx, "upgrade", "--check").CombinedOutput()
 }
 
 // Shared with the persistent reboot worker: staging cannot replace its target.
@@ -101,7 +108,7 @@ func lockSystemUpdate() (*os.File, error) {
 var acquireSystemUpdateLock = lockSystemUpdate
 
 var runBootcActivate = func(ctx context.Context) error {
-	return exec.CommandContext(ctx, "bootc", "upgrade", "--from-downloaded").Run()
+	return bootcCommand(ctx, "upgrade", "--from-downloaded").Run()
 }
 
 // The root worker holds system-update.lock throughout activation and shutdown.

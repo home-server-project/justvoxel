@@ -46,9 +46,15 @@ grep -Fq '"${JV_SYSTEM_UPDATE_API_CLIENT}" POST /v1/admin/system/updates' "${sys
 grep -Fq 'GET /v1/admin/system/updates' "${system_update_agent}" || fail 'System Update status route missing'
 grep -Fq 'POST /v1/admin/system/updates/check' "${system_update_agent}" || fail 'System Update fresh-check route missing'
 grep -Fq 'POST /v1/admin/system/updates' "${system_update_agent}" || fail 'System Update apply route missing'
-grep -Fq 'exec.CommandContext(ctx, "bootc", "status", "--json", "--format-version=1")' "${system_update_agent}" || fail 'System Update backend bootc status command missing'
-grep -Fq 'exec.CommandContext(ctx, "bootc", "upgrade", "--check")' "${system_update_agent}" || fail 'System Update backend fresh registry check missing'
-grep -Fq 'exec.CommandContext(ctx, "bootc", "upgrade", "--download-only")' "${system_update_agent}" || fail 'System Update backend download-only staging command missing'
+grep -Fq 'func bootcCommand(ctx context.Context, args ...string) *exec.Cmd {' "${system_update_agent}" || fail 'Isolated bootc helper missing'
+grep -Fq 'args = append([]string{"--mount", "--propagation", "slave", "--", "/usr/bin/bootc"}, args...)' "${system_update_agent}" || fail 'bootc mount namespace isolation missing'
+grep -Fq 'return exec.CommandContext(ctx, "/usr/bin/unshare", args...)' "${system_update_agent}" || fail 'bootc must run through unshare'
+if [[ "$(grep -Fo 'exec.Command' "${system_update_agent}" | wc -l)" -ne 1 ]]; then
+    fail 'System Update commands must not bypass the isolated bootc helper'
+fi
+grep -Fq 'return bootcCommand(ctx, "status", "--json", "--format-version=1").Output()' "${system_update_agent}" || fail 'System Update backend bootc status command missing'
+grep -Fq 'return bootcCommand(ctx, "upgrade", "--check").CombinedOutput()' "${system_update_agent}" || fail 'System Update backend fresh registry check missing'
+grep -Fq 'return bootcCommand(ctx, "upgrade", "--download-only").CombinedOutput()' "${system_update_agent}" || fail 'System Update backend download-only staging command missing'
 if grep -Eq -- '--apply' "${system_update_agent}"; then fail 'System Update backend contains an automatic bootc reboot mode'; fi
 grep -Fq 'JustVoxel operating system' "${os_status}" || fail 'OS status summary missing'
 
@@ -144,7 +150,7 @@ if grep -Fq "'Operating system status'" "${menu}" || grep -Fq "'Check / download
 fi
 
 
-grep -Fq 'exec.CommandContext(ctx, "bootc", "upgrade", "--from-downloaded")' "${system_update_agent}" || fail 'Downloaded stage activation missing'
+grep -Fq 'return bootcCommand(ctx, "upgrade", "--from-downloaded").Run()' "${system_update_agent}" || fail 'Downloaded stage activation missing'
 grep -Fq 'system-update-activate "${JV_UPDATE_REBOOT_DIGEST:-}"' "${system_update_reboot_worker}" || fail 'Worker must activate reviewed downloaded stage'
 grep -Fq 'mask bootc-fetch-apply-updates.timer' "${build_common}" || fail 'Upstream automatic reboot timer must be masked'
 grep -Fq 'enable justvoxel-system-update-stage.timer' "${build_common}" || fail 'JustVoxel staging timer must be enabled'
