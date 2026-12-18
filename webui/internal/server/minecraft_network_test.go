@@ -467,6 +467,8 @@ func TestMinecraftNetworkAdvertisedVersionPresentation(t *testing.T) {
 		software, status, latest, reason string
 		eligible, showComparison         bool
 	}{
+		{"fabric", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
+		{"quilt", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
 		{"forge", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
 		{"neoforge", "compatibility-unavailable", "110.12.10", "Exact compatibility unavailable.", false, true},
 		{"neoforge", "compatibility-unavailable", "", "Exact compatibility unavailable.", false, false},

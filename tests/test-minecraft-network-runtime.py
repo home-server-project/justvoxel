@@ -2232,6 +2232,31 @@ class FabricSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
     software = 'fabric'
     setUp = FabricNetworkLifecycle.setUp
 
+    def test_advertised_versions_on_fabric_and_quilt(self):
+        import urllib.parse
+        for platform in ('fabric','quilt'):
+            with self.subTest(platform=platform):
+                self.record['runtime'].update(software=platform,version='26.4.1',loader_version='0.18.4',image_tag='java25')
+                self.save_record()
+                catalog = [
+                    dict(self.releases[runtime['FPL_PROJECT']],id='old1',game_versions=['1.21.11'],date_published='2025-12-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='cur1',game_versions=['26.3'],date_published='2026-06-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='beta1',game_versions=['26.4'],version_type='beta'),
+                ]
+                def catalog_metadata(url):
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    self.assertEqual(json.loads(query['loaders'][0]),['fabric'])
+                    if 'game_versions' in query:
+                        self.assertEqual(json.loads(query['game_versions'][0]),['26.4.1'])
+                        return []
+                    return catalog
+                fetch = mock.Mock(side_effect=AssertionError('advertisement downloaded an artifact'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':catalog_metadata,'fetch_modrinth_artifact':fetch}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{
+                        'status':'compatibility-unavailable','installed_minecraft_version':'26.4.1',
+                        'latest_advertised_minecraft_version':'26.3'})
+                fetch.assert_not_called()
+
 
 class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
     software = 'neoforge'
@@ -2242,6 +2267,19 @@ class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
         self.pcf = forge_jar('neoforge',loader='[20.6,20.7)')
         self.save_record()
 
+    def test_availability_key_tracks_translation_floodgate_key_and_cache(self):
+        self.record['runtime']['translation_sha256'] = 'a'*64
+        self.save_record()
+        with tempfile.TemporaryDirectory() as cache_dir, mock.patch.dict(runtime,{'CROSSPLAY_CACHE':cache_dir}):
+            absent = runtime['availability_key'](self.instance)
+            self.write('config/floodgate/key.pem',b'initial-key')
+            with_key = runtime['availability_key'](self.instance)
+            self.assertNotEqual(absent,with_key)
+            self.write('config/floodgate/key.pem',b'rotated-key')
+            self.assertNotEqual(with_key,runtime['availability_key'](self.instance))
+            with_rotated = runtime['availability_key'](self.instance)
+            (Path(cache_dir)/('a'*64)).mkdir()
+            self.assertNotEqual(with_rotated,runtime['availability_key'](self.instance))
 
 if __name__ == '__main__':
     unittest.main()

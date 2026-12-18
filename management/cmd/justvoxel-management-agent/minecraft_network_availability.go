@@ -127,7 +127,7 @@ func (b *instanceRuntimeBackend) networkCompatibility(ctx context.Context, recor
 	}
 	if err == nil && len(output) <= 256 && instanceDecode(output, &response) == nil {
 		result = networkCompatibilityPublic(response.Status, c.Version)
-		if response.Status == "compatibility-unavailable" && (c.Software == "forge" || c.Software == "neoforge") {
+		if response.Status == "compatibility-unavailable" && (c.Software == "fabric" || c.Software == "quilt" || c.Software == "forge" || c.Software == "neoforge") {
 			installed, latest := response.InstalledMinecraftVersion, response.LatestAdvertisedMinecraftVersion
 			if installed != "" || latest != "" {
 				if len(installed) <= 32 && len(latest) <= 32 && installed == c.Version && latest != installed &&

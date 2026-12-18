@@ -26,6 +26,7 @@ import urllib.parse
 
 ROOT = '/etc/justvoxel/minecraft-network'
 INSTANCE_ROOT = '/etc/justvoxel/instances'
+CROSSPLAY_CACHE = '/var/lib/justvoxel-crossplay'
 PINNED_WHITELIST_SHA256 = '35c059c0913f2fa3cb75265edda4d84df84465c1ebebaefef3918e02be8bfbf5'
 MAX_JAR = 64 * 1024 * 1024
 BAKED_ROOT = '/usr/lib/justvoxel/minecraft-network'
@@ -749,7 +750,7 @@ def load_fabric_stage(instance,record,root,evidence,strict_inventory=True):
     return manifest
 
 
-def resolve_fabric(record,root):
+def resolve_fabric(record,root,*,availability=False):
     if os.path.lexists(safe(root+'/'+PORTABLE_NAME)):
         # Standalone startup owns portable restoration. Do not consume imported
         # evidence as a side effect of an enrollment that has not committed.
@@ -762,7 +763,12 @@ def resolve_fabric(record,root):
     original = read(root+'/'+FPL_CONFIG,256*1024) if os.path.exists(safe(root+'/'+FPL_CONFIG)) else b''
     forwarding_config(original,'0'*64) # validate TOML before downtime, without live writes
     selected = None
-    for release in modrinth_release(FPL_PROJECT,context['game']):
+    releases = modrinth_release(FPL_PROJECT,context['game'],availability=availability)
+    if availability and not releases:
+        latest = latest_advertised_game_version(FPL_PROJECT,context['game'],'fabric')
+        if latest:
+            raise PCFGameUnavailable(context['game'],latest)
+    for release in releases:
         try:
             data,mods,entry = release_artifact(release,FPL_PROJECT,context['game'],'fabricproxy-lite')
             dependencies = release.get('dependencies',[])
@@ -1181,6 +1187,19 @@ class PCFGameUnavailable(ValueError):
         self.latest = latest
 
 
+def latest_advertised_game_version(project_id,game,platform):
+    # Use loader-specific release records. Project-wide versions mix loaders,
+    # and the exact-release candidate cap would hide older advertisements.
+    catalog = modrinth_release(project_id,None,platform=platform,availability=True)
+    versions = {version for release in catalog for version in release['game_versions']}
+    stable = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,2}'
+    if game not in versions and len(game)<=32 and re.fullmatch(stable,game):
+        stable_versions = [v for v in versions if re.fullmatch(stable,v)]
+        if stable_versions and all(numeric(v)!=numeric(game) for v in stable_versions):
+            return max(stable_versions,key=lambda v:(numeric(v),v))
+    return None
+
+
 def resolve_pcf(context, *, availability=False):
     import zipfile
     try:
@@ -1199,16 +1218,9 @@ def resolve_pcf(context, *, availability=False):
     game,platform = context['game'],context['software']
     releases = modrinth_release(project['id'],game,platform=platform,availability=availability)
     if availability and not releases:
-        # Use loader-specific release records. Project-wide versions mix loaders,
-        # and the exact-release candidate cap would hide older advertisements.
-        catalog = modrinth_release(project['id'],None,platform=platform,availability=True)
-        versions = {version for release in catalog for version in release['game_versions']}
-        stable = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,2}'
-        if game not in versions and len(game)<=32 and re.fullmatch(stable,game):
-            stable_versions = [v for v in versions if re.fullmatch(stable,v)]
-            if stable_versions and all(numeric(v)!=numeric(game) for v in stable_versions):
-                latest = max(stable_versions,key=lambda v:(numeric(v),v))
-                raise PCFGameUnavailable(game,latest)
+        latest = latest_advertised_game_version(project['id'],game,platform)
+        if latest:
+            raise PCFGameUnavailable(game,latest)
     for release in releases:
         try:
             if (not isinstance(release.get('version_number'),str) or release.get('status')!='listed'
@@ -1750,6 +1762,7 @@ def availability_key(instance):
     config = FPL_CONFIG if profile=='fabric-family' else PCF_CONFIG
     paths = [INSTANCE_ROOT+'/'+instance+'/network-before.json',root+'/'+PORTABLE_NAME,root+'/'+config]
     receipt = None
+    floodgate_key_path = None
     ownership_paths = set()
     names = STANDALONE_MODS.get(record['runtime']['software'])
     if names:
@@ -1759,6 +1772,16 @@ def availability_key(instance):
         ownership_paths.update([*parked,*(root+'/mods/'+name for name in names)])
         if record['runtime']['software']=='fabric':
             ownership_paths.add(root+'/mods/fabric-api.jar')
+        identity = gateway_identity(record)
+        if identity:
+            floodgate_key_path = root+'/config/floodgate/key.pem'
+            paths.append(floodgate_key_path)
+            cache_entry = CROSSPLAY_CACHE+'/'+identity
+            if os.path.lexists(cache_entry):
+                cache_info = os.lstat(cache_entry)
+                digest.update(str((cache_info.st_uid,cache_info.st_gid,cache_info.st_mode,cache_info.st_ino,cache_info.st_mtime_ns)).encode())
+            else:
+                digest.update(b'crossplay-cache-absent')
         digest.update(str(os.path.lexists(INSTANCE_ROOT+'/'+instance+'/crossplay-staging')).encode())
         owner = os.stat(os.path.dirname(receipt))
         digest.update(str((owner.st_uid,owner.st_gid,owner.st_mode,owner.st_ino)).encode())
@@ -1791,7 +1814,7 @@ def availability_key(instance):
             continue
         info = os.stat(path)
         digest.update(str((info.st_uid,info.st_gid,info.st_mode,info.st_ino,info.st_nlink)).encode())
-        data = read(path,65536 if path==receipt else MAX_JAR)
+        data = read(path,65536 if path in (receipt,floodgate_key_path) else MAX_JAR)
         digest.update(hashlib.sha256(data).digest())
         if path in ownership_paths:
             digest.update(path_mount(path).encode())
@@ -1841,7 +1864,7 @@ def backend_availability(instance):
             scan_forge_mods(root)
         phase = 'provider'
         if profile == 'fabric-family':
-            resolve_fabric(record,root)
+            resolve_fabric(record,root,availability=True)
         else:
             resolve_forge(record,root,availability=True)
         return {'status':'supported'}
