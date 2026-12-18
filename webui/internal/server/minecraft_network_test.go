@@ -104,8 +104,8 @@ func TestMinecraftNetworkCompactPresentation(t *testing.T) {
 		}
 		for _, want := range []string{
 			`class="minecraft-network"`, `minecraft-network-panel`,
-			`minecraft-network-status-disabled">Disabled</span>`,
-			`minecraft-network-status-enabled">` + enabledLabel + `</span>`,
+			`<span class="badge minecraft-network-status minecraft-network-status-disabled">Disabled</span>`,
+			`<span class="badge minecraft-network-status minecraft-network-status-enabled">` + enabledLabel + `</span>`,
 			`class="minecraft-player-controls"`, `class="minecraft-player-add"`,
 			`class="minecraft-player-platform"`, `class="minecraft-player-input"`,
 			`class="minecraft-whitelist-list"`, `No players on the network whitelist.`,
@@ -182,8 +182,8 @@ func TestMinecraftNetworkCompactPresentation(t *testing.T) {
 			`<label>Java<input name="java_port" type="number" min="1024" max="65535" value="25565" required></label>`,
 			`<label>Bedrock<input name="bedrock_port" type="number" min="1024" max="65535" value="19132" required></label>`,
 			`class="minecraft-network-toggle"`,
-			`minecraft-network-status-disabled">Disabled</span>`,
-			`minecraft-network-status-enabled">` + enabledLabel + `</span>`,
+			`<span class="badge minecraft-network-status minecraft-network-status-disabled">Disabled</span>`,
+			`<span class="badge minecraft-network-status minecraft-network-status-enabled">` + enabledLabel + `</span>`,
 		} {
 			if !strings.Contains(lane, want) {
 				t.Errorf("missing port/toggle lane contract %q", want)
@@ -257,7 +257,7 @@ func TestMinecraftNetworkCompactStylesAreScoped(t *testing.T) {
 		".minecraft-network .minecraft-network-ports":                                                          {"display:flex", "flex-wrap:wrap"},
 		".minecraft-network .minecraft-network-ports input":                                                    {"width:6.5rem", "min-width:0", "max-width:100%"},
 		".minecraft-network .minecraft-network-toggle":                                                         {"gap:.65rem", "margin:0 0 0 auto", "align-items:center"},
-		".minecraft-network .minecraft-network-status-disabled":                                                {"color:#ffc1b8"},
+		".minecraft-network .minecraft-network-status-disabled":                                                {"background:color-mix(in srgb,var(--jv-error) 14%,transparent)", "color:#ffc1b8"},
 		".minecraft-network .minecraft-network-status-enabled":                                                 {"color:#8ad4a9", "display:none"},
 		".minecraft-network .minecraft-network-toggle:has(input:checked) .minecraft-network-status-disabled":   {"display:none"},
 		".minecraft-network .minecraft-network-toggle:has(input:checked) .minecraft-network-status-enabled":    {"display:inline"},
