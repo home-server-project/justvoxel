@@ -965,7 +965,9 @@ func (b *instanceRuntimeBackend) applyRuntime(ctx context.Context, previous inst
 		}
 	}
 	switchApply := maintenance && switchRuntimeApplyAuthorized(ctx, previous, next)
-	if previous.EnvironmentSHA256 != "" && previous.Runtime.LoaderVersion != next.Runtime.LoaderVersion && !reviewedMigration && !switchApply {
+	modLoaderVersionApply := maintenance && previous.Runtime.Software == next.Runtime.Software &&
+		javaServerModLoader(previous.Runtime.Software) && ctx.Value(reviewedModLoaderVersionKey{}) == true
+	if previous.EnvironmentSHA256 != "" && previous.Runtime.LoaderVersion != next.Runtime.LoaderVersion && !reviewedMigration && !switchApply && !modLoaderVersionApply {
 		if err = b.storage(ctx, "version-empty", previous); err != nil {
 			return instanceRuntimeFailure("Loader changes on existing data require separate compatibility support. No loader was changed.")
 		}

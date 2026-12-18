@@ -155,7 +155,7 @@ if (versionLauncher && versionDialog) {
   // Let the native select change event settle before changing form geometry.
   const settleSelectChange = () => new Promise((resolve) => setTimeout(resolve, 0));
   const requiresRuntimeUpdate = (plan, status) => {
-    if (["bedrock", "spigot"].includes(status?.server_type)) return Boolean(status.runtime_update_required);
+    if (["bedrock", "spigot", "fabric", "neoforge", "forge", "quilt"].includes(status?.server_type)) return Boolean(status.runtime_update_required);
     return Boolean(status?.selected_candidate && status.installed && (
       status.installed !== status.selected_candidate ||
       (!plan.changes?.length && status.update_available && status.stack_state === "updates_available")
@@ -172,10 +172,12 @@ if (versionLauncher && versionDialog) {
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review);
     const spigotReviewBlocked = versionReview && status?.server_type === "spigot" &&
       (!status.plan_fingerprint || status.plan_fingerprint !== plan.review || status.stack_state !== "updates_available");
+    const modLoaderReviewBlocked = versionReview && ["fabric", "neoforge", "forge", "quilt"].includes(status?.server_type) &&
+      (!status.plan_fingerprint || status.plan_fingerprint !== plan.review || (status.stack_state !== "updates_available" && (plan.changes?.length || needsUpdate)));
     const nonActionable = ["update_unsupported", "container_update_available", "network_update_available"].includes(status?.stack_state);
     const loaderUnverified = versionReview && status?.stack_state === "unavailable" &&
       ["fabric", "quilt", "forge", "neoforge"].includes(status.server_type);
-    const blocked = nonActionable || loaderUnverified || bedrockReviewChanged || spigotReviewBlocked || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
+    const blocked = nonActionable || loaderUnverified || bedrockReviewChanged || spigotReviewBlocked || modLoaderReviewBlocked || (!versionReview && lifecycle.current && (!status?.plan_fingerprint || plan.review !== status.plan_fingerprint || status.image_tag !== params.get("image_tag") || !status.server_supported || !status.installed || status.stack_state === "unavailable")) || plan.compatibility_blocked || (status?.crossplay_enabled && !status.crossplay_compatible) || (versionReview && (!(status.server_supported ?? status.paper_supported) || (!status.installed && status.server_type !== "bedrock"))) || (needsUpdate && !channelChange && status.stack_state !== "updates_available");
     root.querySelector("[data-version-review]")?.remove();
     const review = card(jvT("ui.6a47708f4e14"));
     review.dataset.versionReview = "";
@@ -225,7 +227,8 @@ if (versionLauncher && versionDialog) {
     if (status?.crossplay_enabled && !status.crossplay_compatible) {
       const warning = document.createElement("p");
       warning.className = "notice warning";
-      warning.textContent = (status.reason || jvT("ui.baf664e9a7b0")) + (versionReview ? jvT("ui.a812d7cc5fc2") : "");
+      const suggestDisableCrossplay = versionReview && (status.server_supported ?? status.paper_supported ?? true);
+      warning.textContent = (status.reason || jvT("ui.baf664e9a7b0")) + (suggestDisableCrossplay ? jvT("ui.a812d7cc5fc2") : "");
       review.appendChild(warning);
     }
     if ((versionReview || lifecycle.current) && blocked && !(status.crossplay_enabled && !status.crossplay_compatible)) {
@@ -323,7 +326,8 @@ if (versionLauncher && versionDialog) {
       if (!current() || maintenanceRequest || form.elements.policy.disabled) return;
       jvNotify(state, "busy", jvT("ui.089810a04644"));
       const channel = form.elements.channel?.value || form.dataset.runtimeImage || minecraft.image_tag || "stable";
-      const imageTag = channel === "custom" ? form.elements.custom_tag.value.trim() : channel;
+      const isModLoader = ["fabric", "neoforge", "forge", "quilt"].includes(minecraft.server_type);
+      const imageTag = !form.elements.channel && isModLoader ? "" : channel === "custom" ? form.elements.custom_tag.value.trim() : channel;
       const policy = form.elements.policy?.value || minecraft.version_mode || "pinned";
       const version = policy === "pinned" ? (form.elements.version?.value.trim() || minecraft.version || "") : "";
       const params = new URLSearchParams({ csrf, tab: "version", image_tag: imageTag, version_policy: policy, version });

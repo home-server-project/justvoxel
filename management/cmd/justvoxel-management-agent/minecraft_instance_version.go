@@ -24,13 +24,15 @@ type reviewedMigrationInstance struct {
 type instanceVersionKey struct{}
 type instanceVersionSelectionKey struct{}
 type instanceSaveVersionPreferenceKey struct{}
+type reviewedModLoaderVersionKey struct{}
+type restoreTranslationKey struct{}
 
 func validPreferredVersionPolicy(_ string, policy string) bool {
 	return policy == "" || policy == "recommended" || policy == "latest" || policy == "pinned"
 }
 
 func canApplyVersionPreference(software string) bool {
-	return javaServerPaperFamily(software) || software == "vanilla" || software == "spigot" || software == "bedrock"
+	return javaServerPaperFamily(software) || software == "vanilla" || software == "spigot" || software == "bedrock" || javaServerModLoader(software)
 }
 
 var (
@@ -177,7 +179,9 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		if !javaServerAllowsSwitch(previous.Runtime.Software, args[2]) {
 			return instanceRuntimeFailure("Software conversion requires a separate supported operation.")
 		}
-		if !migration && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" && (args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
+		if !migration && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" &&
+			!(javaServerModLoader(previous.Runtime.Software) && args[2] == previous.Runtime.Software) &&
+			(args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
 			return instanceRuntimeFailure("Version updates for this server software require separate compatibility support.")
 		}
 		snapshot, _, _, err := b.snapshot(ctx)
@@ -233,6 +237,23 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		next.Runtime.Version = args[4]
 		next.Runtime.VersionPolicy = args[5]
 		next.Runtime.ImageDigest = args[6]
+		if !migration && javaServerModLoader(args[2]) {
+			loader := strings.TrimSpace(os.Getenv("JUSTVOXEL_PUBLISH_LOADER_VERSION"))
+			if loader == "" && args[4] == previous.Runtime.Version {
+				loader = previous.Runtime.LoaderVersion
+			}
+			if loader == "" {
+				return errInstanceRecovery
+			}
+			next.Runtime.LoaderVersion = loader
+			ctx = context.WithValue(ctx, reviewedModLoaderVersionKey{}, true)
+			if restore := strings.TrimSpace(os.Getenv("JUSTVOXEL_PUBLISH_RESTORE_TRANSLATION")); restore != "" {
+				if restore != "native" && !instanceSHA256Pattern.MatchString(restore) {
+					return errInstanceRecovery
+				}
+				ctx = context.WithValue(ctx, restoreTranslationKey{}, restore)
+			}
+		}
 		if previous.Runtime.Version != next.Runtime.Version || previous.Runtime.Software != next.Runtime.Software {
 			next.Runtime.SwitchLeafBuild, next.Runtime.SwitchPublisherBuild = "", ""
 			channel, err := b.command(ctx, instanceRuntimeHelper, "channel", next.Runtime.Software, next.Runtime.Version, next.Runtime.VersionPolicy)

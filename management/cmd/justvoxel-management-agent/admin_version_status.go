@@ -209,8 +209,6 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid container image tag")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
 	policy, version := r.URL.Query().Get("policy"), r.URL.Query().Get("version")
 	if policy != "" && policy != "recommended" && policy != "latest" && policy != "pinned" {
 		writeError(w, http.StatusBadRequest, "Invalid version policy")
@@ -225,6 +223,12 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		instanceRuntimeError(w, err, id)
 		return
 	}
+	timeout := 90 * time.Second
+	if record.Runtime.BedrockEnabled && (record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
 	if record.Runtime.Software == "bedrock" {
 		if (serverType != "" && serverType != "bedrock") || (imageTag != "" && imageTag != record.Runtime.ImageTag) {
 			writeError(w, http.StatusBadRequest, "Invalid reviewed server update")

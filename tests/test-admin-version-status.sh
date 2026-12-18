@@ -346,7 +346,7 @@ fixture_publisher_body() {
         "https://hub.spigotmc.org/versions/${TARGET}.json")
             [[ ${SPIGOT_TARGET:-no} == yes ]] || return 1
             jq -cn --arg ref "$(printf '%040d' 1)" '{javaVersions:[69],refs:{BuildData:$ref,Bukkit:$ref,CraftBukkit:$ref,Spigot:$ref}}' ;;
-        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}")
+        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}"|"https://meta.fabricmc.net/v2/versions/loader/${OLDER}")
             jq -cn --arg v "${FABRIC_LOADER}" '[{loader:{version:$v,stable:true}}]' ;;
         "https://meta.fabricmc.net/v2/versions/loader/${TARGET}/${FABRIC_LOADER:-}/server/json"|"https://meta.fabricmc.net/v2/versions/loader/${OLDER}/${FABRIC_LOADER:-}/server/json")
             game="${url#*/loader/}"; game="${game%%/*}"
@@ -859,9 +859,10 @@ for software in spigot fabric forge neoforge quilt; do
         jq -e '.selected_candidate != ""' <<< "${wrong_java}" >/dev/null
     fi
     if [[ ${software} == neoforge ]]; then
-        wrong_loader="$(bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
-        jq -e --arg game "${TARGET}" '.available == $game and .selected_candidate == "" and
-            .minecraft_state == "unavailable" and (.update_available | not)' <<< "${wrong_loader}" >/dev/null
+        pinned_target="$(bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
+        jq -e --arg game "${TARGET}" --arg loader "${candidate_loader}" '.available == $game and .selected_candidate == $game and
+            .loader_version == $loader and .minecraft_state == "updates_available" and
+            .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${pinned_target}" >/dev/null
     fi
     if [[ ${software} != spigot ]]; then
         status="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
@@ -870,7 +871,12 @@ for software in spigot fabric forge neoforge quilt; do
         if [[ ${release} != "${OLDER}" ]]; then
             status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
             jq -e --arg game "${release}" '.selected_candidate == $game and .minecraft_state == "updates_available" and
-                .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
+                .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${status}" >/dev/null
+            jq -c '.runtime.image_tag="java21"' "${fixture_dir}/java-config" > "${config}"
+            auto_java="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+            jq -e --arg game "${release}" '.selected_candidate == $game and .image_tag == "java25" and
+                .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${auto_java}" >/dev/null
+            cat "${fixture_dir}/java-config" > "${config}"
         fi
         jq -c 'if .runtime.software == "fabric" or .runtime.software == "neoforge" then .runtime.bedrock_enabled=true else . end |
             .network_member=true' "${config}" > "${fixture_dir}/member"
@@ -879,6 +885,10 @@ for software in spigot fabric forge neoforge quilt; do
         jq -e '.stack_state == "container_update_available" and .geyser_state == "managed_by_network" and
             .floodgate_state == "managed_by_network" and .network_floodgate_state == "" and
             (.crossplay_enabled or .managed_crossplay_available or .update_available | not)' <<< "${status}" >/dev/null
+        if [[ ${release} != "${OLDER}" ]]; then
+            status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+            jq -e '.stack_state == "update_unsupported" and (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+        fi
         cat "${fixture_dir}/java-config" > "${config}"
     fi
     if [[ ${software} == spigot ]]; then
@@ -1020,7 +1030,7 @@ for software in fabric neoforge; do
     printf 'outdated fixture' > "${DATA_PATH}/mods/${floodgate_file}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
     jq -e '.geyser_state == "up_to_date" and .floodgate_state == "updates_available" and
-        .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
+        .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${status}" >/dev/null
     : > "${CROSSPLAY_CALLS}"
     set_fixture_runtime "${software}" "${OLDER}" "${older_loader}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"

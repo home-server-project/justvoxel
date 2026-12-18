@@ -566,9 +566,24 @@ def provision(action, instance, *selection):
     raise TimeoutError()
 
 
+def candidate_status(identity, platform, game, loader):
+    require(platform in ('fabric', 'neoforge') and re.fullmatch('[a-f0-9]{64}', identity), 'Invalid release')
+    private(CACHE)
+    root = CACHE/identity
+    require(manifest(root, platform, game, loader) == identity, 'Cache mismatch')
+    result = {'complete': True}
+    for name in artifacts(platform):
+        if name.endswith('.json'):
+            meta = json.loads((root/name).read_bytes())
+            result[meta['project']] = {'sha256': meta['sha256']}
+    print(json.dumps(result))
+
+
 if __name__ == '__main__':
     try:
-        if sys.argv[1] in ('verify-release', 'import-release'):
+        if sys.argv[1] == 'candidate-status':
+            candidate_status(*sys.argv[2:])
+        elif sys.argv[1] in ('verify-release', 'import-release'):
             verify_release(*sys.argv[2:6], json.loads(sys.argv[6]), sys.argv[1] == 'import-release')
         elif sys.argv[1] in ('resolve', 'preview'):
             print(resolve(*sys.argv[2:], runtime=sys.argv[1] == 'resolve'))

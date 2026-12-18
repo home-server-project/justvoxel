@@ -250,6 +250,7 @@ configured_type="${MINECRAFT_SERVER_TYPE-paper}"
 target_type="${configured_type}"
 configured_image_tag="${MINECRAFT_IMAGE_TAG:-stable}"
 target_image_tag="${configured_image_tag}"
+explicit_image_tag=no
 while [[ ${1:-} == --* ]]; do
     (( $# >= 2 )) || exit 1
     case "$1" in
@@ -258,7 +259,7 @@ while [[ ${1:-} == --* ]]; do
         --switch-image) [[ -z ${switch_image} && $2 =~ ^java(21|25)@sha256:[0-9a-f]{64}$ ]] || exit 1; switch_image="$2" ;;
         --runtime-policy-only) [[ $2 == yes ]] || exit 1; runtime_policy_only=yes ;;
         --server-type) target_type="$2" ;;
-        --image-tag) target_image_tag="$2" ;;
+        --image-tag) target_image_tag="$2"; explicit_image_tag=yes ;;
         *) exit 1 ;;
     esac
     shift 2
@@ -607,6 +608,7 @@ candidate=''
 committed_policy="${MINECRAFT_VERSION_MODE:-pinned}"
 preferred_policy="${committed_policy}"
 saved_spigot_policy=''
+saved_loader_policy=''
 if [[ ${runtime_policy_only} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no ]]; then
     case "${configured_type}" in
         paper|purpur|pufferfish|leaf|vanilla)
@@ -617,6 +619,9 @@ if [[ ${runtime_policy_only} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no ]]; th
         spigot)
             saved_spigot_policy="$(jq -r '.preferred_version_policy // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1
             preferred_policy="${saved_spigot_policy:-${committed_policy}}" ;;
+        fabric|neoforge|forge|quilt)
+            saved_loader_policy="$(jq -r '.preferred_version_policy // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")" || exit 1
+            preferred_policy="${saved_loader_policy:-${committed_policy}}" ;;
     esac
 fi
 spigot_maintenance=no
@@ -625,8 +630,12 @@ if [[ ${configured_type}:${target_type} == spigot:spigot && ${switch_preview} ==
     spigot_maintenance=yes
     if [[ ${channel_changed} == false ]]; then preserve_spigot_image=yes; fi
 fi
+loader_maintenance=no
+if [[ ${configured_type} == "${target_type}" && ${switch_preview} == no && ${JUSTVOXEL_SWITCH_EXACT:-no} == no ]] && server_is_mod_loader "${configured_type}"; then
+    loader_maintenance=yes
+fi
 policy="${1:-${MINECRAFT_VERSION_MODE:-recommended}}"
-if [[ ${spigot_maintenance} == yes && -z ${1:-} ]]; then policy="${preferred_policy}"; fi
+if [[ ( ${spigot_maintenance} == yes || ${loader_maintenance} == yes ) && -z ${1:-} ]]; then policy="${preferred_policy}"; fi
 specific="${2:-${MINECRAFT_VERSION:-}}"
 bedrock="${3:-${BEDROCK_ENABLED:-no}}"
 network_member=false
@@ -673,9 +682,9 @@ elif [[ ${spigot_maintenance} == yes ]]; then
         { [[ ${candidate} == "${available}" ]] || server_version_available "${candidate}" >/dev/null; }; then
         candidate_channel=RELEASE
     fi
-elif [[ ${target_type} == spigot ]] || server_is_mod_loader "${target_type}"; then
+elif [[ ${target_type} == spigot ]]; then
     if [[ ${policy} == pinned ]]; then
-        if validate_java_server_selection "${target_type}" pinned "${candidate}" "${loader}" "${target_image_tag}" &&
+        if validate_java_server_selection spigot pinned "${candidate}" "${loader}" "${target_image_tag}" &&
             { [[ ${candidate} == "${available}" && ${loader} == "$(jq -r '.loader // empty' <<< "${discovered_runtime}")" ]] ||
               server_version_available "${candidate}" >/dev/null; }; then
             candidate_channel=RELEASE
@@ -684,6 +693,50 @@ elif [[ ${target_type} == spigot ]] || server_is_mod_loader "${target_type}"; th
         candidate_channel="${available_channel}"
         loader="$(jq -r '.loader // empty' <<< "${discovered_runtime}")"
         [[ ${target_image_tag} == "$(jq -r .image <<< "${discovered_runtime}")" ]] || candidate_image_compatible=false
+    fi
+elif server_is_mod_loader "${target_type}"; then
+    if [[ ${policy} == pinned ]]; then
+        if [[ ${candidate} == "${MINECRAFT_VERSION}" && ${candidate} == "${installed}" ]] &&
+            validate_java_server_selection "${target_type}" pinned "${candidate}" "${installed_loader}" "${target_image_tag}" &&
+            { [[ ${candidate} == "${available}" && ${installed_loader} == "$(jq -r '.loader // empty' <<< "${discovered_runtime}")" ]] ||
+              server_version_available "${candidate}" >/dev/null; }; then
+            loader="${installed_loader}"
+            candidate_channel=RELEASE
+        elif [[ -n ${candidate} ]]; then
+            resolved_mod_runtime='{}'
+            if [[ ${candidate} == "${available}" && -n $(jq -r '.loader // empty' <<< "${discovered_runtime}") ]]; then
+                resolved_mod_runtime="${discovered_runtime}"
+            else
+                resolved_mod_runtime="$(resolve_setup_java_runtime "${target_type}" pinned "${candidate}" 2>/dev/null || printf '{}')"
+            fi
+            if [[ $(jq -r '.game // empty' <<< "${resolved_mod_runtime}") == "${candidate}" ]]; then
+                resolved_loader="$(jq -r '.loader // empty' <<< "${resolved_mod_runtime}")"
+                resolved_image="$(jq -r '.image // empty' <<< "${resolved_mod_runtime}")"
+                resolved_channel="$(jq -r '.channel // "RELEASE"' <<< "${resolved_mod_runtime}")"
+                if validate_java_server_selection "${target_type}" pinned "${candidate}" "${resolved_loader}" "${resolved_image}"; then
+                    loader="${resolved_loader}"
+                    candidate_channel="${resolved_channel}"
+                    if [[ ${explicit_image_tag} == no ]]; then
+                        target_image_tag="${resolved_image}"
+                        MINECRAFT_IMAGE_TAG="${target_image_tag}"
+                        if [[ ${configured_image_tag} == "${target_image_tag}" ]]; then channel_changed=false; else channel_changed=true; fi
+                    elif [[ ${target_image_tag} != "${resolved_image}" ]]; then
+                        candidate_image_compatible=false
+                    fi
+                fi
+            fi
+        fi
+    elif [[ -n ${candidate} ]]; then
+        candidate_channel="${available_channel}"
+        loader="$(jq -r '.loader // empty' <<< "${discovered_runtime}")"
+        resolved_image="$(jq -r '.image // empty' <<< "${discovered_runtime}")"
+        if [[ ${explicit_image_tag} == no && -n ${resolved_image} ]]; then
+            target_image_tag="${resolved_image}"
+            MINECRAFT_IMAGE_TAG="${target_image_tag}"
+            if [[ ${configured_image_tag} == "${target_image_tag}" ]]; then channel_changed=false; else channel_changed=true; fi
+        elif [[ ${target_image_tag} != "${resolved_image}" ]]; then
+            candidate_image_compatible=false
+        fi
     fi
 else
     [[ -z ${candidate} ]] || candidate_channel="$(server_version_channel "${candidate}" || true)"
@@ -698,9 +751,14 @@ managed_crossplay_available=false
 waiting_for_compatibility=false
 mod_artifacts='{}'
 translated=no
+installed_translation_sha256=''
+candidate_translation_mode=''
+crossplay_check_status=0
 if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fabric || ${target_type} == neoforge ) && -n ${installed} && -n ${installed_loader} ]]; then
-    if [[ -n ${JV_INSTANCE_ID:-} && ${configured_type} == "${target_type}" ]] &&
-        jq -e '.runtime.translation_sha256 != null' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
+    if [[ -n ${JV_INSTANCE_ID:-} && ${configured_type} == "${target_type}" ]]; then
+        installed_translation_sha256="$(jq -r '.runtime.translation_sha256 // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" 2>/dev/null || true)"
+    fi
+    if [[ -n ${installed_translation_sha256} ]]; then
         translated=yes
         mod_artifacts="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py status "${JV_INSTANCE_ID}" "${target_type}" "${installed}" "${installed_loader}" 2>/dev/null || printf '{}')"
     else
@@ -708,12 +766,23 @@ if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fab
     fi
 fi
 candidate_crossplay_compatible() {
+    crossplay_check_status=0
     if [[ ( ${target_type} == fabric || ${target_type} == neoforge ) && ${candidate} == "${installed}" && ${loader} == "${installed_loader}" ]]; then
         if [[ ${translated} == yes ]]; then
             jq -e '.complete and has("geyser-viaproxy") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
             return "$?"
         fi
         jq -e '.complete and has("geyser") and has("floodgate")' <<< "${mod_artifacts}" >/dev/null
+    elif [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+        local selection
+        [[ -n ${candidate} && -n ${loader} ]] || { crossplay_check_status=1; return 1; }
+        selection="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py resolve "${target_type}" "${candidate}" "${loader}" 2>/dev/null)" || {
+            crossplay_check_status=$?
+            return "${crossplay_check_status}"
+        }
+        [[ ${selection} == native || ${selection} =~ ^[a-f0-9]{64}$ ]] || { crossplay_check_status=1; return 1; }
+        candidate_translation_mode="${selection}"
+        return 0
     else
         jv_managed_crossplay_compatible "${target_type}" "${candidate}" "${loader}" "${geyser_version}"
     fi
@@ -736,6 +805,15 @@ if [[ ${network_member} == false && ${bedrock} == yes ]]; then
         crossplay_compatible=true
         managed_crossplay_available=true
         geyser_version="${geyser_version:-${candidate}}"
+        if [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+            if [[ ${candidate} == "${installed}" && ${loader} == "${installed_loader}" ]]; then
+                candidate_translation_mode="${installed_translation_sha256:-native}"
+            elif [[ ${candidate_translation_mode} == native ]]; then
+                mod_artifacts="$(jv_crossplay_mod_status_artifacts "${target_type}" "${candidate}" "${loader}" || printf '{}')"
+            elif [[ ${candidate_translation_mode} =~ ^[a-f0-9]{64}$ ]]; then
+                mod_artifacts="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py candidate-status "${candidate_translation_mode}" "${target_type}" "${candidate}" "${loader}" 2>/dev/null || printf '{}')"
+            fi
+        fi
         if [[ ${policy} == recommended && ${target_type} != leaf && -n ${available} && ${available} != "${candidate}" ]]; then
             available_loader="${loader}"
             if [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
@@ -746,13 +824,13 @@ if [[ ${network_member} == false && ${bedrock} == yes ]]; then
             fi
         fi
     elif [[ -n ${candidate} ]]; then
-        if [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 ]]; then
+        if [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 || ${crossplay_check_status} == 8 ]]; then
             reason="Managed cross-play is unavailable for Minecraft ${candidate} with the selected loader."
         else
             reason="Managed cross-play compatibility could not be confirmed for Minecraft ${candidate}."
         fi
         if [[ ${target_type} == fabric || ${target_type} == neoforge ]] &&
-            [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 ]]; then
+            [[ $(jq -r '.status // 0' <<< "${mod_artifacts}") == 8 || ${crossplay_check_status} == 8 ]]; then
             advertised_java="$(resolve_geyser_supported_java_version || true)"
             supported_version="$(find_crossplay_supported_version "${candidate}" "${advertised_java}" "${recommended}" "${available}" "${catalog:-}" || true)"
             geyser_version="${supported_version}"
@@ -789,9 +867,13 @@ if [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == pap
 elif [[ ${network_member} == false && ${bedrock} == yes && ( ${target_type} == fabric || ${target_type} == neoforge ) ]]; then
     geyser_metadata="$(jq -c '.geyser // {}' <<< "${mod_artifacts}")"
     floodgate_metadata="$(jq -c '.floodgate // {}' <<< "${mod_artifacts}")"
-    if [[ ${translated} == yes ]]; then
+    if [[ ${candidate_translation_mode} =~ ^[a-f0-9]{64}$ || ( -z ${candidate_translation_mode} && ${translated} == yes ) ]]; then
         if jq -e '.complete and has("geyser-viaproxy")' <<< "${mod_artifacts}" >/dev/null; then
-            geyser_state=up_to_date
+            if [[ ${translated} == yes && ( -z ${candidate_translation_mode} || ${installed_translation_sha256} == "${candidate_translation_mode}" ) ]]; then
+                geyser_state=up_to_date
+            else
+                geyser_state=updates_available
+            fi
         fi
     else
         geyser_state="$(jv_crossplay_artifact_state geyser "${geyser_metadata}")"
@@ -851,7 +933,7 @@ if [[ ${minecraft_state} == unavailable || -z ${available} || ${candidate_image_
       ${geyser_state} == unavailable || ${floodgate_state} == unavailable || ${fabric_api_state} == unavailable ||
       ( ${network_member} == false && ${bedrock} == yes && ${crossplay_compatible} != true ) ]]; then
     stack_state=unavailable
-elif [[ ${channel_changed} == true || ${software_changed} == true || ${installed} != "${candidate}" || ${geyser_state} == updates_available ||
+elif [[ ${channel_changed} == true || ${software_changed} == true || ${installed} != "${candidate}" || ${loader} != "${installed_loader}" || ${geyser_state} == updates_available ||
         ${floodgate_state} == updates_available || ${fabric_api_state} == updates_available || ${image_state} == updates_available ]]; then
     stack_state=updates_available
 elif [[ ${waiting_for_compatibility} == true ]]; then
@@ -867,6 +949,8 @@ fi
 if [[ ${spigot_maintenance} == yes && ${runtime_policy_only} == no && -n ${1:-} ]]; then
     # An explicit choice can establish a preference on an older instance.
     preferred_policy="${saved_spigot_policy}"
+elif [[ ${loader_maintenance} == yes && ${runtime_policy_only} == no && -n ${1:-} ]]; then
+    preferred_policy="${saved_loader_policy}"
 fi
 if [[ ${stack_state} == waiting_for_compatibility && ${spigot_maintenance} == yes &&
       ${policy} != "${preferred_policy}" ]]; then
@@ -884,26 +968,31 @@ if [[ ${stack_state} == updates_available ]] &&
 fi
 runtime_update_required=false
 if [[ ${stack_state} == updates_available && ( ${software_changed} == true || ${installed} != "${candidate}" ||
-      ${image_state} == updates_available || ${geyser_state} == updates_available || ${floodgate_state} == updates_available ) ]]; then
+      ${loader} != "${installed_loader}" || ${image_state} == updates_available ||
+      ${geyser_state} == updates_available || ${floodgate_state} == updates_available || ${fabric_api_state} == updates_available ) ]]; then
     runtime_update_required=true
 fi
 # An explicit same-version policy edit must not install unrelated stack updates.
 if [[ ${spigot_maintenance} == no && -n ${1:-} && ${policy} != "${preferred_policy}" &&
-    ${installed} == "${candidate}" && ${software_changed} == false && ${channel_changed} == false ]]; then
+    ${installed} == "${candidate}" && ${loader} == "${installed_loader}" &&
+    ${software_changed} == false && ${channel_changed} == false &&
+    ${geyser_state} != updates_available && ${floodgate_state} != updates_available && ${fabric_api_state} != updates_available ]]; then
     runtime_update_required=false
 fi
-# Keep verified release evidence while leaving loader transactions blocked.
+# Container-only updates belong to the Container tab. Network-enrolled mod
+# loaders stay blocked because Velocity compatibility mods bind MC+loader.
 if [[ ${stack_state} == updates_available ]] && server_is_mod_loader "${target_type}"; then
     if [[ ${image_state} == updates_available && ${minecraft_state} == up_to_date &&
           ${loader} == "${installed_loader}" && ${channel_changed} == false && ${policy} == "${preferred_policy}" &&
           ${geyser_state} != updates_available && ${floodgate_state} != updates_available && ${fabric_api_state} != updates_available ]]; then
         stack_state=container_update_available
         reason='Container image update available. Use the Container tab.'
-    else
+        runtime_update_required=false
+    elif [[ ${network_member} == true ]]; then
         stack_state=update_unsupported
         reason='These updates cannot be applied from the Version workspace.'
+        runtime_update_required=false
     fi
-    runtime_update_required=false
 elif [[ ${network_member} == true ]]; then
     # For these backends, Floodgate is reported separately from the Version stack.
     network_image_only=false
@@ -940,8 +1029,11 @@ if (( $# != 3 )); then
         --arg config_identity "$(sha256sum "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" | cut -d ' ' -f1)" \
         --arg data_path "${DATA_PATH:-}" --arg image "$(minecraft_image_ref)" --arg digest "${remote_digest}" \
         --arg installed "${installed}" --argjson geyser "${geyser_metadata}" --argjson floodgate "${floodgate_metadata}" \
-        --arg spigot_maintenance "${spigot_maintenance}" --argjson runtime_update_required "${runtime_update_required}" \
-        '[$server_type,$configured_type,$candidate,$policy,$configured,$bedrock,$data_path,$image,$digest,$installed,$geyser,$floodgate,$configured_tag,$proposed_tag,$current_image,$local_digest,$local_id,$running_id,$service_state,$config_identity] + (if $server_type == "leaf" then [$leaf] elif $spigot_maintenance == "yes" then [$runtime_update_required] else [] end)' | sha256sum | cut -d ' ' -f1)"
+        --arg spigot_maintenance "${spigot_maintenance}" --arg loader_maintenance "${loader_maintenance}" \
+        --arg loader "${loader}" --arg translation_mode "${candidate_translation_mode}" \
+        --argjson fabric_api "$(jq -c '."fabric-api" // {}' <<< "${mod_artifacts}")" \
+        --argjson runtime_update_required "${runtime_update_required}" \
+        '[$server_type,$configured_type,$candidate,$policy,$configured,$bedrock,$data_path,$image,$digest,$installed,$geyser,$floodgate,$configured_tag,$proposed_tag,$current_image,$local_digest,$local_id,$running_id,$service_state,$config_identity] + (if $server_type == "leaf" then [$leaf] elif $spigot_maintenance == "yes" then [$runtime_update_required] elif $loader_maintenance == "yes" then [$loader,$translation_mode,$fabric_api,$runtime_update_required] else [] end)' | sha256sum | cut -d ' ' -f1)"
 fi
 jq -n --argjson leaf_versions "${leaf_versions}" --arg server_type "${target_type}" --arg server_software "$(server_software_display_name)" \
     --arg viaversion_state "$(server_supports_viaversion && printf managed_automatically || printf not_applicable)" \
@@ -960,8 +1052,9 @@ jq -n --argjson leaf_versions "${leaf_versions}" --arg server_type "${target_typ
     --arg network_floodgate_state "${network_floodgate_state}" \
     --argjson geyser_artifact "${geyser_metadata}" --argjson floodgate_artifact "${floodgate_metadata}" \
     --arg managed_image_digest "${remote_digest}" --arg image_state "${image_state}" --arg fingerprint "${fingerprint}" \
+    --arg translation_mode "${candidate_translation_mode}" \
     --argjson crossplay_enabled "$([[ ${network_member} == false && ${bedrock} == yes ]] && printf true || printf false)" \
-    '{leaf_versions:$leaf_versions,configured_server_type:$configured_server_type,configured_image_tag:$configured_image_tag,runtime_update_required:$runtime_update_required,server_type:$server_type,server_software:$server_software,installed:$installed,available:$available,available_channel:$available_channel,recommended:$recommended,selected_candidate:$candidate,candidate_channel:$candidate_channel,image_tag:$image_tag,policy:$policy,configured_version:$configured_version,loader_version:$loader,
+    '{leaf_versions:$leaf_versions,configured_server_type:$configured_server_type,configured_image_tag:$configured_image_tag,runtime_update_required:$runtime_update_required,server_type:$server_type,server_software:$server_software,installed:$installed,available:$available,available_channel:$available_channel,recommended:$recommended,selected_candidate:$candidate,candidate_channel:$candidate_channel,image_tag:$image_tag,policy:$policy,configured_version:$configured_version,loader_version:$loader,translation_mode:$translation_mode,
       managed_image_digest:$managed_image_digest,managed_artifacts:{geyser:$geyser_artifact,floodgate:$floodgate_artifact},update_available:($stack_state == "updates_available"),stack_state:$stack_state,minecraft_state:$minecraft_state,
       geyser_state:$geyser_state,floodgate_state:$floodgate_state,network_floodgate_state:$network_floodgate_state,viaversion_state:$viaversion_state,image_state:$image_state,plan_fingerprint:$fingerprint,server_supported:$server_supported,paper_supported:($server_supported and $server_type == "paper"),
       managed_crossplay_available:$managed_crossplay_available,crossplay_enabled:$crossplay_enabled,geyser_supported_version:$geyser_version,crossplay_compatible:$crossplay_compatible,crossplay_supported_version:$supported_version,reason:$reason}'

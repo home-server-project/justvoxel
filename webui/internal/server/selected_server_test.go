@@ -359,6 +359,61 @@ func TestVersionReviewAndApplyUseExactSelectedIdentity(t *testing.T) {
 	}
 }
 
+type loaderVersionStatusAPI struct {
+	*phase7API
+	status api.AdminVersionStatus
+}
+
+func (l *loaderVersionStatusAPI) MinecraftInstanceVersionStatus(_ context.Context, _, _, _, _, _ string, _ ...string) (api.AdminVersionStatus, error) {
+	return l.status, nil
+}
+
+func TestSelectedVersionReviewIncludesLoaderChange(t *testing.T) {
+	app, f := phase7App(t)
+	c := f.runtimes["jv-family1"]
+	c.Software = "fabric"
+	c.Version = "26.2"
+	c.VersionPolicy = "pinned"
+	c.ImageTag = "java25"
+	c.LoaderVersion = "0.16.10"
+	f.runtimes["jv-family1"] = c
+	app.api = &loaderVersionStatusAPI{
+		phase7API: f,
+		status: api.AdminVersionStatus{
+			ServerType:            "fabric",
+			ServerSupported:       true,
+			StackState:            "updates_available",
+			UpdateAvailable:       true,
+			RuntimeUpdateRequired: true,
+			Installed:             "26.2",
+			SelectedCandidate:     "26.3",
+			LoaderVersion:         "0.16.14",
+			Policy:                "pinned",
+			ImageTag:              "java25",
+			PlanFingerprint:       "sha256:" + strings.Repeat("b", 64),
+		},
+	}
+	w := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", "csrf=csrf-token&tab=version&version_policy=pinned&version=26.3&image_tag=")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var out struct {
+		Changes []api.AdminConfigurationChange `json:"changes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	foundLoader := false
+	for _, change := range out.Changes {
+		if change.Field == "loader_version" && change.Before == "0.16.10" && change.After == "0.16.14" {
+			foundLoader = true
+		}
+	}
+	if !foundLoader {
+		t.Fatalf("expected loader_version change in review, got %#v", out.Changes)
+	}
+}
+
 func TestPhase7StaleReviewRequiresReviewAgain(t *testing.T) {
 	app, f := phase7App(t)
 	body := "csrf=csrf-token&tab=memory&java_memory=4G&container_memory=6G"

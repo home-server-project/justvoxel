@@ -42,6 +42,19 @@ func (b *instanceRuntimeBackend) selectTranslation(ctx context.Context, previous
 		c.Translation = proof.Translation
 	} else if ctx.Value(translationRefreshKey{}) == nil && previous.EnvironmentSHA256 != "" && old.BedrockEnabled && old.Software == c.Software && old.Version == c.Version && old.LoaderVersion == c.LoaderVersion {
 		c.Translation = old.Translation
+	} else if restore, ok := ctx.Value(restoreTranslationKey{}).(string); ok && next.standaloneSelection(ctx) {
+		if err := validateJavaServerSelection(c.Software, c.VersionPolicy, c.Version, c.LoaderVersion, c.ImageTag, true); err != nil {
+			return err
+		}
+		if restore != "native" {
+			if !instanceSHA256Pattern.MatchString(restore) {
+				return errInstanceRecovery
+			}
+			if _, err := b.command(ctx, translationHelper, "candidate-status", restore, c.Software, c.Version, c.LoaderVersion); err != nil {
+				return instanceRuntimeFailure("Previous managed cross-play translation cache could not be verified.")
+			}
+			c.Translation = restore
+		}
 	} else if next.standaloneSelection(ctx) {
 		if err := validateJavaServerSelection(c.Software, c.VersionPolicy, c.Version, c.LoaderVersion, c.ImageTag, true); err != nil {
 			return err

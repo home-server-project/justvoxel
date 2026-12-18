@@ -273,7 +273,7 @@ try:
                     or not isinstance(metadata['import_index'], str)
                     or not re.fullmatch('[a-f0-9]{64}', metadata['import_index'])
                     or not raw.startswith(import_marker(metadata['import_index']))
-                    or (runtime and metadata['binding'] != json.loads(compatibility_record(raw)))):
+                    or (runtime and mode not in ('verify', 'reuse') and metadata['binding'] != json.loads(compatibility_record(raw)))):
                 raise ValueError('Invalid ownership evidence')
             schema = manifest.get('schema')
             old = manifest.get('artifacts')
