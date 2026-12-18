@@ -725,6 +725,7 @@ class NetworkPackageContract(unittest.TestCase):
     def test_stable_package_consumption(self):
         root = SOURCE.parents[2]
         containerfile = (root/'Containerfile.dev').read_text()
+        prod_containerfile = (root/'Containerfile').read_text()
         build = (root/'build_files/build-common.sh').read_text()
         self.assertIn(
             'ARG MINECRAFT_NETWORK_PACKAGE_IMAGE=ghcr.io/home-server-project/minecraft-network-plugins:stable',
@@ -735,12 +736,19 @@ class NetworkPackageContract(unittest.TestCase):
             self.assertIn(
                 f'COPY --from=minecraft-network-package /artifacts/{jar} /minecraft-network-artifacts/{jar}',
                 containerfile.splitlines())
+        for cf in (containerfile, prod_containerfile):
+            self.assertIn(
+                'COPY --from=minecraft-network-package /metadata/velocity-release.json /minecraft-network-artifacts/velocity-release.json',
+                cf.splitlines())
         self.assertIn('install -d -m0755 /usr/lib/justvoxel/minecraft-network', build)
         self.assertIn('for network_plugin in limboapi justvoxel-lobby; do', build)
         self.assertIn('[[ -s "/ctx/minecraft-network-artifacts/${network_plugin}.jar" ]]', build)
         self.assertIn(
             'install -o0 -g0 -m0644 "/ctx/minecraft-network-artifacts/${network_plugin}.jar" '
             '"/usr/lib/justvoxel/minecraft-network/${network_plugin}.jar"', build)
+        self.assertIn(
+            'install -o0 -g0 -m0644 /ctx/minecraft-network-artifacts/velocity-release.json '
+            '/usr/lib/justvoxel/minecraft-network/velocity-release.json', build)
         for path in ['build_files/build-minecraft-network-plugins.sh',
                      'build_files/resolve-limboapi-release.py',
                      'build_files/resolve-velocity-release.py', 'velocity-lobby']:
@@ -749,6 +757,69 @@ class NetworkPackageContract(unittest.TestCase):
             workflow = (root/'.github/workflows'/name).read_text()
             self.assertNotIn('actions/setup-java', workflow)
             self.assertNotIn('build-minecraft-network-plugins.sh', workflow)
+
+
+class VelocityRuntimeReleaseSync(unittest.TestCase):
+    def test_sync_velocity_runtime_writes_env_and_prunes_stale_jars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            velocity_dir = root/'velocity'
+            velocity_dir.mkdir(parents=True)
+            baked.mkdir(parents=True)
+            stale = velocity_dir/'velocity-4.4.1-1.jar'
+            current = velocity_dir/'velocity-4.3.1-45.jar'
+            other = velocity_dir/'velocity.toml'
+            stale.write_bytes(b'old')
+            current.write_bytes(b'good')
+            other.write_text('keep')
+            release_path = baked/'velocity-release.json'
+            release_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'STABLE',
+                'version': '4.3.1',
+                'build': 45,
+                'filename': 'velocity-4.3.1-45.jar',
+            }))
+            release_path.chmod(0o644)
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic, 'safe': lambda p: p}), \
+                 mock.patch.object(runtime['os'], 'lstat', side_effect=lambda p: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')],
+                             (b'VELOCITY_VERSION=4.3.1\nVELOCITY_BUILD_ID=45\n', 0, 0, 0o600))
+            self.assertFalse(stale.exists())
+            self.assertTrue(current.exists())
+            self.assertTrue(other.exists())
+
+    def test_sync_velocity_runtime_placeholder_when_absent_and_rejects_bad_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            root.mkdir()
+            baked.mkdir()
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')], (b'# Managed by JustVoxel\n', 0, 0, 0o600))
+
+            bad_path = baked/'velocity-release.json'
+            bad_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'ALPHA',
+                'version': '4.4.1',
+                'build': 1,
+                'filename': 'velocity-4.4.1-1.jar',
+            }))
+            bad_path.chmod(0o644)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}), \
+                 mock.patch.object(runtime['os'], 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                with self.assertRaisesRegex(ValueError, 'invalid baked velocity release'):
+                    runtime['sync_velocity_runtime']()
 
 
 # Tiny synthetic jars carry only descriptors; no large fixtures or downloads.

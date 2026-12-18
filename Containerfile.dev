@@ -24,6 +24,7 @@ COPY --from=glances-package /rpms /glances-rpms
 COPY --from=playit-package /rpms /playit-rpms
 COPY --from=minecraft-network-package /artifacts/limboapi.jar /minecraft-network-artifacts/limboapi.jar
 COPY --from=minecraft-network-package /artifacts/justvoxel-lobby.jar /minecraft-network-artifacts/justvoxel-lobby.jar
+COPY --from=minecraft-network-package /metadata/velocity-release.json /minecraft-network-artifacts/velocity-release.json
 COPY cosign.pub /cosign.pub
 
 FROM ${HOME_SERVER_BASE_IMAGE} AS justvoxel-dev

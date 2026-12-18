@@ -210,6 +210,9 @@ func TestMinecraftNetworkImmutableRoutingAndOnePrivateMount(t *testing.T) {
 	if count != 1 || len(networkQuadlets(n)) != 2 {
 		t.Fatal("expected one infrastructure mount and only Velocity plus network", count)
 	}
+	if !strings.Contains(string(networkQuadlets(n)["justvoxel-velocity.container"]), "EnvironmentFile="+minecraftNetworkRoot+"/velocity.env\n") {
+		t.Fatal("Velocity Quadlet must consume the baked velocity.env release selector")
+	}
 	public, err := json.Marshal(n.Config)
 	if err != nil {
 		t.Fatal(err)

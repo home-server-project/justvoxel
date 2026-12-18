@@ -47,6 +47,57 @@ def baked_artifacts():
     return result
 
 
+def baked_velocity_release():
+    path = BAKED_ROOT+'/velocity-release.json'
+    if not os.path.lexists(path):
+        return None
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
+        raise ValueError('invalid baked velocity release')
+    data = read(path, 65536)
+    release = json.loads(data)
+    if (not isinstance(release, dict)
+            or release.get('project') != 'velocity'
+            or release.get('channel') != 'STABLE'
+            or not isinstance(release.get('version'), str)
+            or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', release['version'])
+            or type(release.get('build')) is not int
+            or release['build'] <= 0
+            or not isinstance(release.get('filename'), str)
+            or not re.fullmatch(r'velocity-[A-Za-z0-9.+-]+\.jar', release['filename'])):
+        raise ValueError('invalid baked velocity release')
+    return release['version'], release['build'], release['filename']
+
+
+def sync_velocity_runtime():
+    release = baked_velocity_release()
+    if release is None:
+        atomic(ROOT+'/velocity.env', b'# Managed by JustVoxel\n', 0, 0, 0o600)
+        return
+    version, build, filename = release
+    content = f'VELOCITY_VERSION={version}\nVELOCITY_BUILD_ID={build}\n'.encode('ascii')
+    atomic(ROOT+'/velocity.env', content, 0, 0, 0o600)
+    velocity_dir = ROOT+'/velocity'
+    if os.path.isdir(velocity_dir) and not os.path.islink(velocity_dir):
+        for entry in os.listdir(velocity_dir):
+            if entry == filename or not re.fullmatch(r'velocity-[A-Za-z0-9.+-]+\.jar', entry):
+                continue
+            target = safe(velocity_dir+'/'+entry)
+            if os.path.lexists(target) and stat.S_ISREG(os.lstat(target).st_mode):
+                os.unlink(target)
+
+
+def sync_baked_artifacts():
+    if os.path.exists(ROOT+'/artifacts.json'):
+        artifacts = validate_artifacts(allow_old=True)
+        baked_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in baked_artifacts().items()}
+        # External artifacts retain verified evidence; baked artifacts track the image.
+        if set(artifacts) == EXTERNAL_ARTIFACTS or any(artifacts[name] != digest for name, digest in baked_hashes.items()):
+            add_baked_artifacts(artifacts)
+        return True
+    return False
+
+
 def validate_artifacts(allow_old=False):
     manifest = private_json(ROOT+'/artifacts.json')
     allowed = [EXTERNAL_ARTIFACTS | BAKED_ARTIFACTS]
@@ -180,12 +231,7 @@ def prepare():
     directory(ROOT)
     directory(ROOT+'/velocity', 1000, 1000)
     directory(ROOT+'/artifacts')
-    if os.path.exists(ROOT+'/artifacts.json'):
-        artifacts = validate_artifacts(allow_old=True)
-        baked_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in baked_artifacts().items()}
-        # External artifacts retain verified evidence; baked artifacts track the image.
-        if set(artifacts) == EXTERNAL_ARTIFACTS or any(artifacts[name] != digest for name, digest in baked_hashes.items()):
-            add_baked_artifacts(artifacts)
+    if sync_baked_artifacts():
         return
     artifacts = {}
     # The reviewed Modrinth project/version, loader, primary JAR, metadata hash,
@@ -257,6 +303,8 @@ def publish(component=None):
         if hashlib.sha256(data).hexdigest() != artifacts[name]:
             raise ValueError('artifact changed')
         atomic(ROOT+'/velocity/plugins/'+name,data,1000,1000,0o644)
+    if component in (None, 'velocity'):
+        sync_velocity_runtime()
     remove_legacy_config()
 
 
@@ -2726,6 +2774,7 @@ def main():
     elif sys.argv[1:] == ['check']:
         check()
     elif sys.argv[1:] == ['start-velocity']:
+        sync_baked_artifacts()
         check()
         publish(sys.argv[1].removeprefix('start-'))
     elif len(sys.argv) == 4 and sys.argv[1] == 'backend-retire-stage' and sys.argv[3] in ('check','resume','apply'):
