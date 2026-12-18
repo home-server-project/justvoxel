@@ -485,7 +485,7 @@ func TestSetupSlowStartReachesNormalCommit(t *testing.T) {
 }
 
 func TestSetupStartupFailsClosed(t *testing.T) {
-	for _, mode := range []string{"failed", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap"} {
+	for _, mode := range []string{"failed", "restart-pending", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap", "queued-dependency"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInstanceActivationFixture(t)
 			id := f.configs[0].ID
@@ -497,6 +497,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			defer cancel()
 			f.states[id] = "activating"
 			pauses := 0
+			queued := mode == "queued-dependency"
 			if mode == "failed" {
 				f.states[id] = "failed"
 			}
@@ -509,6 +510,20 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if mode == "submission-gap" {
 				f.states[id] = "inactive"
 			}
+			if mode == "queued-dependency" || mode == "restart-pending" {
+				base := f.backend.command
+				f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+					if command == "systemctl" && len(args) > 1 && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service" {
+						if mode == "restart-pending" {
+							return []byte("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nJob=19\n"), nil
+						}
+						if queued {
+							return []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=17\n"), nil
+						}
+					}
+					return base(ctx, command, args...)
+				}
+			}
 			f.backend.pause = func(context.Context, time.Duration) error {
 				pauses++
 				switch mode {
@@ -520,7 +535,8 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 					return ctx.Err()
 				case "stopped-after-starting":
 					f.states[id] = "inactive"
-				case "submission-gap":
+				case "submission-gap", "queued-dependency":
+					queued = false
 					f.states[id] = "active"
 					f.containers[id] = "running"
 				default:
@@ -529,7 +545,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 				return nil
 			}
 			err := f.backend.waitSetupInstanceRunning(ctx, id)
-			if mode == "submission-gap" {
+			if mode == "submission-gap" || mode == "queued-dependency" {
 				if err != nil || pauses != 1 {
 					t.Fatal(err, pauses)
 				}
@@ -539,7 +555,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if !errors.As(err, &safe) {
 				t.Fatal("missing safe failure", err)
 			}
-			if mode == "failed" && pauses != 0 {
+			if (mode == "failed" || mode == "restart-pending") && pauses != 0 {
 				t.Fatal("failed startup did not fail promptly")
 			}
 		})

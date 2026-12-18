@@ -362,7 +362,7 @@ func (b *instanceRuntimeBackend) waitSetupInstanceRunning(ctx context.Context, i
 		switch state.State {
 		case "running":
 			return nil
-		case "starting":
+		case "starting", "transitioning":
 			starting = true
 		case "stopped":
 			if starting || !time.Now().Before(graceUntil) {
@@ -393,7 +393,7 @@ func (b *instanceRuntimeBackend) waitSetupInstanceInactive(ctx context.Context, 
 		switch state.State {
 		case "stopped", "failed", "configured":
 			return nil
-		case "starting", "stopping":
+		case "starting", "stopping", "transitioning", "restart_pending":
 		default:
 			return errInstanceRecovery
 		}
@@ -470,7 +470,7 @@ func rollbackSetupInstance(ctx context.Context, e *setupInstanceEvidence, save f
 				}
 			}
 		}
-		if state.State == "starting" {
+		if state.State == "starting" || state.State == "restart_pending" || state.State == "transitioning" {
 			// Cancel the accepted start job and wait for this generated unit only.
 			if _, err = b.command(ctx, "systemctl", "stop", "--", "minecraft-"+id+".service"); err != nil {
 				return instanceRuntimeFailure("Setup instance startup could not be stopped safely.")

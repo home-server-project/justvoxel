@@ -867,3 +867,63 @@ func TestSetupSchemaOneEvidenceRetainsLegacyRecoveryContract(t *testing.T) {
 		t.Fatal("legacy compatibility path lost", out, err)
 	}
 }
+
+func TestProvisionalSetupRollbackStopsAutoRestartAndResetsFailedUnit(t *testing.T) {
+	t.Run("auto-restart", func(t *testing.T) {
+		f, r := newProvisionalSetupFixture(t, false)
+		b := f.backend
+		e := setupActions(t, r, "validate", "apply")
+		id := e.Record.Runtime.ID
+		autoRestart := true
+		stopped := false
+		base := b.command
+		b.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+			if cmd == "systemctl" && len(args) > 1 && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service" && autoRestart {
+				return []byte("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nJob=23\n"), nil
+			}
+			if cmd == "systemctl" && slices.Equal(args, []string{"stop", "--", "minecraft-" + id + ".service"}) {
+				stopped = true
+				autoRestart = false
+			}
+			return base(ctx, cmd, args...)
+		}
+		setupActions(t, r, "rollback")
+		if !stopped {
+			t.Fatal("auto-restart provisional unit was not stopped during rollback")
+		}
+		dir, env, q := b.paths(id)
+		for _, p := range []string{dir, env, q, e.Record.Storage.DataPath} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatal("provisional resource survived", p, err)
+			}
+		}
+	})
+	t.Run("failed-unit", func(t *testing.T) {
+		f, r := newProvisionalSetupFixture(t, false)
+		b := f.backend
+		e := setupActions(t, r, "validate", "apply")
+		id := e.Record.Runtime.ID
+		dir, env, q := b.paths(id)
+		f.states[id] = "failed"
+		resetFailed := false
+		base := b.command
+		b.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+			if cmd == "systemctl" && slices.Equal(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}) {
+				if _, err := os.Lstat(q); err != nil {
+					t.Fatal("reset-failed ran after quadlet removal", err)
+				}
+				resetFailed = true
+			}
+			return base(ctx, cmd, args...)
+		}
+		setupActions(t, r, "rollback")
+		if !resetFailed || f.states[id] != "inactive" {
+			t.Fatal("failed provisional unit was not reset before unload", resetFailed, f.states[id])
+		}
+		for _, p := range []string{dir, env, q, e.Record.Storage.DataPath} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatal("provisional resource survived", p, err)
+			}
+		}
+	})
+}

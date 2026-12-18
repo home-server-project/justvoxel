@@ -761,7 +761,7 @@ func (b *instanceRuntimeBackend) rollbackProvisionalSetup(ctx context.Context, e
 				return err
 			}
 		}
-	} else if state.State == "starting" {
+	} else if state.State == "starting" || state.State == "restart_pending" || state.State == "transitioning" {
 		if _, err = b.command(ctx, "systemctl", "stop", "--", "minecraft-"+id+".service"); err != nil {
 			return err
 		}
@@ -887,6 +887,14 @@ func (b *instanceRuntimeBackend) rollbackProvisionalSetup(ctx context.Context, e
 	}
 	if _, err = b.command(ctx, "podman", "rm", "--ignore", "--", "minecraft-"+id); err != nil {
 		return err
+	}
+	if state, err = b.observeRaw(ctx, id); err != nil {
+		return err
+	}
+	if state.resettableFailure {
+		if err = b.normalizeStoppedFailureWithExit(ctx, state, true); err != nil {
+			return err
+		}
 	}
 	if e.Record.Runtime.Translation != "" {
 		if err = b.retireTranslation(ctx, e.Record.Runtime); err != nil {
