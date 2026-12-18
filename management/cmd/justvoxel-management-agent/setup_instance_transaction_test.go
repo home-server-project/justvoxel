@@ -888,3 +888,64 @@ func testAdditionalSetupManualPlacement(t *testing.T, mode os.FileMode, rollback
 		}
 	}
 }
+
+func TestFreshSetupExplicitStartOnBootFalsePersistsFalse(t *testing.T) {
+	f := newInstanceActivationFixture(t)
+	setupProvisionalTestHelpers(t, f)
+	f.backend.store = testMinecraftInstances(t)
+	registry, err := f.backend.store.openDirectory(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.Close()
+	for _, c := range f.configs {
+		dir, _, _ := f.backend.paths(c.ID)
+		if err = os.Remove(filepath.Join(dir, "config.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, oldPolicy, oldMarker := instanceRuntimes, setupPolicyRoot, setupInstanceMarker
+	instanceRuntimes = f.backend
+	setupPolicyRoot = filepath.Join(filepath.Dir(f.backend.root), "justvoxel")
+	setupInstanceMarker = filepath.Join(t.TempDir(), "setup-in-progress")
+	t.Cleanup(func() { instanceRuntimes = old; setupPolicyRoot = oldPolicy; setupInstanceMarker = oldMarker })
+
+	plan := &adminSetupNormalizedPlan{
+		AddServer: false, StartOnBoot: false, StartAfterSetup: false,
+		Server:    adminSetupPlanServer{DisplayName: "First server", MOTD: "First", MaxPlayers: 10},
+		Minecraft: adminSetupPlanMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
+		Storage:   adminSetupPlanStorage{Type: "system", Path: filepath.Join(f.snapshot.StorageRoot, "minecraft")},
+		Backups:   adminSetupPlanBackups{Type: "system", Path: f.snapshot.BackupPath, Keep: 7, Schedule: "*-*-* 04:30:00"},
+	}
+	r, err := setupRuntimeRequestForOperation(operationJournal{OperationType: operationTypeSetup, OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.StartOnBootExplicit || r.StartOnBoot || r.AddServer {
+		t.Fatalf("unexpected runtime request startup flags: %+v", r)
+	}
+	for _, action := range []string{"validate", "apply"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"verify", "commit"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	record, err := f.backend.readRecord(e.Record.Runtime.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Runtime.StartOnBoot {
+		t.Fatal("first-run explicit StartOnBoot=false was overridden to true")
+	}
+}

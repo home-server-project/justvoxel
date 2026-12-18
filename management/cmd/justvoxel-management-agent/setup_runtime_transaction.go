@@ -107,10 +107,11 @@ type setupRuntimeBackups struct {
 }
 
 type setupRuntimeTransactionRequest struct {
-	AddServer       bool                  `json:"add_server,omitempty"`
-	StartAfterSetup bool                  `json:"start_after_setup,omitempty"`
-	StartOnBoot     bool                  `json:"start_on_boot,omitempty"`
-	InstanceOnly    bool                  `json:"instance_only,omitempty"`
+	AddServer           bool                  `json:"add_server,omitempty"`
+	StartAfterSetup     bool                  `json:"start_after_setup,omitempty"`
+	StartOnBoot         bool                  `json:"start_on_boot,omitempty"`
+	StartOnBootExplicit bool                  `json:"start_on_boot_explicit,omitempty"`
+	InstanceOnly        bool                  `json:"instance_only,omitempty"`
 	SchemaVersion   string                `json:"schema_version"`
 	OperationID     string                `json:"operation_id"`
 	PlanFingerprint string                `json:"plan_fingerprint"`
@@ -146,7 +147,7 @@ func setupRuntimeRequestForOperation(operation operationJournal, plan *adminSetu
 		return setupRuntimeTransactionRequest{}, errors.New("invalid server capabilities")
 	}
 	return setupRuntimeTransactionRequest{
-		AddServer: plan.AddServer, StartOnBoot: plan.StartOnBoot, StartAfterSetup: plan.StartAfterSetup, InstanceOnly: true, SchemaVersion: operationSchemaVersion, OperationID: operation.OperationID, PlanFingerprint: operation.PlanFingerprint,
+		AddServer: plan.AddServer, StartOnBoot: plan.StartOnBoot, StartOnBootExplicit: true, StartAfterSetup: plan.StartAfterSetup, InstanceOnly: true, SchemaVersion: operationSchemaVersion, OperationID: operation.OperationID, PlanFingerprint: operation.PlanFingerprint,
 		Server:    setupRuntimeServer{DisplayName: plan.Server.DisplayName, MOTD: plan.Server.MOTD, MaxPlayers: plan.Server.MaxPlayers, BedrockEnabled: plan.Server.BedrockEnabled, Timezone: plan.Server.Timezone},
 		Minecraft: setupRuntimeMinecraft{ServerType: serverType, LoaderVersion: plan.Minecraft.LoaderVersion, PufferfishBuild: plan.Minecraft.PufferfishBuild, GameMode: plan.Minecraft.GameMode, JavaMemory: plan.Minecraft.JavaMemory, ContainerMemory: plan.Minecraft.ContainerMemory, JavaPort: plan.Minecraft.JavaPort, BedrockPort: plan.Minecraft.BedrockPort, BedrockTCPPort: plan.Minecraft.BedrockTCPPort, BedrockUDPStart: plan.Minecraft.BedrockUDPStart, BedrockUDPEnd: plan.Minecraft.BedrockUDPEnd, ImageTag: plan.Minecraft.ImageTag, PreferredVersionPolicy: plan.Minecraft.PreferredVersionPolicy, VersionPolicy: plan.Minecraft.VersionPolicy, Version: plan.Minecraft.Version, MinecraftUID: plan.Minecraft.MinecraftUID, MinecraftGID: plan.Minecraft.MinecraftGID},
 		Storage:   setupRuntimeStorage{Type: plan.Storage.Type, Path: plan.Storage.Path, MountPoint: plan.Storage.MountPoint, ExpectedUUID: plan.Storage.ExpectedUUID, ExpectedSource: plan.Storage.ExpectedSource},

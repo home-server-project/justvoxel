@@ -517,3 +517,51 @@ func TestSetupApplyQueuesNormalInstanceCreationWithoutFixedIdentity(t *testing.T
 		t.Fatal("missing instance Setup journal", current, err)
 	}
 }
+
+func TestFirstRunPlanRespectsExplicitStartOnBootFalse(t *testing.T) {
+	useTestMinecraftInstances(t)
+	oldPlan := runAdminSetupPlanHelper
+	defer func() { runAdminSetupPlanHelper = oldPlan }()
+	runAdminSetupPlanHelper = func(context.Context, []byte) ([]byte, error) {
+		return []byte(validAdminSetupPlanResponse), nil
+	}
+
+	s := surfaceTestServer(t, roleAdministrator)
+	// Explicit false on first-run must remain false while omitted still defaults to true.
+	explicitFalse := strings.Replace(validAdminSetupPlanRequest, `{`, `{"start_on_boot":false,`, 1)
+	rrFalse := httptest.NewRecorder()
+	s.adminSetupPlan(rrFalse, surfaceRequest(http.MethodPost, "/v1/admin/setup/plan", explicitFalse))
+	if rrFalse.Code != http.StatusOK {
+		t.Fatalf("explicit false status = %d: %s", rrFalse.Code, rrFalse.Body.String())
+	}
+	var planFalse adminSetupPlanResponse
+	if err := json.Unmarshal(rrFalse.Body.Bytes(), &planFalse); err != nil {
+		t.Fatal(err)
+	}
+	if !planFalse.OK || planFalse.Normalized == nil || planFalse.Normalized.AddServer || planFalse.Normalized.StartOnBoot {
+		t.Fatalf("first-run explicit start_on_boot=false was overridden: %#v", planFalse.Normalized)
+	}
+
+	rrOmitted := httptest.NewRecorder()
+	s.adminSetupPlan(rrOmitted, surfaceRequest(http.MethodPost, "/v1/admin/setup/plan", validAdminSetupPlanRequest))
+	if rrOmitted.Code != http.StatusOK {
+		t.Fatalf("omitted status = %d: %s", rrOmitted.Code, rrOmitted.Body.String())
+	}
+	var planOmitted adminSetupPlanResponse
+	if err := json.Unmarshal(rrOmitted.Body.Bytes(), &planOmitted); err != nil {
+		t.Fatal(err)
+	}
+	if !planOmitted.OK || planOmitted.Normalized == nil || !planOmitted.Normalized.StartOnBoot {
+		t.Fatalf("omitted start_on_boot did not default to true: %#v", planOmitted.Normalized)
+	}
+	if planFalse.PlanFingerprint == planOmitted.PlanFingerprint {
+		t.Fatal("start_on_boot=false reused start_on_boot=true plan fingerprint")
+	}
+
+	unknownField := strings.Replace(validAdminSetupPlanRequest, `{`, `{"unexpected_flag":true,`, 1)
+	rrUnknown := httptest.NewRecorder()
+	s.adminSetupPlan(rrUnknown, surfaceRequest(http.MethodPost, "/v1/admin/setup/plan", unknownField))
+	if rrUnknown.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field accepted: %d", rrUnknown.Code)
+	}
+}

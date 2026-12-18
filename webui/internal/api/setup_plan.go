@@ -65,7 +65,7 @@ type AdminSetupPlanBackupsRequest struct {
 type AdminSetupPlanRequest struct {
 	AddServer           bool                           `json:"add_server,omitempty"`
 	StartAfterSetup     bool                           `json:"start_after_setup,omitempty"`
-	StartOnBoot         bool                           `json:"start_on_boot,omitempty"`
+	StartOnBoot         bool                           `json:"start_on_boot"`
 	MountedOnly         bool                           `json:"mounted_only,omitempty"`
 	DiagnosticSessionID string                         `json:"diagnostic_session_id,omitempty"`
 	Server              AdminSetupPlanServerRequest    `json:"server"`
