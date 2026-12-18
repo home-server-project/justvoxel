@@ -168,7 +168,7 @@ def generate(work, game, runtime):
     cidfile = RUN/(runtime['id'] + '.cid')
     def launch(*args):
         boundary(runtime, 'minecraft')
-        return command('podman', 'run', '-d', '--cidfile', cidfile, '--cgroups=split', '--network=none',
+        return command('podman', 'run', '-d', '--cidfile', cidfile, '--cgroups=disabled', '--network=none',
                        '--user=1000:1000', '--workdir=/proxy', '--entrypoint=java',
                        '-v', str(work)+':/proxy:Z', 'docker.io/itzg/minecraft-server:java25',
                        *args, timeout=240)
@@ -243,9 +243,10 @@ def populate(work, root, configs=None):
 
 def resolve(platform, game, loader, *, runtime=False):
     private(CACHE)
-    # Serialize publisher selection and cache publication.
-    with (CACHE/'discovery.lock').open('a') as lock:
-        deadline = time.monotonic() + 45
+    private(CACHE/'blobs')
+    key = hashlib.sha256(json.dumps([platform, game, loader]).encode()).hexdigest()
+    with (CACHE/('discovery-' + key[:2])).open('a') as lock:
+        deadline = time.monotonic() + 165
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -253,7 +254,7 @@ def resolve(platform, game, loader, *, runtime=False):
             except BlockingIOError:
                 if time.monotonic() >= deadline:
                     raise TimeoutError()
-                time.sleep(1)
+                time.sleep(0.1)
         return select_release(platform, game, loader, runtime=runtime)
 
 
@@ -306,36 +307,68 @@ def verify_protocol(root, game):
 
 
 def select_release(platform, game, loader, *, runtime=False):
-    # A cached identity proves artifact integrity only. Runtime requests must
-    # check native availability first, even when the cache is damaged.
-    index = CACHE/('selected-' + hashlib.sha256(json.dumps([platform, game, loader]).encode()).hexdigest())
-    if not runtime and index.exists() and 0 <= time.time() - index.stat().st_mtime < 600:
-        selected = index.read_text()
-        if re.fullmatch('[a-f0-9]{64}', selected):
-            require(manifest(CACHE/selected, platform, game, loader) == selected, 'Cache mismatch')
-            return selected
-    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+    # Include release filtering, Java selection and protocol parser revisions.
+    source = Path(__file__)
+    inputs = [platform, game, loader, os.getenv('JV_CROSSPLAY_JAVA'), os.getenv('JV_PREVIEW_POLICY'),
+              *[digest(source.with_name(name)) for name in
+                ('managed-crossplay-mods', 'common.sh', source.name)]]
+    key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    slot = hashlib.sha256(json.dumps([platform, game, loader]).encode()).hexdigest()[:2]
+    index = CACHE/('preview-' + slot)
+    started = time.time()
+    if not runtime and index.is_file():
+        try:
+            record = json.loads(index.read_bytes())
+            checksum = record.pop('checksum')
+            require(checksum == hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest(),
+                    'Incomplete preview')
+            selected = record['selection']
+            protocol = record['current']
+            if (record['key'] == key and 0 <= started - record['time'] < 180
+                    and type(protocol) is int and protocol > 0 and protocol in record['supported']
+                    and type(record['build']) is int and record['build'] > 0 and record['version']
+                    and re.fullmatch('[a-f0-9]{64}', record['proof'])):
+                if selected == 'native':
+                    return selected
+                if (re.fullmatch('[a-f0-9]{64}', selected)
+                        and manifest(CACHE/selected, platform, game, loader) == selected):
+                    return selected
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    # A cancelled preview can leave only its own private staging behind.
+    prefix = 'preparing-' + slot + '-'
+    for abandoned in CACHE.glob(prefix + '*'):
+        if abandoned.is_dir() and not abandoned.is_symlink():
+            shutil.rmtree(abandoned)
+    with tempfile.TemporaryDirectory(dir=CACHE, prefix=prefix) as tmp:
         root = Path(tmp)/'release'
         root.mkdir(mode=0o700)
         result = command(Path(__file__).with_name('managed-crossplay-mods'), platform,
                          game, loader, root, 'candidate', timeout=160)
-        if result == 'native':
-            return result
-        require(result == 'proxy-candidate', 'Unexpected resolution')
-        require((root/'viaproxy.jar').is_file(), 'Missing translation candidate')
-        identity = manifest(root, platform, game, loader)
-        verify_protocol(root, game)
-        dest = CACHE/identity
-        if not dest.exists():
-            try:
+        require(result in ('native', 'proxy-candidate'), 'Unexpected resolution')
+        native = result == 'native'
+        if not native:
+            require((root/'viaproxy.jar').is_file(), 'Missing translation candidate')
+        evidence = json.loads((root/('geyser.json' if native else 'geyser-viaproxy.json')).read_bytes())
+        current = evidence['current_bedrock_protocol']
+        supported = evidence['bedrock_protocols']
+        require(type(current) is int and current > 0 and current in supported, 'Missing protocol')
+        identity = 'native'
+        if not native:
+            identity = manifest(root, platform, game, loader)
+            verify_protocol(root, game)
+            dest = CACHE/identity
+            if not dest.exists():
                 root.rename(dest)
-            except FileExistsError:
-                pass
-        require(manifest(dest, platform, game, loader) == identity, 'Cache mismatch')
+            require(manifest(dest, platform, game, loader) == identity, 'Cache mismatch')
+            command('sync', '-f', dest)
         pointer = Path(tmp)/'selected'
-        pointer.write_text(identity)
+        record = dict(key=key, time=started, selection=identity, current=current,
+                      supported=supported, proof=evidence['sha256'], version=evidence['version'],
+                      build=evidence['build'])
+        record['checksum'] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        pointer.write_text(json.dumps(record))
         pointer.replace(index)
-        command('sync', '-f', dest)
         return identity
 
 
@@ -532,12 +565,12 @@ if __name__ == '__main__':
     try:
         if sys.argv[1] in ('verify-release', 'import-release'):
             verify_release(*sys.argv[2:6], json.loads(sys.argv[6]), sys.argv[1] == 'import-release')
-        elif sys.argv[1] == 'resolve':
-            print(resolve(*sys.argv[2:], runtime=True))
+        elif sys.argv[1] in ('resolve', 'preview'):
+            print(resolve(*sys.argv[2:], runtime=sys.argv[1] == 'resolve'))
         else:
             provision(*sys.argv[1:])
     except subprocess.CalledProcessError as error:
-        if sys.argv[1] == 'resolve' and error.cmd[-1] == 'candidate' and error.returncode == 8:
+        if sys.argv[1] in ('resolve', 'preview') and error.cmd[-1] == 'candidate' and error.returncode == 8:
             sys.exit(8)
         sys.exit('Managed translation verification failed.')
     except Exception:

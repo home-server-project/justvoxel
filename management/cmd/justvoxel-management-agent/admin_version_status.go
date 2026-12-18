@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -113,7 +114,13 @@ var runSetupVersionPreview = func(ctx context.Context, policy, version, bedrock,
 	if serverType != "" {
 		args = append([]string{"--server-type", serverType}, args...)
 	}
-	return versionCommandOutput(ctx, "/usr/libexec/justvoxel/mjust/admin-version-status-json", args...)
+	cmd := exec.CommandContext(ctx, "/usr/libexec/justvoxel/mjust/admin-version-status-json", args...)
+	if serverType == "fabric" || serverType == "neoforge" {
+		// Cancel the shell's publisher children along with the obsolete preview.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
+	return cmd.Output()
 }
 
 func registerAdminVersionStatusRoutes(mux *http.ServeMux, s *server) {

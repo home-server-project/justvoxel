@@ -314,9 +314,10 @@ if (( $# != 3 )); then
 fi
 # Setup previews, settings and update candidates share the activation resolver.
 # Keep the earlier matrix preflight and reviewed Switch artifact checks separate.
+selection_action=resolve
 jv_crossplay_mod_compatible() {
     local selection
-    selection="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py resolve "$1" "$2" "$3")" || return "$?"
+    selection="$(JV_PREVIEW_POLICY="${policy:-}:${channel:-}:${image:-}" /usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py "${selection_action}" "$1" "$2" "$3")" || return "$?"
     [[ ${selection} == native || ${selection} =~ ^[a-f0-9]{64}$ ]]
 }
 
@@ -466,8 +467,32 @@ if [[ ${target_type} == leaf ]]; then
     if [[ -z ${1:-} ]]; then leaf_version="${MINECRAFT_VERSION:-}"; fi
     leaf_release="$(leaf_select_release "${1:-${MINECRAFT_VERSION_MODE:-recommended}}" "${leaf_version}" <<< "${catalog}" || printf '{}')"
 fi
+# Keep the two wizard requests on the same exact Java runtime snapshot.
+setup_mod_runtime() (
+    local directory=/run/justvoxel-setup-versions key slot runtime
+    umask 077
+    mkdir -m 700 -p "${directory}" || exit 1
+    [[ ! -L $directory && $(stat -c '%u:%a' "$directory") == "$EUID:700" ]] || exit 1
+    key="$(printf '%s\0' "$@" | sha256sum)" || exit 1
+    key=${key%% *}
+    slot="$directory/${key:0:2}"
+    exec 9>"$slot.lock" || exit 1
+    flock -w 85 9 || exit 1
+    if [[ -f $slot ]] && jq -ec --arg key "$key" '
+        select(.key == $key and .time <= now and now - .time < 120)
+        | .runtime | select(.game and .loader and .image)' "$slot"; then
+        exit 0
+    fi
+    runtime="$(resolve_setup_java_runtime "$@")" || exit 1
+    jq -cn --arg key "$key" --argjson runtime "$runtime" \
+        '{key:$key,time:now,runtime:$runtime}' > "$slot.tmp" || exit 1
+    mv -f "$slot.tmp" "$slot" || exit 1
+    printf '%s\n' "$runtime"
+)
+
 # Setup resolves the Java selection independently of the cross-play request.
 if (( $# == 3 )); then
+    selection_action=preview
     policy="$1"
     resolved='{}'
     recommended=''
@@ -491,6 +516,7 @@ if (( $# == 3 )); then
             fi
             ;;
         leaf) resolved="${leaf_release}" ;;
+        fabric|neoforge) resolved="$(setup_mod_runtime "${target_type}" "${policy}" "$2" || printf '{}')" ;;
         *)
             runtime_policy="${policy}"
             # Pufferfish publishes one verified recommendation.

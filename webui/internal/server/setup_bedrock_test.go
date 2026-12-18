@@ -191,7 +191,7 @@ for (const [total, max, severity, text] of [
   [8192, "8G", "danger", "Not enough memory"],
   [8192, "7G", "warning", "Tight memory configuration"],
   [8192, "6G", "", "Memory remaining outside Minecraft"],
-  [8192, "invalid", "warning", "Enter memory"],
+  [8192, "invalid", "warning", "Maximum Minecraft memory must use a size such as 6G or 6144M."],
   [0, "2G", "warning", "could not be detected"]
 ]) {
   const native = open(true, total, max), java = open(false, total, max);

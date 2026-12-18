@@ -104,6 +104,105 @@ class ManagedModPreparation(unittest.TestCase):
         metadata = json.loads((pathlib.Path(self.temp.name) / 'fabric-api.json').read_text())
         self.assertEqual(metadata['version'], 'exact')
 
+    def test_preview_performance(self):
+        import runpy
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        proxy = runpy.run_path(str(ROOT/'mjust/libexec/managed-crossplay-proxy.py'))
+        resolve = proxy['resolve']
+        root = pathlib.Path(self.temp.name)
+        counts = [0, 0]
+        def publisher(url):
+            counts[0] += 1
+            return self.metadata(url)
+
+        def download(url, limit):
+            counts[1] += 1
+            return self.fetch(url, limit)
+
+        def candidate(helper, platform, game, loader, staging, action, timeout):
+            self.ns.update(staging=staging, blob_root=root/'blobs', metadata=publisher,
+                           fetch=download, jars_left=8, requests_left=24)
+            return self.ns['prepare_candidate']()
+
+        resolve.__globals__.update(CACHE=root, command=candidate,
+                                  private=lambda d: d.mkdir(mode=0o700, exist_ok=True))
+        args = ('fabric', self.ns['game'], self.ns['loader'])
+        def measure(label, **kwargs):
+            before = counts.copy()
+            start = time.monotonic()
+            self.assertEqual(resolve(*args, **kwargs), 'native')
+            print(f'SYNTHETIC {label} elapsed={time.monotonic()-start:.4f}s '
+                  f'metadata={counts[0]-before[0]} downloads={counts[1]-before[1]}')
+
+        start = time.monotonic()
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(resolve, *args) for _ in range(2)]
+            self.assertEqual([job.result() for job in futures], ['native', 'native'])
+        print(f'SYNTHETIC concurrent cold pair elapsed={time.monotonic()-start:.4f}s '
+              f'metadata={counts[0]} downloads={counts[1]}')
+        self.assertEqual(counts[1], 3)
+        first = counts.copy()
+        measure('Back/Next')
+        self.assertEqual(counts, first)
+        for path in (root/'blobs').glob('[a-f0-9]*'):
+            os.utime(path, (time.time()-90*86400,)*2)
+        index, = root.glob('preview-*')
+        record = json.loads(index.read_text())
+        record.pop('checksum')
+        record['time'] -= 301
+        record['checksum'] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        index.write_text(json.dumps(record))
+        measure('expired')
+        self.assertEqual(counts, [2*first[0], 3])
+        blob = root/'blobs'/record['proof']
+        blob.write_bytes(b'tampered')
+        measure('install', runtime=True)
+        self.assertEqual(counts, [3*first[0], 4])
+        # A different tuple must reach the publisher, even on a warm cache.
+        def outage(*a, **kw):
+            raise TimeoutError
+        resolve.__globals__['command'] = outage
+        for selection in [(args[0], args[1], '0.21.0'), (args[0], '26.2', args[2])]:
+            with self.assertRaises(TimeoutError):
+                resolve(*selection)
+        with self.assertRaises(TimeoutError):
+            resolve(*args, runtime=True)
+
+    def test_new_publisher_build_replaces_cached_bytes(self):
+        root = pathlib.Path(self.temp.name)
+        blobs = root/'blobs'
+        blobs.mkdir(mode=0o700)
+        self.ns['blob_root'] = blobs
+        self.ns['prepare']()
+        newest = jar('fabric.mod.json', json.dumps({'id':'geyser-fabric',
+                     'depends':{'minecraft':'26.3', 'fabricloader':'>=0.20'}}))
+        stage = root/'install'
+        stage.mkdir()
+        self.ns.update(staging=stage, jars_left=8)
+        with self.two_builds(newest):
+            self.ns['prepare']()
+        self.assertEqual(json.loads((stage/'geyser.json').read_text())['build'], 124)
+        self.assertEqual((stage/'geyser.jar').read_bytes(), newest)
+
+    def test_protocol_change_rechecks_cached_jar(self):
+        root = pathlib.Path(self.temp.name)
+        blobs = root/'blobs'
+        blobs.mkdir(mode=0o700)
+        self.ns['blob_root'] = blobs
+        self.ns['prepare']()
+        stage = root/'refresh'
+        stage.mkdir()
+        def changed(url):
+            result = self.metadata(url)
+            if url == self.ns['VERSION_URL']:
+                result['bedrock']['latest']['id'] += 1
+            return result
+        self.ns.update(metadata=changed, staging=stage, jars_left=8)
+        with self.assertRaises(self.ns['Unsupported']):
+            self.ns['prepare']()
+        self.assertFalse((stage/'geyser.jar').exists())
+
     def test_candidate_native_first(self):
         self.assertEqual(self.ns['prepare_candidate'](), 'native')
 
@@ -117,7 +216,7 @@ class ManagedModPreparation(unittest.TestCase):
 
     def test_candidate_separate_search(self):
         self.use_neoforge()
-        for reason in ('IncompleteSearch', 'Unsupported', 'TransientPublisherError'):
+        for reason in ('IncompleteSearch', 'Unsupported'):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 def missing():
                     raise self.ns[reason]('no result')
@@ -246,15 +345,15 @@ class ManagedModPreparation(unittest.TestCase):
             self.ns['prepare']()
         self.assertTrue(any('/builds/123/downloads/' in url for url in self.visited))
 
-    def test_timed_out_download_uses_older_build(self):
+    def test_timed_out_download_does_not_authorize_older_build(self):
         with self.two_builds(self.artifacts['geyser']) as publisher:
             def stalled(request, timeout):
                 if '/builds/124/downloads/' in request.full_url:
                     raise TimeoutError
                 return publisher(request, timeout)
-            with patch('urllib.request.urlopen', stalled):
+            with patch('urllib.request.urlopen', stalled), self.assertRaises(self.ns['TransientPublisherError']):
                 self.ns['prepare']()
-        self.assertTrue(any('/builds/123/downloads/' in url for url in self.visited))
+        self.assertFalse(any('/builds/123/downloads/' in url for url in self.visited))
 
     def test_bad_official_identity_stops_search(self):
         with self.two_builds(self.artifacts['geyser']) as publisher:

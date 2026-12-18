@@ -321,7 +321,7 @@ func TestMinecraftServerCardsUnavailableLifecycle(t *testing.T) {
 			card := regexp.MustCompile(`(?s)<article[^>]*data-server-id="jv-family1".*?</article>`).FindString(body)
 			switchControl := regexp.MustCompile(`<input[^>]*data-server-running[^>]*>`).FindString(card)
 			startup := state == "starting" || state == "restart_pending"
-			if switchControl == "" || strings.Contains(switchControl, " disabled") == startup ||
+			if switchControl == "" || strings.Contains(switchControl, " disabled") == (startup || state == "failed") ||
 				strings.Contains(switchControl, " checked") != startup || strings.Contains(switchControl, "data-recovery-stop") != (startup || state == "failed") ||
 				!strings.Contains(card, "data-server-restart hidden>") ||
 				strings.Contains(card, "data-server-recovery-stop>") != (state == "failed") {
@@ -655,7 +655,17 @@ func TestMinecraftCardLifecycleJSON(t *testing.T) {
 		t.Fatal("false success/retry", response.Body.String())
 	}
 	requireNoPrivateServerContent(t, response.Body.String())
-	for _, state := range []string{"starting", "stopping", "failed", "recovery_required", "invalid_configuration"} {
+	app, client = newServerInventoryApp(t)
+	client.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: "failed"}
+	response = httptestResponse(app, authenticatedAdminRequest("POST", "/api/minecraft/servers/lifecycle?server=jv-family1", "csrf=csrf-token&action=stop"))
+	if response.Code != 409 || len(client.actions) != 0 {
+		t.Fatal("unreviewed failed Stop", response.Code, client.actions)
+	}
+	response = httptestResponse(app, authenticatedAdminRequest("POST", "/api/minecraft/servers/lifecycle?server=jv-family1", "csrf=csrf-token&action=start"))
+	if response.Code != 200 || !reflect.DeepEqual(client.actions, []string{"jv-family1:start"}) {
+		t.Fatal("failed server retry", response.Code, client.actions)
+	}
+	for _, state := range []string{"starting", "stopping", "recovery_required", "invalid_configuration"} {
 		app, client := newServerInventoryApp(t)
 		client.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: state}
 		response := httptestResponse(app, authenticatedAdminRequest("POST", "/api/minecraft/servers/lifecycle?server=jv-family1", "csrf=csrf-token&action=start"))

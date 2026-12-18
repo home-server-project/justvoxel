@@ -38,7 +38,7 @@ sed -n '/^validate_server_type() {/,/^render_runtime_files() {/p' "${repo_root}/
 cat > "${fixture_dir}/resolver" <<'STUB'
 #!/usr/bin/bash
 set -eu
-[[ $# == 4 && $1 == resolve && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
+[[ $# == 4 && ( $1 == resolve || $1 == preview ) && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
 printf '%s %s %s\n' "$2" "$3" "$4" >> "${DATA_PATH}.${RESOLVER_LOG:-mod-checks}"
 [[ $3 != "${NEWER:-}" ]] || exit 8
 case "${CROSSPLAY_VERIFIED:-no}" in
@@ -54,6 +54,7 @@ sed -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|${fixture_dir}
     -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|d' \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
+    -e "s|/run/justvoxel-setup-versions|${fixture_dir}/setup-versions|g" \
     "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
 export STABLE_VERSION=26.2 NEWEST_VERSION=26.3 DATA_PATH="${fixture_dir}/data"
 export MINECRAFT_VERSION_MODE=recommended MINECRAFT_VERSION="${STABLE_VERSION}" MINECRAFT_IMAGE_TAG=stable
@@ -327,6 +328,8 @@ cat "${fixture_dir}/publishers.sh" >> "${fixture_dir}/common.sh"
 cat "${fixture_dir}/publishers.sh" >> "${fixture_dir}/planner-common.sh"
 
 for series in 47 58; do
+    # Each synthetic catalog represents a separate publisher snapshot.
+    if [[ -d ${fixture_dir}/setup-versions ]]; then mv "${fixture_dir}/setup-versions" "${fixture_dir}/previous-$series"; fi
     export OLDER="${series}.4.2" TARGET="${series}.7" NEWER="${series}.9"
     for software in paper purpur spigot pufferfish leaf fabric neoforge; do
         rm -f "${DATA_PATH}.publisher-checks" "${DATA_PATH}.mod-checks"

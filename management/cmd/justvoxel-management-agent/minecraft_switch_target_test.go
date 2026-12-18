@@ -74,6 +74,14 @@ func TestSwitchProductionTargetConfigurationMatrix(t *testing.T) {
 					}
 					command := f.backend.command
 					f.backend.command = func(ctx context.Context, program string, args ...string) ([]byte, error) {
+						if program == translationHelper {
+							c := source.Runtime
+							if !c.BedrockEnabled || (c.Software != "fabric" && c.Software != "neoforge") ||
+								!slices.Equal(args, []string{"resolve", c.Software, c.Version, c.LoaderVersion}) {
+								t.Fatal("unexpected translation command", args)
+							}
+							return []byte("native"), nil
+						}
 						if program == instanceRuntimeHelper && args[0] == "crossplay" || strings.HasSuffix(program, "/managed-plugin-files") {
 							return nil, nil // External publisher/component helper boundary.
 						}
@@ -365,6 +373,14 @@ func TestSwitchNeoForgeManagedArtifactsStayBoundToSourceLoader(t *testing.T) {
 	withCrossplay.Runtime.BedrockEnabled, withCrossplay.Runtime.BedrockPort = true, port
 	base := f.backend.command
 	f.backend.command = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == translationHelper {
+			c := withCrossplay.Runtime
+			if !c.BedrockEnabled || (c.Software != "fabric" && c.Software != "neoforge") ||
+				!slices.Equal(args, []string{"resolve", c.Software, c.Version, c.LoaderVersion}) {
+				t.Fatal("unexpected translation command", args)
+			}
+			return []byte("native"), nil
+		}
 		if name == instanceRuntimeHelper && args[0] == "crossplay" {
 			return nil, nil
 		}

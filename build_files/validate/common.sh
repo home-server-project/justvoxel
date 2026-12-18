@@ -308,7 +308,14 @@ test -x /usr/libexec/justvoxel/mjust/ui.sh
 test -x /usr/libexec/justvoxel/mjust/host-shutdown-guard
 for script in /usr/libexec/justvoxel/mjust/*; do
     [[ -f "${script}" ]] || continue
-    bash -n "${script}"
+    case "${script}" in
+        *.py)
+            python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "${script}"
+            ;;
+        *)
+            bash -n "${script}"
+            ;;
+    esac
 done
 mjust_list="$(/usr/bin/mjust --list)"
 if grep -Fq 'setup-advanced' <<<"${mjust_list}"; then

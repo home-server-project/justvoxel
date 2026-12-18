@@ -360,12 +360,19 @@ func TestSetupImagePreservesServerSoftwareRequirements(t *testing.T) {
 			var checked [][]string
 			base := f.backend.command
 			f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				if cmd == translationHelper {
+					if !tc.crossplay || !slices.Equal(args, []string{"resolve", tc.software, version, tc.loader}) {
+						t.Fatal("unexpected translation command", args)
+					}
+					checked = append(checked, args)
+					return []byte("native"), nil
+				}
 				if cmd == instanceRuntimeHelper {
 					checked = append(checked, args)
 					if args[0] == "channel" {
 						return []byte(channel), nil
 					}
-					if args[0] == "bedrock-release" || args[0] == "crossplay" {
+					if args[0] == "bedrock-release" {
 						return nil, nil
 					}
 				}
@@ -390,10 +397,10 @@ func TestSetupImagePreservesServerSoftwareRequirements(t *testing.T) {
 				default:
 					args = append(args, tc.loader)
 				}
-				want = append(want, args)
 				if tc.crossplay {
-					want = append(want, []string{"crossplay", tc.software, version, tc.loader})
+					want = append(want, []string{"resolve", tc.software, version, tc.loader})
 				}
+				want = append(want, args)
 			}
 			if !reflect.DeepEqual(checked, want) {
 				t.Fatal("server-specific prerequisite checks changed", checked)

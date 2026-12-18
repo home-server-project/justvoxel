@@ -512,8 +512,8 @@ func (a *App) setupWizardSaveResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	draft.Minecraft.JavaMemory = strings.TrimSpace(r.FormValue("java_memory"))
-	draft.Minecraft.ContainerMemory = strings.TrimSpace(r.FormValue("container_memory"))
+	draft.Minecraft.JavaMemory = normalizeSetupMemory(r.FormValue("java_memory"))
+	draft.Minecraft.ContainerMemory = normalizeSetupMemory(r.FormValue("container_memory"))
 	if r.FormValue("startup_preferences") == "1" {
 		draft.StartAfterSetup = r.FormValue("start_after_setup") == "on" || r.FormValue("start_after_setup_preference") == "on"
 		draft.StartOnBoot = r.FormValue("start_on_boot") == "on" || r.FormValue("start_on_boot_preference") == "on"
@@ -828,17 +828,17 @@ func validateSetupServer(server setupServerDraft) error {
 
 func validateSetupResources(minecraft setupMinecraftDraft, defaults api.AdminSetupDefaults) error {
 	if minecraft.ServerType == "bedrock" {
-		limit, ok := setupMemoryMiB(minecraft.ContainerMemory)
+		limit, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.ContainerMemory))
 		if !ok || limit < 512 || defaults.SystemMemoryMiB > 0 && limit > defaults.SystemMemoryMiB-1024 {
 			return errors.New(uiText("ui.fc22812ed3ae"))
 		}
 		return nil
 	}
-	javaMiB, ok := setupMemoryMiB(minecraft.JavaMemory)
+	javaMiB, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.JavaMemory))
 	if !ok {
 		return errors.New(uiText("ui.fa44f3dc9abc"))
 	}
-	containerMiB, ok := setupMemoryMiB(minecraft.ContainerMemory)
+	containerMiB, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.ContainerMemory))
 	if !ok {
 		return errors.New(uiText("ui.79316905d4b4"))
 	}
@@ -930,6 +930,17 @@ func parseSetupPort(value, label string) (int, error) {
 		return 0, fmt.Errorf(uiText("ui.2763142982e3"), label)
 	}
 	return port, nil
+}
+
+func normalizeSetupMemory(value string) string {
+	value = strings.TrimSpace(value)
+	if setupMemoryPattern.MatchString(value + "G") {
+		return value + "G"
+	}
+	if setupMemoryPattern.MatchString(value) {
+		return strings.ToUpper(value)
+	}
+	return value
 }
 
 func setupMemoryMiB(value string) (int, bool) {

@@ -52,13 +52,16 @@ class ProxyConfiguration(unittest.TestCase):
                             jar.write_bytes(b'fixture')
                         else:
                             jar.write_text(json.dumps(dict(project=jar.stem, platform=platform,
+                                version="fixture", build=1, current_bedrock_protocol=1, bedrock_protocols=[1],
                                 game=args[1], loader=args[2], sha256=hashlib.sha256(jar.with_suffix('.jar').read_bytes()).hexdigest())))
                     return 'proxy-candidate'
                 def redirect(value):
                     return base if value == '/etc/justvoxel/instances' else Path(value)
                 with patch.dict(proxy['provision'].__globals__, CACHE=base, command=publisher,
-                                Path=redirect, private=lambda path: self.assertEqual(path, base)):
+                                Path=redirect, private=lambda path: self.assertIn(path, (base, base/"blobs"))):
                     identity = proxy['resolve'](*args, runtime=True)
+                    with patch.dict(proxy['resolve'].__globals__, command=unittest.mock.Mock(side_effect=AssertionError)):
+                        self.assertEqual(proxy['resolve'](*args), identity)
                     with self.assertRaises(ValueError):
                         proxy['verify_protocol'](base/identity, '26.20')
                     hashes = {f'floodgate-{platform}.jar':proxy['digest'](base/identity/'floodgate.jar')}
@@ -109,23 +112,22 @@ class ProxyConfiguration(unittest.TestCase):
             dest.mkdir()
             for name in proxy['artifacts'](args[0]):
                 (root/name).rename(dest/name)
-            key = hashlib.sha256(json.dumps(args).encode()).hexdigest()
-            (root/('selected-'+key)).write_text(identity)
-            def unexpected(*args, **kwargs):
-                self.fail('offline reuse invoked a publisher or container')
-            with patch.dict(proxy['resolve'].__globals__, CACHE=root, command=unexpected,
-                            private=lambda path: self.assertEqual(path, root)):
-                self.assertEqual(proxy['resolve'](*args), identity)
-                with patch.dict(proxy['resolve'].__globals__, command=lambda *a, **kw: 'native'):
-                    self.assertEqual(proxy['resolve'](*args, runtime=True), 'native')
+            def native(*cmd, **kwargs):
+                (cmd[-2]/'geyser.json').write_text(json.dumps(dict(current_bedrock_protocol=2,
+                    bedrock_protocols=[2], sha256='a'*64, version='fixture', build=2)))
+                return 'native'
+            with patch.dict(proxy['resolve'].__globals__, CACHE=root, command=native,
+                            private=lambda path: self.assertIn(path, (root, root/'blobs'))):
+                self.assertEqual(proxy['resolve'](*args, runtime=True), 'native')
+                with patch.dict(proxy['resolve'].__globals__, command=unittest.mock.Mock(side_effect=AssertionError)):
+                    self.assertEqual(proxy['resolve'](*args), 'native')
                 with patch.dict(proxy['resolve'].__globals__, command=lambda *a, **kw: 'proxy-candidate'):
                     with self.assertRaisesRegex(ValueError, 'Missing translation candidate'):
                         proxy['resolve'](*args, runtime=True)
                 (dest/'viaproxy.jar').write_bytes(b'changed')
                 with self.assertRaises(ValueError):
-                    proxy['resolve'](*args)
-                with patch.dict(proxy['resolve'].__globals__, command=lambda *a, **kw: 'native'):
-                    self.assertEqual(proxy['resolve'](*args, runtime=True), 'native')
+                    proxy['manifest'](dest, *args)
+                self.assertEqual(proxy['resolve'](*args, runtime=True), 'native')
 
     def test_exact_release(self):
         output = 'Supported backend server versions\n  1.17.1\n  99.42\n=========='

@@ -26,7 +26,7 @@ chmod 0755 "${fixture_dir}/fixture-mods"
 cat > "${fixture_dir}/resolver" <<'STUB'
 #!/usr/bin/bash
 set -eu
-[[ $# == 4 && $1 == resolve && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
+[[ $# == 4 && ( $1 == resolve || $1 == preview ) && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
 printf '%s %s %s\n' "$2" "$3" "$4" >> "${CROSSPLAY_CALLS}"
 [[ $3 == "${TARGET}" ]] || exit 8
 case "${RESOLVER_PROOF:-native}" in
@@ -151,6 +151,7 @@ sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
     -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
+    -e "s|/run/justvoxel-setup-versions|${fixture_dir}/setup-versions|g" \
     "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
 export STATUS_REPO_TESTS="${repo_root}/tests"
 export OLDER=26.2 TARGET=26.3 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"

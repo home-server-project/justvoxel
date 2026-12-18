@@ -167,7 +167,14 @@ bash -n /usr/libexec/justvoxel/console-issue-refresh
 bash -n /etc/profile.d/90-justvoxel-motd.sh
 for script in /usr/bin/mjust /usr/libexec/justvoxel/mjust/*; do
     [[ -f "${script}" ]] || continue
-    bash -n "${script}"
+    case "${script}" in
+        *.py)
+            python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "${script}"
+            ;;
+        *)
+            bash -n "${script}"
+            ;;
+    esac
 done
 just --justfile /usr/share/justvoxel/mjust/justfile --list >/dev/null
 semodule -l >/dev/null

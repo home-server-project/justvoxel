@@ -45,6 +45,8 @@ for name in managed-crossplay version-policy-preview verify-minecraft-stack admi
 done
 agent=(go -C management test -count=1 -v -p 2 -parallel 2 ./cmd/justvoxel-management-agent)
 suite agent env JV_VERIFY_QUADLET=1 "${agent[@]}" -run '^Test(Cycle3C|MinecraftNetwork|Network(Compatibility|RuntimePolling|StatusPublishes|MemoryCapacity|Overlay|OwnsSelected|Unselected|Public|Prospective|CapacityFailure|Membership|ApplyAfter)|IndividualMemoryIncludesNetwork|PublicStopUsesAuthoritativeMembership|InstanceBackup|IndependentRestore|Translation)'
+suite crossplay-selection "${agent[@]}" -run '^Test(SwitchProductionTargetConfigurationMatrix|SetupImagePreservesServerSoftwareRequirements)$'
+suite switch-ownership private_fixture "${agent[@]}" -run '^TestSwitchNeoForgeManagedArtifactsStayBoundToSourceLoader$'
 suite native-publication private_fixture "${agent[@]}" -run '^Test(NativeMigration|Migration)'
 printf '\nFailed or incomplete suites: %d\n' "$failures"
 (( failures == 0 ))

@@ -123,7 +123,7 @@ func (s *minecraftServerSummary) setState(state string) {
 	case "failed":
 		s.State = uiText("ui.031a8f0f659d")
 		s.StateClass = "error"
-		s.CanStart, s.CanStop, s.RecoveryStop = true, true, true
+		s.CanSwitch, s.CanStart, s.CanStop, s.RecoveryStop = true, true, true, true
 	case "configured":
 		s.CardHealth = "neutral"
 		s.State = uiText("ui.84aebc69a1bf")
@@ -449,7 +449,9 @@ func (a *App) minecraftServersLifecycle(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	summary := a.independentServerSummary(r.Context(), session, api.RegisteredMinecraftInstance{ID: selected.ID, DisplayName: selected.Name})
-	if !summary.CanSwitch || (action == "start" && !summary.CanStart) || (action == "stop" && !summary.CanStop) {
+	// Enabling retry must not enable an unreviewed Stop on failed standalone servers.
+	reviewRequired := action == "stop" && summary.RuntimeState == "failed" && !summary.NetworkMember
+	if reviewRequired || !summary.CanSwitch || (action == "start" && !summary.CanStart) || (action == "stop" && !summary.CanStop) {
 		writeMinecraftWorkspaceError(w, 409, ui(w, "ui.fc9a2971e8de"))
 		return
 	}
