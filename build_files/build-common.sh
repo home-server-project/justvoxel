@@ -13,6 +13,8 @@ cp -avf /ctx/system_files/. /
 install -m0440 /ctx/system_files/etc/sudoers.d/justvoxel-pwfeedback /etc/sudoers.d/justvoxel-pwfeedback
 install -m0440 /ctx/system_files/etc/sudoers.d/justvoxel-ups-event /etc/sudoers.d/justvoxel-ups-event
 install -m0440 /ctx/system_files/etc/sudoers.d/justvoxel-remote-access-status /etc/sudoers.d/justvoxel-remote-access-status
+install -d -m0755 /usr/share/polkit-1/rules.d
+install -m0644 /ctx/system_files/usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules
 
 if ! dnf repolist --enabled | grep -Eiq '(^|[[:space:]])crb([[:space:]]|$)'; then
     echo "ERROR: AlmaLinux CRB repository is not enabled."
