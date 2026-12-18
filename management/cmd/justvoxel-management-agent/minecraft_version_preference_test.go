@@ -221,3 +221,51 @@ func TestVersionPreferencePreservesCommittedRuntime(t *testing.T) {
 		t.Fatal("review changed the committed configuration", err)
 	}
 }
+
+func TestModLoaderVersionPreferenceAndCrossSoftwareGate(t *testing.T) {
+	for _, software := range []string{"fabric", "neoforge", "forge", "quilt"} {
+		t.Run(software, func(t *testing.T) {
+			if !canApplyVersionPreference(software) {
+				t.Fatalf("mod loader %s should allow version preference updates", software)
+			}
+			f := newInstanceActivationFixtureFor(t, software, "26.2")
+			id := f.configs[0].ID
+			dir, _, _ := f.backend.paths(id)
+			record, err := f.backend.readRecord(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Runtime.VersionPolicy = "pinned"
+			record.Runtime.ImageTag = "java25"
+			record.Runtime.LoaderVersion = "0.16.10"
+			record.Runtime.ImageDigest = testSetupFingerprint
+			record.Runtime.BedrockEnabled = false
+			record.Runtime.BedrockPort = 0
+			if err := f.backend.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+				t.Fatal(err)
+			}
+			f.activateBoth()
+			before, err := f.backend.readRecord(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.backend.publishVersionPreference(before, "recommended", before.Runtime.Version, "pinned", before.Runtime.ImageTag); err != nil {
+				t.Fatal(err)
+			}
+			after, err := f.backend.readRecord(id)
+			if err != nil || after.PreferredVersionPolicy != "recommended" || after.Runtime.VersionPolicy != "pinned" {
+				t.Fatalf("unexpected preference state: %#v %v", after, err)
+			}
+			if os.Geteuid() == 0 {
+				old := instanceRuntimes
+				instanceRuntimes = f.backend
+				t.Cleanup(func() { instanceRuntimes = old })
+				other := "paper"
+				blocked := []string{"instance-version-publish", id, other, "stable", "26.2", "pinned", before.Runtime.ImageDigest}
+				if err := instanceVersionCommand(context.Background(), blocked); err == nil {
+					t.Fatal("mod loader accepted cross-software version publication")
+				}
+			}
+		})
+	}
+}

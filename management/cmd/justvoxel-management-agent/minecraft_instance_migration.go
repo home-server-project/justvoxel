@@ -57,10 +57,14 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 		EnforceWhitelist bool   `json:"enforce_whitelist"`
 		MaxPlayers       int    `json:"max_players"`
 		MOTD             string `json:"motd"`
+		Translation      string `json:"translation_sha256,omitempty"`
 		BedrockEnabled   *bool  `json:"bedrock_enabled,omitempty"`
 		BedrockPort      int    `json:"bedrock_port,omitempty"`
 	}
 	if instanceDecode(data, &portable) != nil || portable.InstanceID != previous.Runtime.ID {
+		return next, errInstanceRecovery
+	}
+	if portable.BedrockEnabled == nil && (previous.Runtime.Translation != "" || portable.Translation != "") {
 		return next, errInstanceRecovery
 	}
 	if portable.BedrockEnabled != nil {
@@ -68,10 +72,12 @@ func (b *instanceRuntimeBackend) migrationPortableSettings(previous instanceRunt
 			(portable.SourceSoftware != "fabric" && portable.SourceSoftware != "neoforge") {
 			return next, errInstanceRecovery
 		}
+		next.Runtime.Translation = portable.Translation
+		next.Runtime.PreserveContent = false
 		next.Runtime.BedrockEnabled = *portable.BedrockEnabled
 		next.Runtime.BedrockPort = portable.BedrockPort
 		if (next.Runtime.BedrockEnabled && previous.Runtime.BedrockPort != 0 && previous.Runtime.BedrockPort != portable.BedrockPort) ||
-			!instanceCrossplayValid(next.Runtime) {
+			!next.Runtime.validTranslation() || !instanceCrossplayValid(next.Runtime) {
 			return next, errInstanceRecovery
 		}
 	}

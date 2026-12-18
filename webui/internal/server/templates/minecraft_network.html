@@ -13,8 +13,8 @@
         <label>Bedrock<input name="bedrock_port" type="number" min="1024" max="65535" value="{{.Network.Config.BedrockPort}}" required></label>
       </div>
       <label class="minecraft-network-toggle">
-        <span class="minecraft-network-status minecraft-network-status-disabled">{{t "ui.75081b593d15"}}</span>
-        <span class="minecraft-network-status minecraft-network-status-enabled">{{t "ui.92c1cdfdf4cb"}}{{if and .Network.Config.Enabled (not .Network.RuntimeReady)}} {{t "ui.782777e63571"}}{{end}}</span>
+        <span class="badge minecraft-network-status minecraft-network-status-disabled">{{t "ui.75081b593d15"}}</span>
+        <span class="badge minecraft-network-status minecraft-network-status-enabled">{{t "ui.92c1cdfdf4cb"}}{{if and .Network.Config.Enabled (not .Network.RuntimeReady)}} {{t "ui.782777e63571"}}{{end}}</span>
         <input class="date-time-switch" role="switch" type="checkbox" name="enabled"{{if .Network.Config.Enabled}} checked{{end}}>
       </label>
     </div>

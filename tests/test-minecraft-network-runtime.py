@@ -725,6 +725,7 @@ class NetworkPackageContract(unittest.TestCase):
     def test_stable_package_consumption(self):
         root = SOURCE.parents[2]
         containerfile = (root/'Containerfile.dev').read_text()
+        prod_containerfile = (root/'Containerfile').read_text()
         build = (root/'build_files/build-common.sh').read_text()
         self.assertIn(
             'ARG MINECRAFT_NETWORK_PACKAGE_IMAGE=ghcr.io/home-server-project/minecraft-network-plugins:stable',
@@ -735,12 +736,19 @@ class NetworkPackageContract(unittest.TestCase):
             self.assertIn(
                 f'COPY --from=minecraft-network-package /artifacts/{jar} /minecraft-network-artifacts/{jar}',
                 containerfile.splitlines())
+        for cf in (containerfile, prod_containerfile):
+            self.assertIn(
+                'COPY --from=minecraft-network-package /metadata/velocity-release.json /minecraft-network-artifacts/velocity-release.json',
+                cf.splitlines())
         self.assertIn('install -d -m0755 /usr/lib/justvoxel/minecraft-network', build)
         self.assertIn('for network_plugin in limboapi justvoxel-lobby; do', build)
         self.assertIn('[[ -s "/ctx/minecraft-network-artifacts/${network_plugin}.jar" ]]', build)
         self.assertIn(
             'install -o0 -g0 -m0644 "/ctx/minecraft-network-artifacts/${network_plugin}.jar" '
             '"/usr/lib/justvoxel/minecraft-network/${network_plugin}.jar"', build)
+        self.assertIn(
+            'install -o0 -g0 -m0644 /ctx/minecraft-network-artifacts/velocity-release.json '
+            '/usr/lib/justvoxel/minecraft-network/velocity-release.json', build)
         for path in ['build_files/build-minecraft-network-plugins.sh',
                      'build_files/resolve-limboapi-release.py',
                      'build_files/resolve-velocity-release.py', 'velocity-lobby']:
@@ -749,6 +757,69 @@ class NetworkPackageContract(unittest.TestCase):
             workflow = (root/'.github/workflows'/name).read_text()
             self.assertNotIn('actions/setup-java', workflow)
             self.assertNotIn('build-minecraft-network-plugins.sh', workflow)
+
+
+class VelocityRuntimeReleaseSync(unittest.TestCase):
+    def test_sync_velocity_runtime_writes_env_and_prunes_stale_jars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            velocity_dir = root/'velocity'
+            velocity_dir.mkdir(parents=True)
+            baked.mkdir(parents=True)
+            stale = velocity_dir/'velocity-4.4.1-1.jar'
+            current = velocity_dir/'velocity-4.3.1-45.jar'
+            other = velocity_dir/'velocity.toml'
+            stale.write_bytes(b'old')
+            current.write_bytes(b'good')
+            other.write_text('keep')
+            release_path = baked/'velocity-release.json'
+            release_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'STABLE',
+                'version': '4.3.1',
+                'build': 45,
+                'filename': 'velocity-4.3.1-45.jar',
+            }))
+            release_path.chmod(0o644)
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic, 'safe': lambda p: p}), \
+                 mock.patch.object(runtime['os'], 'lstat', side_effect=lambda p: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')],
+                             (b'VELOCITY_VERSION=4.3.1\nVELOCITY_BUILD_ID=45\n', 0, 0, 0o600))
+            self.assertFalse(stale.exists())
+            self.assertTrue(current.exists())
+            self.assertTrue(other.exists())
+
+    def test_sync_velocity_runtime_placeholder_when_absent_and_rejects_bad_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            root.mkdir()
+            baked.mkdir()
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')], (b'# Managed by JustVoxel\n', 0, 0, 0o600))
+
+            bad_path = baked/'velocity-release.json'
+            bad_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'ALPHA',
+                'version': '4.4.1',
+                'build': 1,
+                'filename': 'velocity-4.4.1-1.jar',
+            }))
+            bad_path.chmod(0o644)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}), \
+                 mock.patch.object(runtime['os'], 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                with self.assertRaisesRegex(ValueError, 'invalid baked velocity release'):
+                    runtime['sync_velocity_runtime']()
 
 
 # Tiny synthetic jars carry only descriptors; no large fixtures or downloads.
@@ -1808,6 +1879,78 @@ class SuspendedCrossplayCases:
         self.assertEqual((self.root/'config/standalone/settings.yml').read_bytes(),b'original cross-play settings')
         self.assertEqual((self.root/'mods/user.jar').read_bytes(),self.unowned['mods/user.jar'])
 
+    def test_cycle3c_translated_network_backup_and_repeated_leave(self):
+        import shutil
+        self.install_crossplay()
+        geyser = next(name for name in self.names if name.startswith('Geyser-'))
+        self.names = {name:value for name,value in self.names.items() if name!=geyser}
+        del self.jars[geyser]
+        (self.root/'mods'/geyser).unlink()
+        receipt = json.loads(self.raw_receipt)
+        del receipt['artifacts'][geyser]
+        self.receipt.write_text(json.dumps(receipt))
+        self.raw_receipt = self.receipt.read_bytes()
+        key = os.urandom(48)
+        self.write('config/floodgate/key.pem',key)
+        identity = hashlib.sha256(b'gateway release').hexdigest()
+        self.record['runtime']['translation_sha256'] = identity
+        self.save_record()
+
+        def check_backup():
+            tx = os.urandom(16).hex()
+            target = self.root.parent/('.restore-'+tx)/'replacement/data'
+            shutil.copytree(self.root,target)
+            config = (self.private/'config.json').read_bytes()
+            journal = dict(id=self.instance,transaction=tx,config_sha256=hashlib.sha256(config).hexdigest())
+            (self.private/'restore-journal.json').write_text(json.dumps(journal))
+            runtime['restore_gateway'](self.instance,'check')
+            self.assertEqual((target/'config/floodgate/key.pem').read_bytes(),key)
+            if self.record['network_member'] and self.software=='neoforge':
+                def inode(path):
+                    st = path.stat()
+                    return [st.st_dev,st.st_ino]
+                journal.update(original=inode(self.root),replacement=inode(target))
+                (self.private/'restore-journal.json').write_text(json.dumps(journal))
+                saved = target.parents[1]/'original'
+                self.root.rename(saved)
+                target.rename(self.root)
+                runtime['restore_gateway'](self.instance,'activate')
+                self.assert_suspended()
+                self.root.rename(target)
+                saved.rename(self.root)
+                runtime['restore_gateway'](self.instance,'rollback')
+                runtime['restore_gateway'](self.instance,'rollback')
+                self.assert_suspended()
+            artifact = self.parked(next(iter(self.names)),target) if self.record['network_member'] else target/'mods'/next(iter(self.names))
+            artifact.write_bytes(b'altered')
+            with self.assertRaises(ValueError):
+                runtime['restore_gateway'](self.instance,'check')
+
+        check_backup()
+        for cycle in range(2):
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
+            runtime['backend_preflight'](self.instance)
+            self.record['suspended_translation_sha256'] = self.record['runtime'].pop('translation_sha256')
+            self.membership(True)
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_suspended()
+            runtime['backend'](self.instance)
+            check_backup()
+            view = runtime['native_export_view'](self.instance,str(self.root))
+            self.assertEqual(view['translation'],identity)
+            self.assertEqual(set(view['moves']),{'mods/'+name for name in self.names})
+            runtime['backend_preflight'](self.instance,joining=False)
+            self.record['runtime']['translation_sha256'] = self.record.pop('suspended_translation_sha256')
+            self.membership(False)
+            if cycle:
+                self.state['config']['enabled'] = False
+                (self.network/'state.json').write_text(json.dumps(self.state))
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_restored()
+            self.assertEqual((self.root/'config/floodgate/key.pem').read_bytes(),key)
+        self.assertTrue(any(call.args[0][1:3]==['verify-release',identity]
+                            for call in self.offline_verifier.call_args_list))
+
     def test_join_restart_leave_and_disabled_network_restore_offline(self):
         self.install_crossplay()
         self.apply_join()
@@ -2160,6 +2303,31 @@ class FabricSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
     software = 'fabric'
     setUp = FabricNetworkLifecycle.setUp
 
+    def test_advertised_versions_on_fabric_and_quilt(self):
+        import urllib.parse
+        for platform in ('fabric','quilt'):
+            with self.subTest(platform=platform):
+                self.record['runtime'].update(software=platform,version='26.4.1',loader_version='0.18.4',image_tag='java25')
+                self.save_record()
+                catalog = [
+                    dict(self.releases[runtime['FPL_PROJECT']],id='old1',game_versions=['1.21.11'],date_published='2025-12-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='cur1',game_versions=['26.3'],date_published='2026-06-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='beta1',game_versions=['26.4'],version_type='beta'),
+                ]
+                def catalog_metadata(url):
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    self.assertEqual(json.loads(query['loaders'][0]),['fabric'])
+                    if 'game_versions' in query:
+                        self.assertEqual(json.loads(query['game_versions'][0]),['26.4.1'])
+                        return []
+                    return catalog
+                fetch = mock.Mock(side_effect=AssertionError('advertisement downloaded an artifact'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':catalog_metadata,'fetch_modrinth_artifact':fetch}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{
+                        'status':'compatibility-unavailable','installed_minecraft_version':'26.4.1',
+                        'latest_advertised_minecraft_version':'26.3'})
+                fetch.assert_not_called()
+
 
 class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
     software = 'neoforge'
@@ -2170,6 +2338,19 @@ class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
         self.pcf = forge_jar('neoforge',loader='[20.6,20.7)')
         self.save_record()
 
+    def test_availability_key_tracks_translation_floodgate_key_and_cache(self):
+        self.record['runtime']['translation_sha256'] = 'a'*64
+        self.save_record()
+        with tempfile.TemporaryDirectory() as cache_dir, mock.patch.dict(runtime,{'CROSSPLAY_CACHE':cache_dir}):
+            absent = runtime['availability_key'](self.instance)
+            self.write('config/floodgate/key.pem',b'initial-key')
+            with_key = runtime['availability_key'](self.instance)
+            self.assertNotEqual(absent,with_key)
+            self.write('config/floodgate/key.pem',b'rotated-key')
+            self.assertNotEqual(with_key,runtime['availability_key'](self.instance))
+            with_rotated = runtime['availability_key'](self.instance)
+            (Path(cache_dir)/('a'*64)).mkdir()
+            self.assertNotEqual(with_rotated,runtime['availability_key'](self.instance))
 
 if __name__ == '__main__':
     unittest.main()

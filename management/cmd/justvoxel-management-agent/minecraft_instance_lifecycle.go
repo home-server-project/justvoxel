@@ -704,6 +704,11 @@ func (b *instanceRuntimeBackend) createTrackedCandidate(ctx context.Context, c m
 		c.MOTD = name
 	}
 	next := instanceRuntimeRecord{SchemaVersion: 1, Runtime: c, Storage: instanceStorageFor(snapshot, c.ID), Backups: instanceBackupsFor(snapshot, c.ID), Firewall: []instanceFirewallRule{}}
+	if err = b.selectTranslation(ctx, instanceRuntimeRecord{}, &next); err != nil {
+		return "", err
+	}
+	ctx = context.WithValue(ctx, translationSelectionKey{}, next.Runtime)
+	c = next.Runtime
 	candidates := instanceReplaceRecord(records, next)
 	if c.StartOnBoot {
 		if err = b.admitMemory(ctx, snapshot.TotalMemoryMiB, candidates, c, true); err != nil {
@@ -726,7 +731,7 @@ func (b *instanceRuntimeBackend) createTrackedCandidate(ctx context.Context, c m
 			return "", instanceRuntimeFailure("The exact official Bedrock release could not be verified")
 		}
 	}
-	if err = b.validateSoftware(ctx, c); err != nil {
+	if err = b.validateSoftwareSelection(ctx, c, next.standaloneSelection(ctx)); err != nil {
 		return "", err
 	}
 	stage = matrixFixturePorts

@@ -429,7 +429,7 @@ button.setup-storage-segment:hover,button.setup-storage-segment:focus-visible{bo
   .setup-body.setup-advanced{height:100dvh;min-height:0;overflow:hidden}
   .setup-advanced>.setup-topbar{flex:none}
   .setup-advanced>.setup-shell{flex:1;min-height:0;margin:0 auto}
-  .setup-advanced .setup-advanced-frame{display:flex;flex:1;flex-direction:column;min-height:0;padding:.8rem 1rem;overflow:visible}
+  .setup-advanced .setup-advanced-frame{display:flex;flex:1;flex-direction:column;min-height:0;max-height:780px;padding:.8rem 1rem;overflow:visible}
   .setup-advanced .setup-advanced-frame .setup-form{flex:1;min-height:0}
   .setup-advanced .setup-advanced-frame .setup-step-content{display:flex;flex:1;flex-direction:column;min-height:0;gap:.42rem}
   .setup-advanced .setup-advanced-frame .setup-step-content>*{flex:none}
@@ -490,6 +490,7 @@ button.setup-storage-segment:hover,button.setup-storage-segment:focus-visible{bo
 }
 /* Long content and zoom can extend Add Server Review without clipping actions. */
 .setup-body.setup-add-server-review{height:auto;min-height:100dvh;overflow:visible}
+.setup-body.setup-add-server-review .setup-review-panel{flex:0 1 auto;max-height:none}
 
 /* Approved Add Server card states and software capability groups only. */
 .setup-simple-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;border:0;padding:0;margin:.4rem 0}
@@ -544,3 +545,8 @@ button.setup-storage-segment:hover,button.setup-storage-segment:focus-visible{bo
 @media(max-width:430px){
   .setup-software-lanes .setup-server-types{grid-template-columns:1fr}
 }
+
+.setup-name-status-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 .75rem}
+.setup-name-error{margin:.15rem 0 0;padding:.4rem .6rem;font-size:.78rem;line-height:1.3;min-width:0;color:var(--jv-text)}
+.setup-name-error.is-empty{visibility:hidden}
+@media(max-width:850px){.setup-name-status-row{grid-template-columns:1fr}}

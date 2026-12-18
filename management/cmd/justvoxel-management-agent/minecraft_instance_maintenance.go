@@ -469,9 +469,19 @@ func (s *server) instanceVersionVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record.Runtime.Version = request.Version
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	timeout := 45 * time.Second
+	if record.standaloneSelection(r.Context()) {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	if err = instanceRuntimes.validateSoftware(ctx, record.Runtime); err != nil {
+	if record.standaloneSelection(ctx) {
+		if err = instanceRuntimes.selectTranslation(ctx, instanceRuntimeRecord{}, &record); err != nil {
+			instanceRuntimeError(w, err, id)
+			return
+		}
+	}
+	if err = instanceRuntimes.validateSoftwareSelection(ctx, record.Runtime, record.standaloneSelection(ctx)); err != nil {
 		instanceRuntimeError(w, err, id)
 		return
 	}

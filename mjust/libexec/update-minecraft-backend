@@ -55,7 +55,7 @@ write_main_config() {
     if [[ ${MINECRAFT_SERVER_TYPE} == pufferfish ]]; then
         if [[ ${old_server_type} == pufferfish ]]; then build="${old_pufferfish_build}"; else build="${JUSTVOXEL_SWITCH_PUFFERFISH_BUILD:-}"; fi
     fi
-    JUSTVOXEL_PUBLISH_PUFFERFISH_BUILD="${build}" JUSTVOXEL_SWITCH_PRESERVE_CONTENT="${switch_preserve_content}" /usr/libexec/justvoxel/management-agent instance-version-publish "${JV_INSTANCE_ID}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_IMAGE_TAG}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${JV_UPDATE_IMAGE_DIGEST:-${JV_INSTANCE_IMAGE_DIGEST}}" || {
+    JUSTVOXEL_PUBLISH_PUFFERFISH_BUILD="${build}" JUSTVOXEL_PUBLISH_LOADER_VERSION="${MINECRAFT_LOADER_VERSION:-}" JUSTVOXEL_PUBLISH_RESTORE_TRANSLATION="${rollback_translation}" JUSTVOXEL_SWITCH_PRESERVE_CONTENT="${switch_preserve_content}" /usr/libexec/justvoxel/management-agent instance-version-publish "${JV_INSTANCE_ID}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_IMAGE_TAG}" "${MINECRAFT_VERSION}" "${MINECRAFT_VERSION_MODE}" "${JV_UPDATE_IMAGE_DIGEST:-${JV_INSTANCE_IMAGE_DIGEST}}" || {
         echo 'ERROR: committed Minecraft runtime publication failed.' >&2
         return 1
     }
@@ -65,9 +65,15 @@ render_runtime() { :; } # publication above uses the authoritative Go renderer
 old_image="${JV_INSTANCE_IMAGE_REF}"
 old_image_tag="${MINECRAFT_IMAGE_TAG}"
 target_image_tag="${old_image_tag}"
+old_loader_version="${MINECRAFT_LOADER_VERSION:-}"
+old_translation_sha256=''
+if [[ ${MINECRAFT_SERVER_TYPE-paper} == fabric || ${MINECRAFT_SERVER_TYPE-paper} == neoforge ]]; then
+    old_translation_sha256="$(jq -r '.runtime.translation_sha256 // empty' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json")"
+fi
+rollback_translation=''
 source /usr/libexec/justvoxel/mjust/managed-crossplay.sh
 old_server_type="${MINECRAFT_SERVER_TYPE-paper}"
-case "${old_server_type}" in paper|purpur|pufferfish|leaf|vanilla|spigot) ;; *)
+case "${old_server_type}" in paper|purpur|pufferfish|leaf|vanilla|spigot|fabric|neoforge|forge|quilt) ;; *)
     echo 'ERROR: server updates for this software require separate compatibility support.' >&2
     exit 1 ;;
 esac
@@ -111,7 +117,7 @@ if (( $# > 0 )); then
 fi
 [[ ${save_version_preference} == no || ${reviewed} == yes ]] || exit 1
 status_args=("${instance_args[@]}")
-if [[ ${old_server_type} == spigot && ${switch_exact} == no && ${reviewed} == yes && ${explicit_policy} == no ]]; then
+if [[ ( ${old_server_type} == spigot || ${old_server_type} == fabric || ${old_server_type} == neoforge || ${old_server_type} == forge || ${old_server_type} == quilt ) && ${switch_exact} == no && ${reviewed} == yes && ${explicit_policy} == no ]]; then
     target_policy=''
     target_version=''
 elif [[ ${save_version_preference} == no && ${switch_exact} == no ]]; then
@@ -145,7 +151,8 @@ case "${stack_state}" in
     *) echo 'ERROR: compatible server update information is unavailable; Minecraft was left untouched.' >&2; exit 1 ;;
 esac
 latest_mc="$(jq -r '.selected_candidate' <<< "${stack_plan}")"
-if [[ ${target_server_type} == leaf ]]; then
+target_loader="$(jq -r '.loader_version // empty' <<< "${stack_plan}")"
+if [[ ${target_server_type} == leaf ]] || server_is_mod_loader "${target_server_type}"; then
     target_image_tag="$(jq -er .image_tag <<< "${stack_plan}")"
     image="${JV_MINECRAFT_IMAGE_REPO}:${target_image_tag}"
 fi
@@ -158,7 +165,7 @@ old_game_mode="${MINECRAFT_VERSION_MODE}"
 old_game_version="${MINECRAFT_VERSION}"
 runtime_policy="${target_policy}"
 version_preference_committed=no
-if [[ ${old_server_type} == spigot || ( ${save_version_preference} == yes && ${old_game_mode} == pinned ) ]]; then
+if [[ ${old_server_type} == spigot || ( ${save_version_preference} == yes && ${old_game_mode} == pinned ) ]] || server_is_mod_loader "${old_server_type}"; then
     runtime_policy="${old_game_mode}"
 fi
 publish_version_preference() {
@@ -316,6 +323,7 @@ cleanup() {
         if [[ ${config_only} == yes ]]; then
             MINECRAFT_VERSION_MODE="${old_game_mode}"
             MINECRAFT_VERSION="${old_game_version}"
+            MINECRAFT_LOADER_VERSION="${old_loader_version}"
             MINECRAFT_SERVER_TYPE="${old_server_type}"
             MINECRAFT_IMAGE_TAG="${old_image_tag}"
             JV_UPDATE_IMAGE_DIGEST="${JV_INSTANCE_IMAGE_DIGEST}"
@@ -327,9 +335,38 @@ cleanup() {
             echo 'ERROR: Minecraft could not be stopped for rollback; operation requires attention.' >&2
             recovery_ok=no
         else
-            if [[ ${switch_exact} != yes ]] && ! jv_crossplay_rollback "${component_staging}"; then
-                echo 'ERROR: managed Geyser/Floodgate rollback failed; previous runtime was not restored; operation requires attention.' >&2
-                recovery_ok=no
+            if [[ ${switch_exact} != yes ]]; then
+                if server_is_mod_loader "${old_server_type}" && [[ ${BEDROCK_ENABLED} == yes ]]; then
+                    systemctl stop "crossplay-${JV_INSTANCE_ID}.service" 2>/dev/null || true
+                    if [[ -d /etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-staging && ! -L /etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-staging ]]; then
+                        rm -rf --one-file-system -- "/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-staging" || recovery_ok=no
+                    fi
+                    if ! MINECRAFT_SERVER_TYPE="${old_server_type}" jv_crossplay_rollback "${component_staging}"; then
+                        echo 'ERROR: managed Geyser/Floodgate rollback failed; previous runtime was not restored; operation requires attention.' >&2
+                        recovery_ok=no
+                    fi
+                    ownership_target="/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-mods.json"
+                    if [[ -f ${component_staging}/previous-mod-ownership.absent ]]; then
+                        rm -f -- "${ownership_target}" || recovery_ok=no
+                    elif [[ -f ${component_staging}/previous-mod-ownership.json ]]; then
+                        ownership_tmp="$(mktemp "/etc/justvoxel/instances/${JV_INSTANCE_ID}/.ownership-rollback.XXXXXX" 2>/dev/null || true)"
+                        if [[ -n ${ownership_tmp} ]] &&
+                            install -o 0 -g 0 -m0600 -- "${component_staging}/previous-mod-ownership.json" "${ownership_tmp}" &&
+                            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership copy-compatibility "${component_staging}/previous-mod-ownership.json" "${ownership_tmp}" &&
+                            sync -f "${ownership_tmp}" &&
+                            mv -fT -- "${ownership_tmp}" "${ownership_target}" &&
+                            sync -f "/etc/justvoxel/instances/${JV_INSTANCE_ID}"; then
+                            :
+                        else
+                            [[ -z ${ownership_tmp} ]] || rm -f -- "${ownership_tmp}"
+                            recovery_ok=no
+                        fi
+                    fi
+                    rollback_translation="${old_translation_sha256:-native}"
+                elif ! jv_crossplay_rollback "${component_staging}"; then
+                    echo 'ERROR: managed Geyser/Floodgate rollback failed; previous runtime was not restored; operation requires attention.' >&2
+                    recovery_ok=no
+                fi
             fi
             BEDROCK_MANAGED_PLUGINS="${old_managed_plugins}"
             MINECRAFT_SERVER_TYPE="${old_server_type}"
@@ -337,6 +374,7 @@ cleanup() {
             JV_UPDATE_IMAGE_DIGEST="${JV_INSTANCE_IMAGE_DIGEST}"
             MINECRAFT_VERSION_MODE="${old_game_mode}"
             MINECRAFT_VERSION="${old_game_version}"
+            MINECRAFT_LOADER_VERSION="${old_loader_version}"
             # A failed Switch must restart the original at the same game version
             # and preserve content even if failure preceded target publication.
             if [[ ${switch_exact} == yes ]]; then MINECRAFT_VERSION="${latest_mc}"; fi
@@ -348,8 +386,8 @@ cleanup() {
             if [[ ${was_active} != yes ]] && systemctl is-active --quiet "${JV_INSTANCE_UNIT}"; then recovery_ok=no; fi
             # The start helper would recreate absent managed JARs. Keep the exact
             # restored state and require attention when that restart is unsafe.
-            if [[ ${was_active} == yes && ${BEDROCK_ENABLED} == yes &&
-                  -f ${component_staging}/replacement-started &&
+            if [[ ${was_active} == yes && ${BEDROCK_ENABLED} == yes && -z ${old_translation_sha256} ]] && ! server_is_mod_loader "${old_server_type}" &&
+                  [[ -f ${component_staging}/replacement-started &&
                   ( -f ${component_staging}/previous/geyser.absent || -f ${component_staging}/previous/floodgate.absent ) ]]; then
                 echo 'ERROR: the previous managed pair was incomplete; Minecraft cannot safely restart without changing the restored JAR state.' >&2
                 recovery_ok=no
@@ -401,7 +439,8 @@ if [[ ${target_server_type} == "${old_server_type}" &&
         exit 0
     fi
     if [[ ${save_version_preference} == yes && ${target_image_tag} == "${old_image_tag}" &&
-          ${runtime_policy} == "${old_game_mode}" && ${latest_mc} == "${old_game_version}" ]]; then
+          ${runtime_policy} == "${old_game_mode}" && ${latest_mc} == "${old_game_version}" &&
+          ${target_loader} == "${old_loader_version}" ]]; then
         publish_version_preference
         exit 0
     fi
@@ -442,12 +481,33 @@ fi
 
 # Resolve and verify downloads while the good runtime is still untouched.
 if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
-    jv_crossplay_prepare "${component_staging}" || { echo 'ERROR: managed cross-play update preparation failed.' >&2; exit 1; }
-    for project in geyser floodgate; do
-        [[ $(jq -cS ".managed_artifacts.${project}" <<< "${stack_plan}") == "$(jq -cS . "${component_staging}/${project}.json")" ]] || {
-            echo 'ERROR: cross-play releases changed during preparation; review again.' >&2; exit 1;
+    if server_is_mod_loader "${target_server_type}"; then
+        planned_mode="$(jq -r '.translation_mode // empty' <<< "${stack_plan}")"
+        resolved_mode="$(/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py resolve "${target_server_type}" "${latest_mc}" "${target_loader}")" || {
+            echo 'ERROR: managed cross-play update preparation failed.' >&2; exit 1;
         }
-    done
+        if [[ -n ${planned_mode} && ${resolved_mode} != "${planned_mode}" ]]; then
+            echo 'ERROR: cross-play releases changed during preparation; review again.' >&2; exit 1;
+        fi
+        if [[ ${resolved_mode} == native ]]; then
+            mkdir -m0700 "${component_staging}/target-mods" || { echo 'ERROR: Minecraft maintenance staging could not be prepared.' >&2; exit 1; }
+            MINECRAFT_VERSION="${latest_mc}" MINECRAFT_LOADER_VERSION="${target_loader}" jv_crossplay_prepare "${component_staging}/target-mods" || {
+                echo 'ERROR: managed cross-play update preparation failed.' >&2; exit 1;
+            }
+            for project in geyser floodgate; do
+                [[ $(jq -er ".managed_artifacts.${project}.sha256" <<< "${stack_plan}" 2>/dev/null || true) == "$(jq -er '.sha256' "${component_staging}/target-mods/${project}.json" 2>/dev/null || true)" ]] || {
+                    echo 'ERROR: cross-play releases changed during preparation; review again.' >&2; exit 1;
+                }
+            done
+        fi
+    else
+        jv_crossplay_prepare "${component_staging}" || { echo 'ERROR: managed cross-play update preparation failed.' >&2; exit 1; }
+        for project in geyser floodgate; do
+            [[ $(jq -cS ".managed_artifacts.${project}" <<< "${stack_plan}") == "$(jq -cS . "${component_staging}/${project}.json")" ]] || {
+                echo 'ERROR: cross-play releases changed during preparation; review again.' >&2; exit 1;
+            }
+        done
+    fi
 fi
 current_plan="$(read_stack_plan)"
 [[ $(jq -r '.plan_fingerprint' <<< "${current_plan}") == "$(jq -r '.plan_fingerprint' <<< "${stack_plan}")" &&
@@ -519,11 +579,31 @@ MINECRAFT_VERSION_MODE="${runtime_policy}"
 if [[ ${repin_game} == yes ]]; then
     MINECRAFT_VERSION="${latest_mc}"
 fi
+if server_is_mod_loader "${old_server_type}" && [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
+    MINECRAFT_SERVER_TYPE="${old_server_type}" jv_crossplay_preserve "${component_staging}" || {
+        echo 'ERROR: managed cross-play backup could not be completed.' >&2
+        exit 1
+    }
+    ownership_src="/etc/justvoxel/instances/${JV_INSTANCE_ID}/crossplay-mods.json"
+    if [[ -f ${ownership_src} && ! -L ${ownership_src} ]]; then
+        install -o 0 -g 0 -m0600 -- "${ownership_src}" "${component_staging}/previous-mod-ownership.json" &&
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership copy-compatibility "${ownership_src}" "${component_staging}/previous-mod-ownership.json" || {
+                echo 'ERROR: managed cross-play ownership backup could not be completed.' >&2
+                exit 1
+            }
+    elif [[ ! -e ${ownership_src} && ! -L ${ownership_src} ]]; then
+        : > "${component_staging}/previous-mod-ownership.absent"
+    else
+        echo 'ERROR: managed cross-play ownership backup could not be completed.' >&2
+        exit 1
+    fi
+fi
+MINECRAFT_LOADER_VERSION="${target_loader}"
 # Commit software and channel in the existing atomic configuration write.
 if [[ ${BEDROCK_ENABLED} == yes ]]; then BEDROCK_MANAGED_PLUGINS=yes; fi
 game_config_changed=yes
 write_main_config
-if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
+if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]] && ! server_is_mod_loader "${target_server_type}"; then
     jv_crossplay_install "${component_staging}"
     jv_crossplay_verify "${component_staging}"
 fi
@@ -549,7 +629,7 @@ verify_runtime "${latest_mc}" || {
     echo 'ERROR: Candidate Minecraft runtime verification failed.' >&2
     exit "${verification_result}"
 }
-if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]]; then
+if [[ ${BEDROCK_ENABLED} == yes && ${switch_exact} != yes ]] && ! server_is_mod_loader "${target_server_type}"; then
     jv_crossplay_verify "${component_staging}"
 fi
 

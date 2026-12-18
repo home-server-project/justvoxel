@@ -133,8 +133,12 @@ if [[ ${switch_verification} == yes ]]; then
         fi
     fi
     if [[ ${BEDROCK_ENABLED} == yes ]]; then
+        listener_container="${container_id}"
+        if jq -e '.runtime.translation_sha256 != null' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null; then
+            listener_container="crossplay-${JV_INSTANCE_ID}"
+        fi
         # Confirm a real UDP listener in the isolated runtime network namespace.
-        podman exec "${container_id}" sh -c 'awk "\$2 ~ /:4ABC\$/ {found=1} END {exit !found}" /proc/net/udp /proc/net/udp6' || {
+        podman exec "${listener_container}" sh -c 'awk "\$2 ~ /:4ABC\$/ {found=1} END {exit !found}" /proc/net/udp /proc/net/udp6' || {
             verification_failed 50 'ERROR: The managed cross-play listener is not active.'
         }
     fi
@@ -231,6 +235,12 @@ case "${MINECRAFT_SERVER_TYPE-paper}" in
                 "${DATA_PATH}" "${ownership}" '' "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" || {
                 verification_failed 50 'ERROR: managed cross-play runtime ownership could not be verified.'
             }
+            if jq -e '.runtime.translation_sha256 != null' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null; then
+                systemctl is-active --quiet "crossplay-${JV_INSTANCE_ID}.service" || verification_failed 50
+                /usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py ready "${JV_INSTANCE_ID}" || verification_failed 50
+                verify_session_unchanged
+                exit 0
+            fi
             if [[ ${switch_verification} == yes ]]; then
                 count=2
                 [[ ${MINECRAFT_SERVER_TYPE} != fabric ]] || count=3
@@ -344,7 +354,9 @@ if [[ ${runtime_only} == yes ]]; then
 fi
 plugins="$(podman exec "${probe_container}" rcon-cli plugins)" || verification_failed 49
 printf 'Plugins: %s\n' "${plugins}"
-[[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
+if [[ ${BEDROCK_ENABLED} == yes || -z ${JV_INSTANCE_ID:-} ]] || ! jq -e '.runtime.omit_viaversion == true' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
+    [[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
+fi
 if [[ ${JV_NETWORK_MEMBER:-no} == yes && ${MINECRAFT_SERVER_TYPE-paper} =~ ^(paper|purpur|pufferfish|leaf)$ ]]; then
     [[ ${plugins,,} == *floodgate* && ${plugins,,} != *§cfloodgate* ]] || { echo 'ERROR: Network Floodgate could not be verified.' >&2; exit 1; }
     [[ ${plugins,,} != *geyser* ]] || { echo 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.' >&2; exit 1; }

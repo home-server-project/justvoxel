@@ -1380,10 +1380,13 @@ const initSystemUpdateWorkspace = () => {
   let countdownTimer = null;
   let checkSequence = 0;
   let minecraftConfigured = dashboard?.dataset.configured === "true";
+  let minecraftRunning = false;
+  let forceQuickReboot = false;
 
   if (dashboard) {
     new MutationObserver(() => {
       minecraftConfigured = dashboard.dataset.configured === "true";
+      if (!minecraftConfigured) minecraftRunning = false;
       syncActionAvailability();
     }).observe(dashboard, { attributes: true, attributeFilter: ["data-configured"] });
   }
@@ -1391,6 +1394,7 @@ const initSystemUpdateWorkspace = () => {
   const refreshMinecraftAvailability = async () => {
     if (dashboard) return;
     minecraftConfigured = false;
+    minecraftRunning = false;
     syncActionAvailability();
     try {
       const response = await fetch(globalThis.justVoxelSelectedURL("/api/dashboard-status", "minecraft"), {
@@ -1402,6 +1406,7 @@ const initSystemUpdateWorkspace = () => {
       if (handleAuthResponse(response) || !response.ok) return;
       const snapshot = await response.json();
       minecraftConfigured = snapshot?.status?.minecraft?.configured === true;
+      if (!minecraftConfigured) minecraftRunning = false;
       syncActionAvailability();
     } catch (_) {
       // Keep backup unavailable until Minecraft configuration can be confirmed.
@@ -1476,7 +1481,12 @@ const initSystemUpdateWorkspace = () => {
       if (!minecraftConfigured) backupToggle.checked = false;
       backupToggle.disabled = !minecraftConfigured || checking || updating || rebootWorkflowActive;
     }
-    if (quickToggle) quickToggle.disabled = checking || updating || rebootWorkflowActive;
+    const quickRebootAvailable = minecraftConfigured && minecraftRunning;
+    if (quickToggle) {
+      if (!quickRebootAvailable && !forceQuickReboot) quickToggle.checked = false;
+      quickToggle.disabled = !quickRebootAvailable || checking || updating || rebootWorkflowActive;
+    }
+    updateWarningText();
     if (rebootButton) {
       rebootButton.disabled = checking || updating || rebootWorkflowActive ||
         (!freshUpdateAvailable() && !Boolean(latestStatus?.reboot_required));
@@ -1635,6 +1645,17 @@ const initSystemUpdateWorkspace = () => {
       error.hidden = true;
       error.textContent = "";
     }
+    if (typeof status?.minecraft_configured === "boolean") {
+      minecraftConfigured = status.minecraft_configured;
+    }
+    if (typeof status?.minecraft_running === "boolean") {
+      minecraftRunning = status.minecraft_running;
+    } else if (!minecraftConfigured) {
+      minecraftRunning = false;
+    }
+    if (!status?.activation_failed && !status?.reboot_required) {
+      forceQuickReboot = false;
+    }
     syncActionAvailability();
   };
 
@@ -1789,8 +1810,8 @@ const initSystemUpdateWorkspace = () => {
     const body = new URLSearchParams();
     body.set("csrf", csrfInput.value);
     if (latestStatus?.staged?.digest) body.set("staged_digest", latestStatus.staged.digest);
-    if (backupToggle && backupToggle.checked) body.set("backup_minecraft", "yes");
-    if (quickToggle && quickToggle.checked) body.set("quick_reboot", "yes");
+    if (backupToggle && !backupToggle.disabled && backupToggle.checked) body.set("backup_minecraft", "yes");
+    if (quickToggle && (!quickToggle.disabled || forceQuickReboot) && quickToggle.checked) body.set("quick_reboot", "yes");
     if (pendingPlayerConfirmation) body.set("confirm_players", "yes");
 
     try {
@@ -1883,6 +1904,7 @@ const initSystemUpdateWorkspace = () => {
 
   const forceSystemUpdate = async () => {
     if (updating || checking || rebootWorkflowActive || !csrfInput || latestStatus?.activation_recoverable !== true) return;
+    forceQuickReboot = true;
     if (quickToggle) quickToggle.checked = true;
     updateWarningText();
     resetPlayerConfirmation();
@@ -1924,6 +1946,7 @@ const initSystemUpdateWorkspace = () => {
     onClose: () => {
       checkSequence += 1;
       checking = false;
+      forceQuickReboot = false;
       clearRebootTimers();
     },
   });
@@ -4339,11 +4362,17 @@ if (minecraftOpen && minecraftDialog) {
     const recommendedReserveMiB = Number(defaults?.system_reserve_recommended_mib || 1536);
     let activePreset = "";
 
+    const normalizeMemory = (value) => {
+      const text = String(value || "").trim();
+      if (/^[1-9][0-9]*$/.test(text)) return text + "G";
+      return /^[1-9][0-9]*[mg]$/i.test(text) ? text.toUpperCase() : text;
+    };
     const parseMemoryMiB = (value) => {
-      const match = String(value || "").trim().match(/^([1-9][0-9]*)([mMgG])$/);
+      const match = normalizeMemory(value).match(/^([1-9][0-9]*)([mMgG])$/);
       if (!match) return 0;
       const amount = Number(match[1]);
-      return match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+      const mib = match[2].toUpperCase() === "G" ? amount * 1024 : amount;
+      return Number.isSafeInteger(mib) ? mib : 0;
     };
     const memoryValue = (mib) => mib % 1024 === 0 ? `${mib / 1024}G` : `${mib}M`;
     const markPreset = (name) => {
@@ -4352,7 +4381,8 @@ if (minecraftOpen && minecraftDialog) {
     };
     const updateStatus = () => {
       if (!memoryStatus || !maxMemory) return;
-      const maximumMiB = parseMemoryMiB(maxMemory.value);
+      const invalidHeap = Boolean(gameMemory && String(gameMemory.value || "").trim() !== "" && !parseMemoryMiB(gameMemory.value));
+      const maximumMiB = invalidHeap ? 0 : parseMemoryMiB(maxMemory.value);
       memoryStatus.classList.remove("warning", "danger");
       if (!totalMiB) {
         memoryStatus.textContent = jvT("ui.51da904725b5");
@@ -4404,10 +4434,18 @@ if (minecraftOpen && minecraftDialog) {
     };
 
     buttons.forEach((button) => button.addEventListener("click", () => applyPreset(button.dataset.minecraftMemoryPreset)));
-    [gameMemory, maxMemory].forEach((input) => input?.addEventListener("input", () => {
-      if (activePreset && activePreset !== "custom") markPreset("custom");
-      updateStatus();
-    }));
+    [gameMemory, maxMemory].forEach((input) => {
+      if (!input) return;
+      const memoryChanged = () => {
+        if (activePreset && activePreset !== "custom") markPreset("custom");
+        updateStatus();
+      };
+      input.addEventListener("input", memoryChanged);
+      input.addEventListener("change", () => {
+        input.value = normalizeMemory(input.value);
+        memoryChanged();
+      });
+    });
     updateStatus();
   };
 
@@ -4515,6 +4553,11 @@ if (minecraftOpen && minecraftDialog) {
   };
 
   const settingsParams = (form) => {
+    if (form.dataset.minecraftSettingsTab === "memory" && typeof Event === "function") {
+      form.querySelectorAll('[name="java_memory"], [name="container_memory"]').forEach((input) => {
+        if (typeof input.dispatchEvent === "function") input.dispatchEvent(new Event("change"));
+      });
+    }
     const params = new URLSearchParams();
     new FormData(form).forEach((value, key) => params.append(key, String(value)));
     params.set("csrf", csrf);

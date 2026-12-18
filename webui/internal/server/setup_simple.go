@@ -208,7 +208,9 @@ func (a *App) setupWizardSimple(w http.ResponseWriter, r *http.Request) {
 			name, gameMode := strings.TrimSpace(r.FormValue("display_name")), r.FormValue("game_mode")
 			draft.DisplayName, draft.Minecraft.GameMode = name, gameMode
 			if err := a.validateAddServerName(r.Context(), session, name); err != nil {
-				fail(err.Error())
+				setupDrafts.save(a, session, draft)
+				w.WriteHeader(http.StatusBadRequest)
+				a.renderSetupWizardErrors(w, identity, draft, csrfFromRequest(r), "", err.Error())
 				return
 			}
 			if !validSetupGameMode(gameMode) || draft.Minecraft.ServerType == "bedrock" && gameMode == "spectator" {

@@ -260,6 +260,10 @@ func (b *instanceRuntimeBackend) configureRegisteredCandidate(ctx context.Contex
 	if next.Runtime.ID != id {
 		return errInstanceRecovery
 	}
+	if err = b.selectTranslation(ctx, instanceRuntimeRecord{}, &next); err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, translationSelectionKey{}, next.Runtime)
 	candidates := instanceReplaceRecord(records, next)
 	if next.Runtime.StartOnBoot {
 		if err = b.admitMemory(ctx, snapshot.TotalMemoryMiB, candidates, next.Runtime, true); err != nil {
@@ -280,7 +284,7 @@ func (b *instanceRuntimeBackend) configureRegisteredCandidate(ctx context.Contex
 			return instanceRuntimeFailure("The exact official Bedrock release could not be verified")
 		}
 	}
-	if err = b.validateSoftware(ctx, next.Runtime); err != nil {
+	if err = b.validateSoftwareSelection(ctx, next.Runtime, next.standaloneSelection(ctx)); err != nil {
 		return err
 	}
 	root, err := b.privateDirectory(b.root, true)
@@ -325,6 +329,9 @@ func (s *server) instanceRuntimeApply(w http.ResponseWriter, r *http.Request) {
 		}
 		if record.Runtime.Software == "bedrock" && record.EnvironmentSHA256 != "" {
 			return instanceRuntimes.applyRuntime(ctx, record, records, snapshot, false, false, true)
+		}
+		if record.Runtime.BedrockEnabled && !record.NetworkMember && (record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+			ctx = context.WithValue(ctx, translationRefreshKey{}, true)
 		}
 		return instanceRuntimes.apply(ctx, record, records, snapshot)
 	})

@@ -387,6 +387,11 @@ def inspect_archive(raw, m, destination=None, initial_inventory=None, version_up
             parts = path.split('/')
             if count > MAX_ENTRIES or parts[0] != 'data' or not entry_path(parts): raise ValueError('archive entry path or limit')
             if path in seen or not (member.isdir() or member.isfile()) or member.linkname or member.sparse is not None: raise ValueError('entry type or duplicate')
+            release = member.pax_headers.get('JUSTVOXEL.translation.sha256')
+            if release is not None and not clone_source:
+                committed = record.get('suspended_translation_sha256') or runtime.get('translation_sha256')
+                if path!='data' or not SHA.fullmatch(release) or release!=committed:
+                    raise Refusal('incompatible_software_version')
             ownership = archive_ownership(parts, member.isdir(), member.uid, member.gid, member.mode)
             if version_update and ownership is None:
                 # An update uses a fresh backup of this same committed instance.
@@ -555,6 +560,15 @@ def load_journal(new_version_plan=False):
         raise ValueError('recovery identity')
     return j
 
+def gateway_restore(operation):
+    import subprocess
+    suspended = record.get('suspended_translation_sha256')
+    if (operation=='check' and (runtime.get('translation_sha256') or suspended)) or (
+            suspended and runtime['software']=='neoforge' and 'replacement' in j):
+        subprocess.run(['/usr/libexec/justvoxel/mjust/minecraft-network-runtime',
+                        'restore-gateway',identity,operation],check=True,timeout=420)
+
+
 def checked_dir(fd, name, expected=None):
     child = os.open(name,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,dir_fd=fd)
     if expected is not None and inode(child) != expected:
@@ -635,6 +649,7 @@ try:
                     inspect_archive(staged,result['metadata'],dest,initial_inventory,version_update)
                 except (ValueError, TypeError, KeyError, EOFError, tarfile.TarError, struct.error, zlib.error):
                     raise Refusal('invalid_archive_entries') from None
+            gateway_restore('check')
             newfd = directory(dest+'/data'); j['replacement']=inode(newfd); os.close(newfd)
             os.fsync(txfd); stage(j,'ready_to_apply')
         os.close(backup)
@@ -665,6 +680,7 @@ try:
         elif action in ('activate','rollback'):
             if action == 'rollback' and not exists(parent,txname):
                 old = checked_dir(parent,'data',j['original']); os.close(old)
+                gateway_restore('rollback')
                 stage(j,'original_restored')
                 raise SystemExit(0)
             txfd = checked_dir(parent,txname)
@@ -680,6 +696,7 @@ try:
                 if libc.renameat2(parent,b'data',replacement,b'data',2) != 0:
                     raise OSError(ctypes.get_errno(),'atomic exchange unavailable')
                 os.fsync(parent); os.fsync(replacement)
+                gateway_restore('activate')
                 stage(j,'replacement_activated')
                 move(replacement,'data',txfd,'original')
                 stage(j,'original_preserved')
@@ -703,6 +720,7 @@ try:
                 # Repeating recovery after either rename verifies original by
                 # inode; it never mistakes a failed replacement for original.
                 old = checked_dir(parent,'data',j['original']); os.close(old)
+                gateway_restore('rollback')
                 stage(j,'original_restored')
         else:
             states={'shutdown':'shutdown','verifying':'runtime_verification','rollback-verifying':'rollback_verification','completed':'completed','rolled-back':'rolled_back','recovery-required':'recovery_required'}

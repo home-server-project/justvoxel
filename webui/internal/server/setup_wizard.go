@@ -140,6 +140,7 @@ type setupWizardPageData struct {
 	CanBack                  bool
 	CanNext                  bool
 	Error                    string
+	NameError                string
 	Server                   setupServerDraft
 	Minecraft                setupMinecraftDraft
 	Storage                  setupStorageDraft
@@ -349,6 +350,7 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, setupBasePath(r), http.StatusSeeOther)
 		return
 	}
+	draft.CurrentStep = setupServerStep
 
 	serverType := strings.ToLower(strings.TrimSpace(r.FormValue("server_type")))
 	if serverType == "" {
@@ -402,7 +404,7 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 			draft.Server.Complete = false
 			setupDrafts.save(a, session, draft)
 			w.WriteHeader(http.StatusBadRequest)
-			a.renderSetupWizard(w, identity, draft, csrfFromRequest(r), err.Error())
+			a.renderSetupWizardErrors(w, identity, draft, csrfFromRequest(r), "", err.Error())
 			return
 		}
 		draft.DisplayName = strings.TrimSpace(draft.DisplayName)
@@ -512,8 +514,8 @@ func (a *App) setupWizardSaveResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	draft.Minecraft.JavaMemory = strings.TrimSpace(r.FormValue("java_memory"))
-	draft.Minecraft.ContainerMemory = strings.TrimSpace(r.FormValue("container_memory"))
+	draft.Minecraft.JavaMemory = normalizeSetupMemory(r.FormValue("java_memory"))
+	draft.Minecraft.ContainerMemory = normalizeSetupMemory(r.FormValue("container_memory"))
 	if r.FormValue("startup_preferences") == "1" {
 		draft.StartAfterSetup = r.FormValue("start_after_setup") == "on" || r.FormValue("start_after_setup_preference") == "on"
 		draft.StartOnBoot = r.FormValue("start_on_boot") == "on" || r.FormValue("start_on_boot_preference") == "on"
@@ -687,6 +689,10 @@ func (draft setupDraft) startupUnavailable() (after, boot bool) {
 }
 
 func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo, draft setupDraft, csrf, errorMessage string) {
+	a.renderSetupWizardErrors(w, identity, draft, csrf, errorMessage, "")
+}
+
+func (a *App) renderSetupWizardErrors(w http.ResponseWriter, identity api.SessionInfo, draft setupDraft, csrf, errorMessage, nameError string) {
 	if draft.SimpleState == 0 {
 		draft.SimpleState = 1
 	}
@@ -730,7 +736,7 @@ func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo,
 		MemoryReservations: draft.MemoryReservations, MemoryRevision: draft.UpdatedAt.UnixNano(),
 		Title: ui(w, "ui.a64036d36e20"), Version: a.config.Version, ManagementAPI: a.config.ManagementAPI,
 		CSRF: csrf, Identity: identity, Started: draft.Started, CurrentStep: draft.CurrentStep,
-		Current: current, Steps: steps, Error: errorMessage,
+		Current: current, Steps: steps, Error: errorMessage, NameError: nameError,
 		Server: draft.Server, Minecraft: draft.Minecraft, Storage: draft.Storage, Backups: draft.Backups,
 		StorageBrowser: setupStorageBrowserData(draft, csrf, false), BackupBrowser: setupStorageBrowserData(draft, csrf, true),
 		MinecraftFilesystems: minecraftFilesystems, Filesystems: setupFilesystemViews(draft.Inventory), StorageDisks: storageDisks, BackupDisks: setupBackupDiskViews(draft.Inventory),
@@ -828,17 +834,17 @@ func validateSetupServer(server setupServerDraft) error {
 
 func validateSetupResources(minecraft setupMinecraftDraft, defaults api.AdminSetupDefaults) error {
 	if minecraft.ServerType == "bedrock" {
-		limit, ok := setupMemoryMiB(minecraft.ContainerMemory)
+		limit, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.ContainerMemory))
 		if !ok || limit < 512 || defaults.SystemMemoryMiB > 0 && limit > defaults.SystemMemoryMiB-1024 {
 			return errors.New(uiText("ui.fc22812ed3ae"))
 		}
 		return nil
 	}
-	javaMiB, ok := setupMemoryMiB(minecraft.JavaMemory)
+	javaMiB, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.JavaMemory))
 	if !ok {
 		return errors.New(uiText("ui.fa44f3dc9abc"))
 	}
-	containerMiB, ok := setupMemoryMiB(minecraft.ContainerMemory)
+	containerMiB, ok := setupMemoryMiB(normalizeSetupMemory(minecraft.ContainerMemory))
 	if !ok {
 		return errors.New(uiText("ui.79316905d4b4"))
 	}
@@ -930,6 +936,17 @@ func parseSetupPort(value, label string) (int, error) {
 		return 0, fmt.Errorf(uiText("ui.2763142982e3"), label)
 	}
 	return port, nil
+}
+
+func normalizeSetupMemory(value string) string {
+	value = strings.TrimSpace(value)
+	if setupMemoryPattern.MatchString(value + "G") {
+		return value + "G"
+	}
+	if setupMemoryPattern.MatchString(value) {
+		return strings.ToUpper(value)
+	}
+	return value
 }
 
 func setupMemoryMiB(value string) (int, bool) {

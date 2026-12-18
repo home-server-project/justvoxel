@@ -49,6 +49,11 @@ func javaServerPaperFamily(software string) bool {
 	return software == "paper" || software == "purpur" || software == "pufferfish" || software == "leaf"
 }
 
+func javaServerModLoader(software string) bool {
+	c, ok := javaServerSoftware(software)
+	return ok && c.ModLoader
+}
+
 var javaLoaderVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$`)
 var java21GameReleasePattern = regexp.MustCompile(`^1\.(20\.[56]|21(\.([0-9]|1[01]))?)$`)
 var java25GameReleasePattern = regexp.MustCompile(`^26\.[1-9][0-9]*(\.(0|[1-9][0-9]*))?$`)

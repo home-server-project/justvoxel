@@ -198,7 +198,7 @@ func (s *server) adminSetupDiagnosticLog(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="justvoxel-setup-%s.log"`, id))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="justvoxel-setup-%s.txt"`, id))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

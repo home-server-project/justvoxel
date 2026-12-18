@@ -18,6 +18,12 @@ type adminSystemUpdatesAPI interface {
 	AdminSystemUpdateReboot(ctx context.Context, session string, options api.AdminSystemUpdateRebootOptions) (api.AdminSystemUpdateRebootStatus, error)
 }
 
+type systemUpdateWorkspaceStatus struct {
+	api.AdminSystemUpdateStatus
+	MinecraftConfigured *bool `json:"minecraft_configured,omitempty"`
+	MinecraftRunning    *bool `json:"minecraft_running,omitempty"`
+}
+
 func (a *App) registerAdminSystemUpdatePages(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/system-updates", a.systemUpdateStatus)
 	mux.HandleFunc("POST /api/system-updates/force", a.systemUpdateForce)
@@ -37,7 +43,7 @@ func (a *App) systemUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		a.handleSystemUpdateAPIError(w, err)
 		return
 	}
-	writeSystemUpdateJSON(w, http.StatusOK, status)
+	a.writeSystemUpdateStatusJSON(w, r.Context(), session, status)
 }
 
 func (a *App) systemUpdateCheck(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +56,7 @@ func (a *App) systemUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		a.handleSystemUpdateAPIError(w, err)
 		return
 	}
-	writeSystemUpdateJSON(w, http.StatusOK, status)
+	a.writeSystemUpdateStatusJSON(w, r.Context(), session, status)
 }
 
 func (a *App) systemUpdateApply(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +69,7 @@ func (a *App) systemUpdateApply(w http.ResponseWriter, r *http.Request) {
 		a.handleSystemUpdateAPIError(w, err)
 		return
 	}
-	writeSystemUpdateJSON(w, http.StatusOK, status)
+	a.writeSystemUpdateStatusJSON(w, r.Context(), session, status)
 }
 
 func (a *App) systemUpdateRebootStatus(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +184,43 @@ func writeSystemUpdateJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func (a *App) systemUpdateMinecraftAvailability(ctx context.Context, session string) (configured, running, ok bool) {
+	instances, err := a.independentServerInventory(ctx, session)
+	if err != nil {
+		return false, false, false
+	}
+	if len(instances) == 0 {
+		return false, false, true
+	}
+	configured = true
+	lifecycle, supported := a.api.(interface {
+		MinecraftInstanceStatus(context.Context, string, string) (api.MinecraftInstanceStatus, error)
+	})
+	if !supported {
+		return true, false, true
+	}
+	for _, instance := range instances {
+		state, stateErr := lifecycle.MinecraftInstanceStatus(ctx, session, instance.ID)
+		if stateErr != nil || state.ID != instance.ID {
+			continue
+		}
+		switch state.State {
+		case "running", "starting", "transitioning", "restart_pending":
+			return true, true, true
+		}
+	}
+	return true, false, true
+}
+
+func (a *App) writeSystemUpdateStatusJSON(w http.ResponseWriter, ctx context.Context, session string, status api.AdminSystemUpdateStatus) {
+	payload := systemUpdateWorkspaceStatus{AdminSystemUpdateStatus: status}
+	if configured, running, ok := a.systemUpdateMinecraftAvailability(ctx, session); ok {
+		payload.MinecraftConfigured = &configured
+		payload.MinecraftRunning = &running
+	}
+	writeSystemUpdateJSON(w, http.StatusOK, payload)
+}
+
 func (a *App) systemUpdateForce(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	session, client, ok := a.systemUpdateRequest(w, r, true)
@@ -200,5 +243,5 @@ func (a *App) systemUpdateForce(w http.ResponseWriter, r *http.Request) {
 		a.handleSystemUpdateAPIError(w, err)
 		return
 	}
-	writeSystemUpdateJSON(w, http.StatusOK, status)
+	a.writeSystemUpdateStatusJSON(w, r.Context(), session, status)
 }

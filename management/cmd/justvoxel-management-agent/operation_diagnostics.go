@@ -80,7 +80,7 @@ func (s *server) adminDiagnosticLogRead(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="justvoxel-%s-%s.log"`, category, id))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="justvoxel-%s-%s.txt"`, category, id))
 	}
 	_, _ = w.Write(data)
 }

@@ -38,8 +38,23 @@ func TestAdvancedFirstRunFriendlyNameValidationAndReviewedRequest(t *testing.T) 
 	}
 	client.instances = append(client.instances, api.RegisteredMinecraftInstance{ID: "jv-exist01", DisplayName: "Existing server"})
 	values.Set("display_name", "Existing server")
-	if response := saveServerStep(t, app, values); response.Code != http.StatusBadRequest {
+	response = saveServerStep(t, app, values)
+	if response.Code != http.StatusBadRequest {
 		t.Fatal("duplicate accepted")
+	}
+	duplicateBody := response.Body.String()
+	if !strings.Contains(duplicateBody, `<div class="memory-status danger setup-name-error" role="alert">Another server already uses this name.</div>`) {
+		t.Fatalf("duplicate name warning missing inline lane above Server name: %s", duplicateBody)
+	}
+	if strings.Contains(duplicateBody, `<div class="notice error" role="alert">Another server already uses this name.</div>`) {
+		t.Fatalf("duplicate name warning still renders in top banner: %s", duplicateBody)
+	}
+	if nameIdx, labelIdx := strings.Index(duplicateBody, "setup-name-error"), strings.Index(duplicateBody, `name="display_name"`); nameIdx < 0 || labelIdx < 0 || nameIdx > labelIdx {
+		t.Fatalf("inline name warning does not precede Server name input")
+	}
+	cleanPage := httptestResponse(app, authenticatedAdminRequest(http.MethodGet, "http://example/setup", ""))
+	if cleanPage.Code != http.StatusOK || !strings.Contains(cleanPage.Body.String(), `setup-name-error is-empty`) {
+		t.Fatalf("clean Step 1 page does not reserve fixed warning lane: %d", cleanPage.Code)
 	}
 	draft.Mode = "recommended"
 	draft.DisplayName = ""

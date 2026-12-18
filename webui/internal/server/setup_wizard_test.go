@@ -1191,3 +1191,20 @@ func (f *fakeDiscoveryAPI) AdminRecommendedSetupStorage(context.Context, string)
 	defaults := normalizedSetupDefaults(f.defaults)
 	return api.RecommendedSetupPlacement{Storage: api.AdminSetupPlanStorageRequest{Type: "system", Path: defaults.DataPath}, Backups: api.AdminSetupPlanBackupsRequest{Type: "system", Path: defaults.BackupPath}}, nil
 }
+
+func TestSetupMemoryInput(t *testing.T) {
+	for raw, want := range map[string]string{"1": "1G", "2": "2G", "6": "6G", "1G": "1G", "2g": "2G", "1024M": "1024M", "1536m": "1536M"} {
+		if got := normalizeSetupMemory(raw); got != want {
+			t.Errorf("%q became %q, want %q", raw, got, want)
+		}
+	}
+	for _, raw := range []string{"", "0", "0G", "-2", "1.5", "1GG", "99999999999999999999"} {
+		if _, ok := setupMemoryMiB(normalizeSetupMemory(raw)); ok {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	m := setupMinecraftDraft{JavaMemory: "1", ContainerMemory: "2"}
+	if err := validateSetupResources(m, api.AdminSetupDefaults{SystemMemoryMiB: 4096}); err != nil {
+		t.Fatal(err)
+	}
+}

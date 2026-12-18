@@ -58,8 +58,8 @@ func TestSimpleNativeBedrockStatesAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.Minecraft.PreferredVersionPolicy != "" || request.Minecraft.VersionPolicy != "pinned" {
-		t.Fatal("native Bedrock acquired a user preference or lost its exact runtime pin", request.Minecraft)
+	if request.Minecraft.PreferredVersionPolicy != "recommended" || request.Minecraft.VersionPolicy != "pinned" {
+		t.Fatal("native Bedrock lost recommended preference or exact runtime pin", request.Minecraft)
 	}
 	raw, _ := json.Marshal(request)
 	if strings.Contains(string(raw), `"timezone"`) {
@@ -70,10 +70,13 @@ func TestSimpleNativeBedrockStatesAndReview(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatal(rr.Code, body)
 	}
-	for _, want := range []string{"Bedrock", "1.26.50.1", "Native Bedrock connection", "TCP signaling port", "UDP gameplay range", "Start on Boot", "Start after setup"} {
+	for _, want := range []string{"Bedrock", "1.26.50.1", "Recommended", "Native Bedrock connection", "TCP signaling port", "UDP gameplay range", "Start on Boot", "Start after setup"} {
 		if !strings.Contains(body, want) {
 			t.Fatal("native Review missing", want)
 		}
+	}
+	if strings.Contains(body, "Specific version") {
+		t.Fatal("native Review showed Specific version instead of Recommended")
 	}
 	for _, forbidden := range []string{"<dt>Timezone</dt>", "<dt>Java</dt>", "Minecraft game memory", "Server update channel", "Geyser", "Floodgate"} {
 		if strings.Contains(body, forbidden) {
@@ -191,7 +194,7 @@ for (const [total, max, severity, text] of [
   [8192, "8G", "danger", "Not enough memory"],
   [8192, "7G", "warning", "Tight memory configuration"],
   [8192, "6G", "", "Memory remaining outside Minecraft"],
-  [8192, "invalid", "warning", "Enter memory"],
+  [8192, "invalid", "warning", "Maximum Minecraft memory must use a size such as 6G or 6144M."],
   [0, "2G", "warning", "could not be detected"]
 ]) {
   const native = open(true, total, max), java = open(false, total, max);

@@ -71,6 +71,7 @@ if native_verify:
 names = {'Geyser-Fabric.jar':'geyser-fabric', 'floodgate-fabric.jar':'floodgate'} if platform == 'fabric' else {'Geyser-NeoForge.jar':'geyser_neoforge', 'floodgate-neoforge.jar':'floodgate'}
 if platform == 'fabric': names['fabric-api.jar'] = 'fabric-api'
 projects = {name: 'geyser' if identity.startswith('geyser') else identity for name, identity in names.items()}
+translated_names = {name for name in names if projects[name] != 'geyser'}
 root = os.path.join(data, 'mods')
 rolling_back = mode == 'rollback-verify'
 retiring = mode.startswith('retire-') or rolling_back
@@ -166,6 +167,11 @@ def reviewed_import():
             or not re.fullmatch('[a-f0-9]{64}', imported['index']) or not isinstance(imported['publishers'], dict)):
         raise ValueError('Invalid ownership evidence')
     hashes = imported['artifacts']
+    if 'translation' in imported:
+        if (not re.fullmatch('[a-f0-9]{64}', imported['translation']) or not isinstance(hashes,dict)
+                or set(hashes)!=translated_names):
+            raise ValueError('Invalid translation evidence')
+        return imported
     if not isinstance(hashes, dict) or set(hashes) not in (set(), set(names), {'fabric-api.jar'} if platform == 'fabric' else set()):
         raise ValueError('Invalid ownership evidence')
     return imported
@@ -191,6 +197,10 @@ try:
         check_staging()
         hashes, releases = {}, {}
         for name, project in projects.items():
+            if project == 'geyser' and os.getenv('JV_TRANSLATED') == 'yes':
+                if os.path.lexists(os.path.join(root, name)):
+                    raise ValueError('Unowned or modified canonical mod')
+                continue
             with open(os.path.join(staging, project + '.json')) as stream:
                 prepared = json.load(stream)
             if (prepared.get('project') != project or
@@ -263,7 +273,7 @@ try:
                     or not isinstance(metadata['import_index'], str)
                     or not re.fullmatch('[a-f0-9]{64}', metadata['import_index'])
                     or not raw.startswith(import_marker(metadata['import_index']))
-                    or (runtime and metadata['binding'] != json.loads(compatibility_record(raw)))):
+                    or (runtime and mode not in ('verify', 'reuse') and metadata['binding'] != json.loads(compatibility_record(raw)))):
                 raise ValueError('Invalid ownership evidence')
             schema = manifest.get('schema')
             old = manifest.get('artifacts')
@@ -273,6 +283,8 @@ try:
                 raise ValueError('Invalid ownership evidence')
             if schema == 1:
                 allowed = (set(), set(names), {'fabric-api.jar'} if platform == 'fabric' else set())
+                if compatibility is not None and metadata.get('binding'):
+                    allowed += (translated_names,)
                 if set(manifest) != fields or set(old) not in allowed:
                     raise ValueError('Invalid ownership evidence')
             elif (schema != 2 or set(manifest) != fields | {'game', 'loader'} or set(old) != set(names) or
@@ -280,7 +292,7 @@ try:
                 raise ValueError('Invalid ownership evidence')
         if native_verify:
             expected_bedrock = sys.argv[8]
-            if (expected_bedrock not in ('true', 'false') or (set(old) == set(names)) != (expected_bedrock == 'true')):
+            if (expected_bedrock not in ('true', 'false') or (set(old) in (set(names),translated_names)) != (expected_bedrock == 'true')):
                 raise ValueError('Invalid ownership evidence')
             st = os.lstat(data)
             identity = str(st.st_dev) + ':' + str(st.st_ino)
@@ -340,6 +352,8 @@ try:
             # Retirement needs actual evidence, including every recorded jar.
             # Java-only Fabric can retain API alone; do not infer ownership.
             permitted = [set(names)]
+            if schema == 1 and compatibility is not None and metadata.get('binding'):
+                permitted.append({name for name in names if projects[name] != 'geyser'})
             if staging == 'false' or rolling_back:
                 permitted.append(set())
                 if platform == 'fabric':
@@ -390,6 +404,13 @@ try:
                               releases={key: hint for key, hint in metadata.get('releases', {}).items() if key == 'fabric-api'})
             else:
                 stage_receipt(kept, bind=False)
+            sys.exit(0)
+        if native_verify and 'translation' in imported:
+            if not all(os.path.lexists(os.path.join(root,name)) for name in old):
+                raise ValueError('Missing translated backend')
+            subprocess.check_call(['/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py',
+                                   'verify-release', imported['translation'], platform, *runtime, json.dumps(old)])
+            print(imported["translation"])
             sys.exit(0)
         if native_verify and not old:
             sys.exit(0)

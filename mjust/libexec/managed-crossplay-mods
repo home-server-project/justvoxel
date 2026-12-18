@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Fixed official publishers only. All preparation stays outside live server data.
 set -euo pipefail
-[[ ( $# == 4 || ( $# == 5 && ( $5 == status || $5 == preview || $5 == audit ) ) || ( $# == 6 && ( $5 == local || $5 == legacy || $5 == native-local ) ) ||
+[[ ( $# == 4 || ( $# == 5 && ( $5 == status || $5 == preview || $5 == audit || $5 == candidate ) ) || ( $# == 6 && ( $5 == local || $5 == legacy || $5 == native-local ) ) ||
      ( $# == 7 && $5 == native-publisher ) ) &&
    ( $1 == fabric || $1 == neoforge ) && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ &&
    $3 =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ && -d $4 && ! -L $4 ]] || exit 1
@@ -10,9 +10,14 @@ case ${5:-} in status|preview) deadline=50s ;; esac
 # Use the same Java image selection as the appliance runtime.
 java_image="$(source "${BASH_SOURCE[0]%/*}/common.sh" && setup_java_image "$2")" 2>/dev/null || java_image=''
 export JV_CROSSPLAY_JAVA="${JV_CROSSPLAY_JAVA:-${java_image#java}}"
-exec timeout "${deadline}" python3 - "$@" <<'PY'
+export JV_BLOB_DIRECTORY=''
+if [[ ${BASH_SOURCE[0]} == /usr/libexec/justvoxel/mjust/managed-crossplay-mods ]]; then
+    export JV_BLOB_DIRECTORY=/var/lib/justvoxel-crossplay/blobs
+fi
+exec timeout --foreground "${deadline}" python3 - "$@" <<'PY'
 import errno, hashlib, io, json, os, re, socket, stat, struct, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
-import tomllib, signal, http.client
+import tomllib, signal, http.client, fcntl
+from pathlib import Path
 from collections import Counter
 platform, game, loader, staging = sys.argv[1:5]
 status_only = len(sys.argv) == 6 and sys.argv[5] in ('status', 'audit')
@@ -97,6 +102,51 @@ def download(request, limit, end):
         signal.signal(signal.SIGALRM, previous)
         trace(f'{kind} elapsed={time.monotonic()-started:.2f}s bytes={len(data)}')
 
+# Only disposable copies live here. Never prune release or instance directories.
+blob_root = Path(os.environ['JV_BLOB_DIRECTORY']) if os.getenv('JV_BLOB_DIRECTORY') else None
+
+def artifact_bytes(url, expected):
+    global jars_left
+    algorithm = 'sha256' if len(expected) == 64 else 'sha512'
+    def valid(data):
+        return hashlib.new(algorithm, data).hexdigest() == expected
+
+    if jars_left <= reserved_components or time.monotonic() >= component_end:
+        raise IncompleteSearch("publisher search budget exhausted")
+    if blob_root is None or not blob_root.exists():
+        return fetch(url, MAX_JAR)
+    info = blob_root.lstat()
+    if (blob_root.resolve() != blob_root or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise VerificationError('unsafe artifact cache')
+    path = blob_root / expected
+    try:
+        entry = path.lstat()
+        if (stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
+                and entry.st_uid == info.st_uid and entry.st_size <= MAX_JAR):
+            data = path.read_bytes()
+            if valid(data):
+                jars_left -= 1
+                return data
+    except FileNotFoundError:
+        pass
+    data = fetch(url, MAX_JAR)
+    if valid(data):
+        with (blob_root / 'publish.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            entries = sorted((item for item in blob_root.iterdir()
+                              if re.fullmatch('[a-f0-9]{64}|[a-f0-9]{128}', item.name)),
+                             key=lambda item: item.lstat().st_mtime)
+            for old in entries[:-15]:
+                old.unlink()
+            copy = blob_root / 'pending'
+            copy.unlink(missing_ok=True)
+            with copy.open('xb') as stream:
+                stream.write(data)
+            copy.replace(path)
+    return data
+
+
 def fetch(url, limit):
     global requests_left, jars_left
     request = urllib.request.Request(url, headers={'User-Agent': 'JustVoxel managed cross-play'})
@@ -126,6 +176,8 @@ def fetch(url, limit):
                 raise
             if missing or attempt + 1 == attempts or time.monotonic() + 1 >= end:
                 reason = f'HTTP {error.code}' if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+                if missing:
+                    raise Unsupported(reason) from None
                 raise TransientPublisherError(reason) from None
             time.sleep(1)
 
@@ -366,7 +418,6 @@ def save_artifact(project, data, evidence):
 
 def search(releases, check, unsupported):
     global candidate_end
-    unavailable = False
     for index, release in enumerate(releases):
         now = time.monotonic()
         if now >= component_end or jars_left <= reserved_components:
@@ -380,13 +431,8 @@ def search(releases, check, unsupported):
             return
         except Unsupported as error:
             trace(f'Rejected {release["id"]}, fallback reason={error}')
-        except TransientPublisherError as error:
-            unavailable = True
-            trace(f'Publisher unavailable, fallback reason={error}')
         finally:
             candidate_end = None
-    if unavailable:
-        raise TransientPublisherError('some candidates unavailable')
     raise Unsupported(unsupported)
 
 def prepare_floodgate():
@@ -423,7 +469,7 @@ def prepare_floodgate_release(release):
     digest = hashes.get('sha512') if isinstance(hashes, dict) else None
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{128}', digest):
         raise VerificationError('artifact checksum unavailable')
-    data = fetch(address, MAX_JAR)
+    data = artifact_bytes(address, digest)
     if hashlib.sha512(data).hexdigest() != digest:
         trace('checksum failed')
         raise VerificationError('artifact checksum verification failed')
@@ -436,18 +482,19 @@ def prepare_floodgate_release(release):
                   'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
 
 
-def official_geyser_build(release, expected):
+def official_geyser_build(release, expected, target=None):
+    target = target or platform
     version, build = release.get('version'), release.get('build')
     if (release.get('project_id') != 'geyser' or release.get('channel') != 'default'
             or not isinstance(version, str) or not re.fullmatch(GEYSER_VERSION, version)
             or type(build) is not int or not 0 < build < 2**31 or (version, build) != expected):
         raise ValueError('Invalid official build identity')
-    artifact = release.get('downloads', {}).get(platform, {})
+    artifact = release.get('downloads', {}).get(target, {})
     digest = artifact.get('sha256', '')
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
         raise VerificationError('artifact checksum unavailable')
-    url = f'{BASE}geyser/versions/{version}/builds/{build}/downloads/{platform}'
-    data = fetch(url, MAX_JAR)
+    url = f'{BASE}geyser/versions/{version}/builds/{build}/downloads/{target}'
+    data = artifact_bytes(url, digest)
     if hashlib.sha256(data).hexdigest() != digest:
         trace('checksum failed')
         raise VerificationError('artifact checksum verification failed')
@@ -645,7 +692,7 @@ def prepare_fabric_api_release(release):
     digest = artifact.get('hashes', {}).get('sha512', '')
     if not re.fullmatch(r'[a-f0-9]{128}', digest):
         raise VerificationError('artifact checksum unavailable')
-    data = fetch(artifact['url'], MAX_JAR)
+    data = artifact_bytes(artifact['url'], digest)
     if hashlib.sha512(data).hexdigest() != digest:
         trace('checksum failed')
         raise VerificationError('artifact checksum verification failed')
@@ -655,6 +702,76 @@ def prepare_fabric_api_release(release):
                   'release_version':release['version_number'], 'sha256':hashlib.sha256(data).hexdigest(),
                   'sha512':digest, 'game':game, 'loader':loader, 'url':artifact['url'],
                   'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
+
+
+def prepare_proxy_candidate():
+    release = metadata('https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest')
+    tag = release.get('tag_name')
+    if (not isinstance(tag, str) or not re.fullmatch(r'v?[0-9]+(?:[.][0-9]+)+', tag)
+            or release.get('draft') is not False or release.get('prerelease') is not False):
+        raise VerificationError('invalid ViaProxy release')
+    filename = 'ViaProxy-' + tag.removeprefix('v') + '.jar'
+    asset, = [item for item in release['assets'] if item['name'] == filename]
+    url = 'https://github.com/ViaVersion/ViaProxy/releases/download/' + tag + '/' + filename
+    digest = asset.get('digest')
+    if (asset.get('browser_download_url') != url or not isinstance(digest, str)
+            or not re.fullmatch('sha256:[a-f0-9]{64}', digest)):
+        raise VerificationError('ViaProxy identity or checksum unavailable')
+    data = artifact_bytes(url, digest[7:])
+    if hashlib.sha256(data).hexdigest() != digest[7:]:
+        raise VerificationError('ViaProxy checksum verification failed')
+    manifest = descriptor(io.BytesIO(data), 'META-INF/MANIFEST.MF')
+    if not re.search(r'(?m)^Main-Class: net[.]raphimc[.]viaproxy[.][A-Za-z0-9_.]+\r?$', manifest):
+        raise VerificationError('unexpected ViaProxy entry point')
+    save_artifact('viaproxy', data, {'project':'viaproxy', 'version':tag, 'url':url,
+                  'sha256':digest[7:], 'game':game, 'loader':loader, 'platform':platform})
+
+    release = metadata(BASE + 'geyser/versions/latest/builds/latest')
+    if release['downloads']['viaproxy']['name'] != 'Geyser-ViaProxy.jar':
+        raise VerificationError('unexpected Geyser plugin')
+    identity = release['version'], release['build']
+    data, digest, url = official_geyser_build(release, identity, 'viaproxy')
+    current = metadata(VERSION_URL)['bedrock']['latest']['id']
+    protocols = bedrock_protocols(data)
+    if type(current) is not int or current <= 0 or current not in protocols:
+        raise VerificationError('current Bedrock support not proven')
+    save_artifact('geyser-viaproxy', data, {'project':'geyser-viaproxy', 'version':identity[0],
+                  'build':identity[1], 'url':url, 'sha256':digest, 'bedrock_protocols':protocols,
+                  'current_bedrock_protocol':current, 'game':game, 'loader':loader, 'platform':platform})
+
+
+def prepare_candidate():
+    # Private empty staging only. A proxy candidate still requires isolated
+    # CLI capability and generated configuration checks before activation.
+    global component_end, reserved_components, jars_left
+    if os.listdir(staging):
+        raise VerificationError('candidate staging is not empty')
+    reserved_components = 2 + (2 if platform == 'fabric' else 1)
+    component_end = min(request_end, time.monotonic() + 30)
+    available = jars_left
+    jars_left = min(available, reserved_components + 2)
+    initial = jars_left
+    try:
+        prepare_geyser()
+        mode = 'native'
+    except (Unsupported, IncompleteSearch):
+        mode = 'proxy-candidate'
+    finally:
+        jars_left += available - initial
+    reserved_components = int(platform == 'fabric')
+    component_end = request_end - 25 * reserved_components
+    if mode == 'proxy-candidate':
+        reserved_components += 1
+        component_end -= 25
+        prepare_proxy_candidate()
+        reserved_components -= 1
+        component_end += 25
+    prepare_floodgate()
+    if platform == 'fabric':
+        reserved_components = 0
+        component_end = request_end
+        prepare_fabric_api()
+    return mode
 
 
 def prepare():
@@ -696,6 +813,17 @@ if len(sys.argv) in (7,8):
         sys.exit(status)
     except Exception:
         sys.exit(1)
+
+if sys.argv[5:] == ['candidate']:
+    try:
+        print(prepare_candidate())
+    except Unsupported:
+        sys.exit(8)
+    except TransientPublisherError:
+        sys.exit(10)
+    except Exception:
+        sys.exit(1)
+    sys.exit(0)
 
 try:
     prepare()

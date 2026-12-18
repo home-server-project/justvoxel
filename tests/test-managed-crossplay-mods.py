@@ -104,6 +104,150 @@ class ManagedModPreparation(unittest.TestCase):
         metadata = json.loads((pathlib.Path(self.temp.name) / 'fabric-api.json').read_text())
         self.assertEqual(metadata['version'], 'exact')
 
+    def test_preview_performance(self):
+        import runpy
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        proxy = runpy.run_path(str(ROOT/'mjust/libexec/managed-crossplay-proxy.py'))
+        resolve = proxy['resolve']
+        root = pathlib.Path(self.temp.name)
+        counts = [0, 0]
+        def publisher(url):
+            counts[0] += 1
+            return self.metadata(url)
+
+        def download(url, limit):
+            counts[1] += 1
+            return self.fetch(url, limit)
+
+        def candidate(helper, platform, game, loader, staging, action, timeout):
+            self.ns.update(staging=staging, blob_root=root/'blobs', metadata=publisher,
+                           fetch=download, jars_left=8, requests_left=24)
+            return self.ns['prepare_candidate']()
+
+        resolve.__globals__.update(CACHE=root, command=candidate,
+                                  private=lambda d: d.mkdir(mode=0o700, exist_ok=True))
+        args = ('fabric', self.ns['game'], self.ns['loader'])
+        def measure(label, **kwargs):
+            before = counts.copy()
+            start = time.monotonic()
+            self.assertEqual(resolve(*args, **kwargs), 'native')
+            print(f'SYNTHETIC {label} elapsed={time.monotonic()-start:.4f}s '
+                  f'metadata={counts[0]-before[0]} downloads={counts[1]-before[1]}')
+
+        start = time.monotonic()
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(resolve, *args) for _ in range(2)]
+            self.assertEqual([job.result() for job in futures], ['native', 'native'])
+        print(f'SYNTHETIC concurrent cold pair elapsed={time.monotonic()-start:.4f}s '
+              f'metadata={counts[0]} downloads={counts[1]}')
+        self.assertEqual(counts[1], 3)
+        first = counts.copy()
+        measure('Back/Next')
+        self.assertEqual(counts, first)
+        for path in (root/'blobs').glob('[a-f0-9]*'):
+            os.utime(path, (time.time()-90*86400,)*2)
+        index, = root.glob('preview-*')
+        record = json.loads(index.read_text())
+        record.pop('checksum')
+        record['time'] -= 301
+        record['checksum'] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        index.write_text(json.dumps(record))
+        measure('expired')
+        self.assertEqual(counts, [2*first[0], 3])
+        blob = root/'blobs'/record['proof']
+        blob.write_bytes(b'tampered')
+        measure('install', runtime=True)
+        self.assertEqual(counts, [3*first[0], 4])
+        # A different tuple must reach the publisher, even on a warm cache.
+        def outage(*a, **kw):
+            raise TimeoutError
+        resolve.__globals__['command'] = outage
+        for selection in [(args[0], args[1], '0.21.0'), (args[0], '26.2', args[2])]:
+            with self.assertRaises(TimeoutError):
+                resolve(*selection)
+        with self.assertRaises(TimeoutError):
+            resolve(*args, runtime=True)
+
+    def test_new_publisher_build_replaces_cached_bytes(self):
+        root = pathlib.Path(self.temp.name)
+        blobs = root/'blobs'
+        blobs.mkdir(mode=0o700)
+        self.ns['blob_root'] = blobs
+        self.ns['prepare']()
+        newest = jar('fabric.mod.json', json.dumps({'id':'geyser-fabric',
+                     'depends':{'minecraft':'26.3', 'fabricloader':'>=0.20'}}))
+        stage = root/'install'
+        stage.mkdir()
+        self.ns.update(staging=stage, jars_left=8)
+        with self.two_builds(newest):
+            self.ns['prepare']()
+        self.assertEqual(json.loads((stage/'geyser.json').read_text())['build'], 124)
+        self.assertEqual((stage/'geyser.jar').read_bytes(), newest)
+
+    def test_protocol_change_rechecks_cached_jar(self):
+        root = pathlib.Path(self.temp.name)
+        blobs = root/'blobs'
+        blobs.mkdir(mode=0o700)
+        self.ns['blob_root'] = blobs
+        self.ns['prepare']()
+        stage = root/'refresh'
+        stage.mkdir()
+        def changed(url):
+            result = self.metadata(url)
+            if url == self.ns['VERSION_URL']:
+                result['bedrock']['latest']['id'] += 1
+            return result
+        self.ns.update(metadata=changed, staging=stage, jars_left=8)
+        with self.assertRaises(self.ns['Unsupported']):
+            self.ns['prepare']()
+        self.assertFalse((stage/'geyser.jar').exists())
+
+    def test_candidate_native_first(self):
+        self.assertEqual(self.ns['prepare_candidate'](), 'native')
+
+    def test_candidate_integrity_failure_is_final(self):
+        def corrupt():
+            raise self.ns['VerificationError']('checksum mismatch')
+        self.ns['prepare_geyser'] = corrupt
+        self.ns['prepare_proxy_candidate'] = lambda: self.fail('integrity bypass')
+        with self.assertRaises(self.ns['VerificationError']):
+            self.ns['prepare_candidate']()
+
+    def test_candidate_separate_search(self):
+        self.use_neoforge()
+        for reason in ('IncompleteSearch', 'Unsupported'):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                def missing():
+                    raise self.ns[reason]('no result')
+                self.ns.update(staging=directory, prepare_geyser=missing)
+                via = jar('META-INF/MANIFEST.MF', 'Main-Class: net.raphimc.viaproxy.ViaProxy\n')
+                plugin = self.artifacts['geyser']
+                url = 'https://github.com/ViaVersion/ViaProxy/releases/download/v4.1/ViaProxy-4.1.jar'
+
+                def metadata(address):
+                    if address == 'https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest':
+                        return {'tag_name':'v4.1', 'draft':False, 'prerelease':False, 'assets':[
+                            {'name':'ViaProxy-4.1.jar', 'browser_download_url':url,
+                             'digest':'sha256:' + hashlib.sha256(via).hexdigest()}]}
+                    result = self.metadata(address)
+                    if address.endswith('/latest/builds/latest'):
+                        result['downloads']['viaproxy'] = dict(result['downloads']['neoforge'],
+                                                                name='Geyser-ViaProxy.jar')
+                    return result
+
+                def fetch(address, limit):
+                    if address == url:
+                        return via
+                    if address.endswith('/downloads/viaproxy'):
+                        return plugin
+                    return self.fetch(address, limit)
+
+                self.ns.update(metadata=metadata, fetch=fetch)
+                self.assertEqual(self.ns['prepare_candidate'](), 'proxy-candidate')
+                self.assertEqual({p.stem for p in pathlib.Path(directory).glob('*.jar')},
+                                 {'viaproxy', 'geyser-viaproxy', 'floodgate'})
+
     def use_neoforge(self):
         self.ns['platform'], self.ns['loader'] = 'neoforge', '26.3.0.101'
         for project, identity in [('geyser', 'geyser_neoforge'), ('floodgate', 'floodgate')]:
@@ -201,15 +345,15 @@ class ManagedModPreparation(unittest.TestCase):
             self.ns['prepare']()
         self.assertTrue(any('/builds/123/downloads/' in url for url in self.visited))
 
-    def test_timed_out_download_uses_older_build(self):
+    def test_timed_out_download_does_not_authorize_older_build(self):
         with self.two_builds(self.artifacts['geyser']) as publisher:
             def stalled(request, timeout):
                 if '/builds/124/downloads/' in request.full_url:
                     raise TimeoutError
                 return publisher(request, timeout)
-            with patch('urllib.request.urlopen', stalled):
+            with patch('urllib.request.urlopen', stalled), self.assertRaises(self.ns['TransientPublisherError']):
                 self.ns['prepare']()
-        self.assertTrue(any('/builds/123/downloads/' in url for url in self.visited))
+        self.assertFalse(any('/builds/123/downloads/' in url for url in self.visited))
 
     def test_bad_official_identity_stops_search(self):
         with self.two_builds(self.artifacts['geyser']) as publisher:
@@ -534,6 +678,10 @@ class StartupFixture:
 
         for name in ('validate-instance-runtime-commit', 'validate-instance-start-memory', 'common.sh'):
             script(name, '#!/usr/bin/bash\nexit 0\n' if name != 'common.sh' else '#!/usr/bin/bash\n')
+        self.proxy = script('managed-crossplay-proxy.py', (source / 'managed-crossplay-proxy.py').read_text()
+                            .replace('/etc/justvoxel/instances', str(root / 'instances'))
+                            .replace('/var/lib/justvoxel-crossplay', str(root / 'cache'))
+                            .replace('/var/lib/justvoxel-instance-runtime', str(root / 'transactions')))
         self.common = script('managed-crossplay.sh', (source / 'managed-crossplay.sh').read_text())
         real_owner = script('ownership-real', (source / 'managed-crossplay-mod-ownership').read_text())
         script('managed-crossplay-mod-ownership', f'''#!/usr/bin/bash
@@ -567,6 +715,7 @@ exec "{real_owner}" "$@"
         self.verifier = script('managed-crossplay-mods', verifier[:fetch_start] + fixture_publisher + verifier[fetch_end:])
         self.startup = script('startup', (source / 'instance-crossplay-start').read_text()
                               .replace('/etc/justvoxel/instances', str(root / 'instances'))
+                              .replace('/var/lib/justvoxel-instance-runtime', str(root / 'transactions'))
                               .replace('/run/justvoxel-minecraft-maintenance.lock', str(root / 'maintenance.lock')))
 
     def prepare(self, exact=False, *, revision='', invalid_descriptor=None):
@@ -641,10 +790,12 @@ versionRange = "{loader}"
             capture_output=True, text=True, timeout=20)
 
     def launch(self, *, publisher='malformed', reviewed=None, game='26.3', loader=None, enabled=True,
-               group=0, fail_record=False):
-        runtime = dict(uid=1000, gid=1000, bedrock_enabled=enabled, software=self.platform, version=game,
+               group=0, fail_record=False, translation=None):
+        runtime = dict(id=self.id, uid=1000, gid=1000, bedrock_enabled=enabled, software=self.platform, version=game,
                        loader_version=loader or self.loader, preserve_content=reviewed is not None,
                        version_policy='pinned', start_on_boot=False)
+        if translation:
+            runtime['translation_sha256'] = translation
         (self.config / 'config.json').write_text(json.dumps(dict(storage=dict(data_path=str(self.data)), runtime=runtime)))
         env = self.environment(publisher, fail_record)
         args = [str(self.startup), self.id]
@@ -680,6 +831,87 @@ class ManagedModStartup(unittest.TestCase):
         self.assertEqual(fixture.calls.read_text().splitlines(), list(fixture.responses))
         fixture.calls.write_text('')
         return fixture
+
+    @unittest.skipUnless(os.geteuid() == 0, 'startup ownership fixtures require root')
+    def test_translated_start_reuses_verified_backend_offline(self):
+        import runpy
+        for platform in ('fabric', 'neoforge'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                fixture = self.fixture(temp, platform)
+                tools = runpy.run_path(str(fixture.proxy))
+                cache = tools['CACHE']
+                cache.mkdir(mode=0o700)
+                root = cache/'release'
+                root.mkdir(mode=0o700)
+                for name in tools['artifacts'](platform):
+                    project = name.partition('.')[0]
+                    target = root/name
+                    if name.endswith('.json'):
+                        digest = hashlib.sha256((root/(project+'.jar')).read_bytes()).hexdigest()
+                        target.write_text(json.dumps(dict(project=project, game='26.3', loader=fixture.loader,
+                            platform=platform, sha256=digest, version_id='fixture', version='fixture')))
+                    elif name.endswith('.jar') and project in fixture.projects:
+                        target.write_bytes((fixture.inputs/name).read_bytes())
+                    else:
+                        target.write_bytes(b'fixture')
+                identity = tools['manifest'](root, platform, '26.3', fixture.loader)
+                root.rename(cache/identity)
+                geyser = fixture.mods / fixture.projects['geyser'][0]
+                original = geyser.read_bytes()
+                receipt = fixture.owner.read_bytes()
+                attributes = {key: os.getxattr(fixture.owner, key) for key in os.listxattr(fixture.owner)}
+                before = fixture.installed()
+                fixture.owner.rename(fixture.config/'saved')
+                self.assertNotEqual(fixture.launch(publisher='offline', translation=identity).returncode, 0)
+                self.assertEqual(fixture.installed(), before)
+                (fixture.config/'saved').rename(fixture.owner)
+                geyser.write_bytes(b'user replacement')
+                self.assertNotEqual(fixture.launch(publisher='offline', translation=identity).returncode, 0)
+                self.assertEqual(geyser.read_bytes(), b'user replacement')
+                geyser.write_bytes(original)
+                failure = fixture.launch(publisher='offline', translation=identity, fail_record=True)
+                self.assertNotEqual(failure.returncode, 0)
+                self.assertIn('interrupted before recording ownership', failure.stderr)
+                self.assertEqual(fixture.owner.read_bytes(), receipt)
+                self.assertEqual({key: os.getxattr(fixture.owner, key) for key in os.listxattr(fixture.owner)}, attributes)
+                self.assertEqual({k:v[2] for k,v in fixture.installed().items()}, {k:v[2] for k,v in before.items()})
+                # Simulate a gateway failure after publication, before readiness.
+                transactions = pathlib.Path(temp)/'transactions'
+                transactions.mkdir()
+                trial = transactions/('translation-' + fixture.id + '.json')
+                trial.touch()
+                result = fixture.launch(publisher='offline', translation=identity)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((fixture.staging/'translation-trial').is_file())
+                self.assertFalse(geyser.exists())
+                status = [str(fixture.proxy), 'status', fixture.id, platform, '26.3', fixture.loader]
+                result = subprocess.run(status, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)['complete'])
+                self.assertNotEqual(subprocess.run(status[:-1] + [fixture.loader+'.1'],
+                                                   capture_output=True, timeout=20).returncode, 0)
+                recovered = subprocess.run([str(fixture.startup), fixture.id, '--switch-retire'],
+                    env=dict(fixture.environment('offline'), JUSTVOXEL_MAINTENANCE_LOCK_HELD='1'),
+                    capture_output=True, timeout=20)
+                self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                self.assertEqual(fixture.owner.read_bytes(), receipt)
+                self.assertEqual({key: os.getxattr(fixture.owner, key) for key in os.listxattr(fixture.owner)}, attributes)
+                self.assertEqual({k:v[2] for k,v in fixture.installed().items()}, {k:v[2] for k,v in before.items()})
+                trial.unlink()
+                for _ in range(2):
+                    result = fixture.launch(publisher='offline', translation=identity)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn(fixture.projects['geyser'][0], fixture.installed())
+                    self.assertIn(fixture.projects['floodgate'][0], fixture.installed())
+                    self.assert_private_legacy_receipt(fixture)
+                self.assertEqual(fixture.calls.read_text(), '')
+                before = fixture.installed()
+                (cache/identity/'viaproxy.jar').write_bytes(b'changed')
+                self.assertNotEqual(fixture.launch(publisher='offline', translation=identity).returncode, 0)
+                self.assertEqual(fixture.installed(), before)
+                result = fixture.launch(publisher='available')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(fixture.projects['geyser'][0], fixture.installed())
 
     def test_preview_and_preparation_use_same_artifacts_and_failure_codes(self):
         for platform in ('fabric', 'neoforge'):

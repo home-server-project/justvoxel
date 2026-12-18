@@ -168,6 +168,29 @@ test('cross-play incompatibility blocks Apply and explains how to proceed', () =
   const result = review(statusFor('47.4.2', { installed: '47.4.2', crossplay_enabled: true, geyser_supported_version: '47.7' }));
   assert.equal(result.apply, undefined);
   assert.ok(result.root.all().some((element) => element.textContent?.includes('Disable Cross-play first')));
+
+  const unsupported = review(statusFor('', {
+    installed: '26.2', server_type: 'neoforge', server_supported: false,
+    crossplay_enabled: true, crossplay_compatible: false,
+    reason: 'A usable server build for the selected version could not be confirmed.',
+  }));
+  assert.equal(unsupported.apply, undefined);
+  assert.ok(unsupported.root.all().some((element) => element.textContent === 'A usable server build for the selected version could not be confirmed.'));
+  assert.ok(!unsupported.root.all().some((element) => element.textContent?.includes('Disable Cross-play first')));
+});
+
+test('mod-loader Version review enables Apply for supported updates and omits image_tag when auto-resolving Java runtime', () => {
+  for (const server_type of ['fabric', 'neoforge', 'forge', 'quilt']) {
+    const result = review(statusFor('26.3', {
+      server_type, installed: '26.2', selected_candidate: '26.3',
+      stack_state: 'updates_available', update_available: true, runtime_update_required: true,
+      server_supported: true, plan_fingerprint: 'loader-plan',
+    }), { changes: [{ field: 'loader_version', label: 'Loader', before: '0.16.10', after: '0.16.14' }], planExtra: { review: 'loader-plan' } });
+    assert.ok(result.apply, `${server_type} should render Apply`);
+    assert.ok(result.root.all().some((element) => element.textContent === 'Loader: 0.16.10 → 0.16.14'));
+  }
+  assert.match(source, /const isModLoader = \["fabric", "neoforge", "forge", "quilt"\]\.includes\(minecraft\.server_type\);/);
+  assert.match(source, /const imageTag = !form\.elements\.channel && isModLoader \? "" : channel === "custom"/);
 });
 
 test('a compatible imported pin stays Specific version when applying a Geyser update', async () => {

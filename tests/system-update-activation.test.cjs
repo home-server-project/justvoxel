@@ -97,3 +97,20 @@ test('a failed update check keeps activation recovery and the explicit reboot ac
   assert.equal(page.node('[data-system-update-reboot-button]').textContent, 'Reboot into update');
   assert.equal(page.requests.filter(item => item.url.endsWith('/reboot') && item.request.method === 'POST').length, 0);
 });
+
+test('Backup and Quick reboot toggles reflect Minecraft configured and running state', async () => {
+  for (const tc of [
+    { name: 'no-minecraft', status: { ...staged, minecraft_configured: false, minecraft_running: false }, backupDisabled: true, quickDisabled: true },
+    { name: 'stopped-minecraft', status: { ...staged, minecraft_configured: true, minecraft_running: false }, backupDisabled: false, quickDisabled: true },
+    { name: 'running-minecraft', status: { ...staged, minecraft_configured: true, minecraft_running: true }, backupDisabled: false, quickDisabled: false },
+  ]) {
+    const page = workspace(tc.status);
+    page.node('[data-system-update-backup]').checked = true;
+    page.node('[data-system-update-quick]').checked = true;
+    await page.open();
+    assert.equal(page.node('[data-system-update-backup]').disabled, tc.backupDisabled, tc.name);
+    assert.equal(page.node('[data-system-update-quick]').disabled, tc.quickDisabled, tc.name);
+    if (tc.backupDisabled) assert.equal(page.node('[data-system-update-backup]').checked, false, tc.name);
+    if (tc.quickDisabled) assert.equal(page.node('[data-system-update-quick]').checked, false, tc.name);
+  }
+});

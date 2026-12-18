@@ -69,7 +69,7 @@ func javaVersionRecoveryRuntime(ctx context.Context, id string) (instanceRuntime
 	if err != nil {
 		return record, state, err
 	}
-	if !javaServerPaperFamily(record.Runtime.Software) && record.Runtime.Software != "vanilla" && record.Runtime.Software != "spigot" {
+	if !javaServerPaperFamily(record.Runtime.Software) && record.Runtime.Software != "vanilla" && record.Runtime.Software != "spigot" && !javaServerModLoader(record.Runtime.Software) {
 		return record, state, instanceRuntimeFailure("Java Version recovery is unavailable for this server software.")
 	}
 	if err := b.verifyLive(record); err != nil {
@@ -123,8 +123,32 @@ func (b *instanceRuntimeBackend) verifyJavaVersionRecoveryStart(ctx context.Cont
 	return b.verifyJavaVersionLocalImage(ctx, record)
 }
 
-func verifyJavaVersionRecoveryCrossplay(record instanceRuntimeRecord) error {
+func (b *instanceRuntimeBackend) verifyJavaVersionRecoveryCrossplay(ctx context.Context, record instanceRuntimeRecord) error {
 	if !record.Runtime.BedrockEnabled {
+		return nil
+	}
+	if record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge" {
+		mods := filepath.Join(record.Storage.DataPath, "mods")
+		directory, err := os.Lstat(mods)
+		if err != nil || !directory.IsDir() {
+			return instanceRuntimeFailure("The managed cross-play mods directory could not be verified for recovery startup.")
+		}
+		entries, err := os.ReadDir(mods)
+		if err != nil {
+			return instanceRuntimeFailure("The managed cross-play mods directory could not be verified for recovery startup.")
+		}
+		for _, entry := range entries {
+			for _, prefix := range []string{".justvoxel-geyser.", ".justvoxel-floodgate.", ".justvoxel-fabric-api.", ".justvoxel-rollback-geyser.", ".justvoxel-rollback-floodgate.", ".justvoxel-rollback-fabric-api."} {
+				if strings.HasPrefix(entry.Name(), prefix) {
+					return instanceRuntimeFailure("Managed cross-play publication evidence remains unresolved.")
+				}
+			}
+		}
+		dir, _, _ := b.paths(record.Runtime.ID)
+		if _, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership", "retire-check",
+			record.Runtime.Software, record.Storage.DataPath, filepath.Join(dir, "crossplay-mods.json"), "true"); err != nil {
+			return instanceRuntimeFailure("The installed managed cross-play mods could not be verified for recovery startup.")
+		}
 		return nil
 	}
 	plugins := filepath.Join(record.Storage.DataPath, "plugins")
@@ -165,7 +189,7 @@ func verifyJavaVersionWithTemporaryStart(ctx context.Context, id string, lock *p
 	}
 	var failure error
 	if state.State == "stopped" {
-		if err := verifyJavaVersionRecoveryCrossplay(record); err != nil {
+		if err := b.verifyJavaVersionRecoveryCrossplay(ctx, record); err != nil {
 			return "", err
 		}
 		if err := lock.start(ctx, id); err != nil {

@@ -298,3 +298,115 @@ test('wizard cancellation and no-JS completion share a small dark page style', (
   assert.match(read('static/add-server-cancelled.css'), /background:#10141c;color:#e7ebf3/);
   assert.doesNotMatch(read('static/add-server-cancel.js'), /location\s*=|location\.(assign|replace)|\.submit\(/);
 });
+
+function runWizardEnterHarness({ mode = 'advanced', nextDisabled = false, dialogOpen = false, activeElement = null } = {}) {
+  const events = {};
+  const calls = [];
+  const doc = {
+    body: { tagName: 'BODY' },
+    activeElement,
+    addEventListener(name, fn) { events[name] = fn; },
+    createElement: () => ({ setAttribute() {} }),
+  };
+  const nextBtn = {
+    disabled: nextDisabled,
+    click() { calls.push('next.click'); },
+  };
+  const configureBtn = {
+    disabled: nextDisabled,
+    addEventListener() {},
+    click() { calls.push('configure.click'); },
+  };
+  const setupForm = {
+    querySelector(selector) {
+      if (selector.includes('value="next"') || selector.includes(':not([value="back"])')) return nextBtn;
+      return null;
+    },
+    requestSubmit(btn) { calls.push(btn === nextBtn ? 'setupForm.requestSubmit(next)' : 'setupForm.requestSubmit(other)'); },
+  };
+  const simpleForm = {
+    querySelector(selector) {
+      if (selector.includes('data-simple-next') || selector.includes(':not([value="back"])')) return nextBtn;
+      return null;
+    },
+    requestSubmit(btn) { calls.push(btn === nextBtn ? 'simpleForm.requestSubmit(next)' : 'simpleForm.requestSubmit(other)'); },
+  };
+  doc.querySelector = (selector) => {
+    if (selector === 'dialog[open]') return dialogOpen ? {} : null;
+    if (selector === 'form.setup-form, form[data-simple-setup], [data-setup-configure]') return {};
+    if (selector === '[data-setup-configure]') return mode === 'review' ? configureBtn : null;
+    if (selector === 'form.setup-form') return mode === 'advanced' ? setupForm : null;
+    if (selector === 'form[data-simple-setup]') return mode === 'simple' ? simpleForm : null;
+    return null;
+  };
+  vm.runInNewContext(read('static/setup-operation.js'), {
+    document: doc,
+    window: {},
+    URLSearchParams,
+    FormData: class { forEach() {} },
+    fetch: async () => ({ redirected: false, text: async () => '' }),
+    resumeReviewedIdentitySubmission: submit => submit(),
+  });
+  events.DOMContentLoaded();
+  return {
+    calls,
+    pressEnter(target = null, key = 'Enter') {
+      let prevented = false;
+      events.keydown({
+        key,
+        code: key === 'NumpadEnter' ? 'NumpadEnter' : 'Enter',
+        defaultPrevented: false,
+        isComposing: false,
+        target,
+        preventDefault() { prevented = true; calls.push('preventDefault'); },
+      });
+      return prevented;
+    },
+  };
+}
+
+test('Setup wizard Enter blurs active entry fields without cancelling or submitting', () => {
+  for (const field of [
+    { tagName: 'INPUT', type: 'text' },
+    { tagName: 'INPUT', type: 'number' },
+    { tagName: 'SELECT' },
+    { tagName: 'TEXTAREA' },
+  ]) {
+    let blurred = false;
+    field.blur = () => { blurred = true; };
+    const harness = runWizardEnterHarness({ mode: 'advanced', activeElement: field });
+    assert.equal(harness.pressEnter(field), true);
+    assert.equal(blurred, true);
+    assert.deepEqual(harness.calls, ['preventDefault']);
+  }
+});
+
+test('Setup wizard and Review Enter activates Continue or Configure only when no entry field or action is active', () => {
+  const adv = runWizardEnterHarness({ mode: 'advanced', activeElement: { tagName: 'BODY' } });
+  assert.equal(adv.pressEnter({ tagName: 'BODY' }), true);
+  assert.deepEqual(adv.calls, ['preventDefault', 'setupForm.requestSubmit(next)']);
+
+  const radio = runWizardEnterHarness({ mode: 'advanced', activeElement: { tagName: 'INPUT', type: 'radio' } });
+  assert.equal(radio.pressEnter(), true);
+  assert.deepEqual(radio.calls, ['preventDefault', 'setupForm.requestSubmit(next)']);
+
+  const simple = runWizardEnterHarness({ mode: 'simple' });
+  assert.equal(simple.pressEnter({ tagName: 'BODY' }), true);
+  assert.deepEqual(simple.calls, ['preventDefault', 'simpleForm.requestSubmit(next)']);
+
+  const review = runWizardEnterHarness({ mode: 'review' });
+  assert.equal(review.pressEnter({ tagName: 'BODY' }), true);
+  assert.deepEqual(review.calls, ['preventDefault', 'configure.click']);
+
+  const disabled = runWizardEnterHarness({ mode: 'advanced', nextDisabled: true });
+  assert.equal(disabled.pressEnter({ tagName: 'BODY' }), true);
+  assert.deepEqual(disabled.calls, ['preventDefault']);
+
+  const dialog = runWizardEnterHarness({ mode: 'review', dialogOpen: true });
+  assert.equal(dialog.pressEnter({ tagName: 'BODY' }), false);
+  assert.deepEqual(dialog.calls, []);
+
+  const button = runWizardEnterHarness({ mode: 'advanced', activeElement: { tagName: 'BUTTON' } });
+  assert.equal(button.pressEnter({ tagName: 'BUTTON' }), false);
+  assert.deepEqual(button.calls, []);
+});

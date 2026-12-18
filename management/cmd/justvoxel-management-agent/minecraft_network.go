@@ -246,6 +246,9 @@ func networkImportWhitelist(b *instanceRuntimeBackend, r instanceRuntimeRecord) 
 // The only modification to an enrolled instance's generated definition. Its
 // existing private data mount, boot setting and stored standalone ports survive.
 func networkOverlay(f minecraftInstanceRuntimeFiles, r instanceRuntimeRecord) (minecraftInstanceRuntimeFiles, error) {
+	if !r.validSuspension() || r.NetworkMember && r.Runtime.Translation != "" {
+		return f, instanceRuntimeFailure("Invalid standalone gateway suspension.")
+	}
 	if !r.NetworkMember {
 		return f, nil
 	}

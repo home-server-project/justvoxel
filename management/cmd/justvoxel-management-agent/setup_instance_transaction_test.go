@@ -485,7 +485,7 @@ func TestSetupSlowStartReachesNormalCommit(t *testing.T) {
 }
 
 func TestSetupStartupFailsClosed(t *testing.T) {
-	for _, mode := range []string{"failed", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap"} {
+	for _, mode := range []string{"failed", "restart-pending", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap", "queued-dependency"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInstanceActivationFixture(t)
 			id := f.configs[0].ID
@@ -497,6 +497,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			defer cancel()
 			f.states[id] = "activating"
 			pauses := 0
+			queued := mode == "queued-dependency"
 			if mode == "failed" {
 				f.states[id] = "failed"
 			}
@@ -509,6 +510,20 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if mode == "submission-gap" {
 				f.states[id] = "inactive"
 			}
+			if mode == "queued-dependency" || mode == "restart-pending" {
+				base := f.backend.command
+				f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+					if command == "systemctl" && len(args) > 1 && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service" {
+						if mode == "restart-pending" {
+							return []byte("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nJob=19\n"), nil
+						}
+						if queued {
+							return []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=17\n"), nil
+						}
+					}
+					return base(ctx, command, args...)
+				}
+			}
 			f.backend.pause = func(context.Context, time.Duration) error {
 				pauses++
 				switch mode {
@@ -520,7 +535,8 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 					return ctx.Err()
 				case "stopped-after-starting":
 					f.states[id] = "inactive"
-				case "submission-gap":
+				case "submission-gap", "queued-dependency":
+					queued = false
 					f.states[id] = "active"
 					f.containers[id] = "running"
 				default:
@@ -529,7 +545,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 				return nil
 			}
 			err := f.backend.waitSetupInstanceRunning(ctx, id)
-			if mode == "submission-gap" {
+			if mode == "submission-gap" || mode == "queued-dependency" {
 				if err != nil || pauses != 1 {
 					t.Fatal(err, pauses)
 				}
@@ -539,7 +555,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if !errors.As(err, &safe) {
 				t.Fatal("missing safe failure", err)
 			}
-			if mode == "failed" && pauses != 0 {
+			if (mode == "failed" || mode == "restart-pending") && pauses != 0 {
 				t.Fatal("failed startup did not fail promptly")
 			}
 		})
@@ -870,5 +886,66 @@ func testAdditionalSetupManualPlacement(t *testing.T, mode os.FileMode, rollback
 		if strings.Contains(call, "umount") || strings.Contains(call, "systemctl start") || strings.Contains(call, "systemctl stop") || strings.Contains(call, "systemctl restart") {
 			t.Fatal("creation disrupted runtime or topology", call)
 		}
+	}
+}
+
+func TestFreshSetupExplicitStartOnBootFalsePersistsFalse(t *testing.T) {
+	f := newInstanceActivationFixture(t)
+	setupProvisionalTestHelpers(t, f)
+	f.backend.store = testMinecraftInstances(t)
+	registry, err := f.backend.store.openDirectory(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.Close()
+	for _, c := range f.configs {
+		dir, _, _ := f.backend.paths(c.ID)
+		if err = os.Remove(filepath.Join(dir, "config.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, oldPolicy, oldMarker := instanceRuntimes, setupPolicyRoot, setupInstanceMarker
+	instanceRuntimes = f.backend
+	setupPolicyRoot = filepath.Join(filepath.Dir(f.backend.root), "justvoxel")
+	setupInstanceMarker = filepath.Join(t.TempDir(), "setup-in-progress")
+	t.Cleanup(func() { instanceRuntimes = old; setupPolicyRoot = oldPolicy; setupInstanceMarker = oldMarker })
+
+	plan := &adminSetupNormalizedPlan{
+		AddServer: false, StartOnBoot: false, StartAfterSetup: false,
+		Server:    adminSetupPlanServer{DisplayName: "First server", MOTD: "First", MaxPlayers: 10},
+		Minecraft: adminSetupPlanMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
+		Storage:   adminSetupPlanStorage{Type: "system", Path: filepath.Join(f.snapshot.StorageRoot, "minecraft")},
+		Backups:   adminSetupPlanBackups{Type: "system", Path: f.snapshot.BackupPath, Keep: 7, Schedule: "*-*-* 04:30:00"},
+	}
+	r, err := setupRuntimeRequestForOperation(operationJournal{OperationType: operationTypeSetup, OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.StartOnBootExplicit || r.StartOnBoot || r.AddServer {
+		t.Fatalf("unexpected runtime request startup flags: %+v", r)
+	}
+	for _, action := range []string{"validate", "apply"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"verify", "commit"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	record, err := f.backend.readRecord(e.Record.Runtime.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Runtime.StartOnBoot {
+		t.Fatal("first-run explicit StartOnBoot=false was overridden to true")
 	}
 }

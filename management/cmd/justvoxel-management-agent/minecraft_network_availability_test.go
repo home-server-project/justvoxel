@@ -187,6 +187,15 @@ func TestNetworkCompatibilityVersionCacheAndValidation(t *testing.T) {
 	if got := b.networkCompatibility(ctx, record); got.Status != status || got.LatestAdvertisedMinecraftVersion != latest || checks != 2 {
 		t.Fatal(got, checks)
 	}
+	for _, software := range []string{"fabric", "quilt", "forge", "neoforge"} {
+		record.Runtime.Software = software
+		expire()
+		status, installed, latest = "compatibility-unavailable", "26.3", "26.2.10"
+		if got := b.networkCompatibility(ctx, record); got.Status != status || got.InstalledMinecraftVersion != installed || got.LatestAdvertisedMinecraftVersion != latest {
+			t.Fatal(software, got)
+		}
+	}
+	record.Runtime.Software = "neoforge"
 	for _, tc := range []struct{ status, installed, latest, want string }{
 		{"compatibility-unavailable", "26.3", "26.3", "compatibility-check-unavailable"},
 		{"compatibility-unavailable", "26.2", "26.1", "compatibility-check-unavailable"},

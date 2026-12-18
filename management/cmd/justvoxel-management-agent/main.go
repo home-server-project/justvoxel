@@ -166,6 +166,22 @@ func main() {
 			fatal("The staged update could not be prepared. Reboot was cancelled: %v", err)
 		}
 
+	case "translation-failed", "translation-verify":
+		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
+			fatal("invalid translation request")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+		defer cancel()
+		if args[0] == "translation-failed" {
+			if err := instanceRuntimes.failedTranslation(ctx, args[1]); err != nil {
+				fatal("Translation recovery required")
+			}
+		} else {
+			record, err := instanceRuntimes.readRuntimeConfig(args[1])
+			if err != nil || record.Runtime.Translation == "" || instanceRuntimes.verifyTranslation(record) != nil {
+				fatal("Invalid translation commitment")
+			}
+		}
 	case "instance-bedrock-start-pre":
 		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
 			fatal("invalid Bedrock startup repair request")

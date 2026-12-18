@@ -75,12 +75,39 @@ type adminSetupPlanRequest struct {
 	AddServer           bool                           `json:"add_server,omitempty"`
 	StartAfterSetup     bool                           `json:"start_after_setup,omitempty"`
 	StartOnBoot         bool                           `json:"start_on_boot,omitempty"`
+	startOnBootExplicit bool
 	MountedOnly         bool                           `json:"mounted_only,omitempty"`
 	DiagnosticSessionID string                         `json:"diagnostic_session_id,omitempty"`
 	Server              adminSetupPlanServerRequest    `json:"server"`
 	Minecraft           adminSetupPlanMinecraftRequest `json:"minecraft"`
 	Storage             adminSetupPlanStorageRequest   `json:"storage"`
 	Backups             adminSetupPlanBackupsRequest   `json:"backups"`
+}
+
+func (r *adminSetupPlanRequest) UnmarshalJSON(data []byte) error {
+	if strings.TrimSpace(string(data)) == "null" {
+		return nil
+	}
+	type alias adminSetupPlanRequest
+	var decoded alias
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("unexpected trailing JSON value")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = adminSetupPlanRequest(decoded)
+	if v, ok := raw["start_on_boot"]; ok && strings.TrimSpace(string(v)) != "null" {
+		r.startOnBootExplicit = true
+	}
+	return nil
 }
 
 type adminSetupPlanWarning struct {
@@ -361,7 +388,7 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 
 	timeout := adminSetupPlanTimeout
 	if helperRequest.Server.BedrockEnabled && (helperRequest.Minecraft.ServerType == "fabric" || helperRequest.Minecraft.ServerType == "neoforge") {
-		timeout += 50 * time.Second
+		timeout += 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -422,7 +449,11 @@ func authoritativeAdminSetupPlan(parent context.Context, request adminSetupPlanR
 	out.Normalized.Server.DisplayName = displayName
 	out.Normalized.StartAfterSetup = request.AddServer && request.StartAfterSetup
 	out.Normalized.AddServer = request.AddServer
-	out.Normalized.StartOnBoot = !request.AddServer || request.StartOnBoot
+	if request.AddServer || request.startOnBootExplicit {
+		out.Normalized.StartOnBoot = request.StartOnBoot
+	} else {
+		out.Normalized.StartOnBoot = true
+	}
 	out.Normalized.MountedOnly = request.MountedOnly
 	if request.MountedOnly {
 		if err := validateRecommendedPlan(parent, out.Normalized); err != nil {

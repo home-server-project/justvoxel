@@ -74,7 +74,23 @@ if [[ -n ${reviewed} ]] && jq -e 'has("viaversion")' <<< "${reviewed}" >/dev/nul
 staging="/etc/justvoxel/instances/${id}/crossplay-staging"
 mod_ownership="/etc/justvoxel/instances/${id}/crossplay-mods.json"
 recover_crossplay() {
-    if [[ -f ${staging}/mod-ownership.json && ! -L ${staging}/mod-ownership.json && -f ${mod_ownership} && ! -L ${mod_ownership} ]] &&
+    if [[ -f ${staging}/translation-trial && -f ${mod_ownership} ]]; then
+        # A failed gateway may have run alongside the backend. Verify the
+        # replacement receipt before undoing a completed mod publication.
+        if cmp -s -- "${staging}/mod-ownership.json" "${mod_ownership}" &&
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "${staging}/mod-ownership.json" "${mod_ownership}"; then
+            /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership retire-check \
+                "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" true || return 1
+            if [[ ! -f ${staging}/ownership-before.json ]]; then
+                /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership retire-remove \
+                    "${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" true || return 1
+            fi
+        elif ! cmp -s -- "${staging}/ownership-before.json" "${mod_ownership}" ||
+            ! /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "${staging}/ownership-before.json" "${mod_ownership}"; then
+            return 1
+        fi
+    fi
+    if [[ ! -f ${staging}/translation-trial && -f ${staging}/mod-ownership.json && ! -L ${staging}/mod-ownership.json && -f ${mod_ownership} && ! -L ${mod_ownership} ]] &&
         cmp -s -- "${staging}/mod-ownership.json" "${mod_ownership}" &&
         /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership match-compatibility "${staging}/mod-ownership.json" "${mod_ownership}"; then
         # The atomic publication committed. Reverify the receipt before
@@ -159,7 +175,23 @@ cleanup() {
     return "${status}"
 }
 trap cleanup EXIT
+export JV_TRANSLATED=no
+if jq -e '.runtime.translation_sha256 != null' "${config}" >/dev/null; then
+    [[ -z ${reviewed} ]] || fail
+    JV_TRANSLATED=yes
+    # Keep a reviewed import receipt and its index binding on ordinary starts.
+    # The status verifier checks the private cache, receipt and installed bytes.
+    if [[ -f ${mod_ownership} && ! -L ${mod_ownership} && ! -e /var/lib/justvoxel-instance-runtime/translation-${id}.json &&
+          $(head -c 2 -- "${mod_ownership}") == $'\n\t' ]] &&
+        /usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py status "${id}" "${MINECRAFT_SERVER_TYPE}" "${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}" >/dev/null; then
+        exit 0
+    fi
+fi
 prepare_artifacts() {
+    if [[ ${JV_TRANSLATED} == yes ]]; then
+        /usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py stage "${id}"
+        return "$?"
+    fi
     jv_crossplay_prepare "${staging}" || return 1
     if [[ -n ${reviewed} ]]; then
         local actual project
@@ -178,7 +210,7 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
     ownership_args=("${MINECRAFT_SERVER_TYPE}" "${DATA_PATH}" "${mod_ownership}" "${staging}")
     runtime_args=("${MINECRAFT_VERSION}" "${MINECRAFT_LOADER_VERSION}")
     reuse=no
-    if [[ ${values[3]} == true && -z ${reviewed} ]]; then
+    if [[ ${values[3]} == true && -z ${reviewed} && ${JV_TRANSLATED} == no ]]; then
         local_result=0
         /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership reuse "${ownership_args[@]}" "${runtime_args[@]}" || local_result=$?
         case ${local_result} in
@@ -220,6 +252,19 @@ if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge
         /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership verify "${ownership_args[@]}" "${runtime_args[@]}" || fail
         jv_crossplay_install "${staging}" || fail
         jv_crossplay_verify "${staging}" || fail
+    fi
+    if [[ ${JV_TRANSLATED} == yes ]]; then
+        /usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership record "${ownership_args[@]}" "${runtime_args[@]}" || fail
+        if [[ -f /var/lib/justvoxel-instance-runtime/translation-${id}.json ]]; then
+            # Keep the previous owned binaries until the gateway passes readiness.
+            touch "${staging}/translation-trial" || fail
+            sync -f "${staging}" || fail
+            publish_mod_ownership || fail
+            trap - EXIT
+        else
+            publish_mod_ownership || fail
+        fi
+        exit 0
     fi
     # Platform mod configuration lives under /data/config, never plugins.
     config_root="${DATA_PATH}/config"

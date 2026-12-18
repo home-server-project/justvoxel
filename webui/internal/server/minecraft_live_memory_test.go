@@ -219,7 +219,7 @@ func TestMinecraftLiveMemoryAuthoritativeState(t *testing.T) {
 		{"restart_pending", "restart_pending", "Restart pending", "warning", true, true, false, false, true},
 		{"stopped", "stopped", "Stopped", "error", false, true, true, false, false},
 		{"stopping", "stopping", "Stopping", "warning", false, false, false, false, false},
-		{"failed", "failed", "Failed", "error", false, false, true, false, true},
+		{"failed", "failed", "Failed", "error", false, true, true, false, true},
 		{"configured", "configured", "Configured", "warning", false, false, false, false, false},
 		{"recovery_required", "recovery_required", "Recovery required", "warning", false, false, false, false, false},
 		{"invalid_configuration", "invalid_configuration", "Configuration needs attention", "warning", false, false, false, false, false},

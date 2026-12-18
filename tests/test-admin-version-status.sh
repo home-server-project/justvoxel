@@ -22,6 +22,21 @@ printf '%s %s %s\n' "$1" "$2" "$3" >> "${CROSSPLAY_CALLS}"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${STATUS_FIXTURE_DIR}:${STATUS_REPO_TESTS}" exec bash "${STATUS_FIXTURE_DIR}/prepare-mods" "$@"
 STUB
 chmod 0755 "${fixture_dir}/fixture-mods"
+# Candidate resolution is independent of installed and Switch artifact checks.
+cat > "${fixture_dir}/resolver" <<'STUB'
+#!/usr/bin/bash
+set -eu
+[[ $# == 4 && ( $1 == resolve || $1 == preview ) && ( $2 == fabric || $2 == neoforge ) && -n $3 && -n $4 ]]
+printf '%s %s %s\n' "$2" "$3" "$4" >> "${CROSSPLAY_CALLS}"
+[[ $3 == "${TARGET}" ]] || exit 8
+case "${RESOLVER_PROOF:-native}" in
+    native) echo native ;;
+    translated) printf '%064d\n' 1 ;;
+    incompatible) exit 8 ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod 0755 "${fixture_dir}/resolver"
 cat > "${fixture_dir}/fixture_mod_publisher.py" <<'PY'
 import hashlib
 import io
@@ -131,10 +146,12 @@ jv_crossplay_artifact_state() {
 }
 STUB
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
+    -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|${fixture_dir}/resolver|g" \
     -e "s|^source /usr/libexec/justvoxel/mjust/managed-crossplay.sh$|source ${fixture_dir}/managed-crossplay.sh|" \
     -e '\|^source /usr/libexec/justvoxel/mjust/update-policy.sh$|d' \
     -e "s|/usr/libexec/justvoxel/mjust/instance-context.sh|${fixture_dir}/instance-context.sh|g" \
     -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
+    -e "s|/run/justvoxel-setup-versions|${fixture_dir}/setup-versions|g" \
     "${repo_root}/mjust/libexec/admin-version-status-json" > "${fixture_dir}/status"
 export STATUS_REPO_TESTS="${repo_root}/tests"
 export OLDER=26.2 TARGET=26.3 CROSSPLAY_CALLS="${fixture_dir}/crossplay-calls"
@@ -329,7 +346,7 @@ fixture_publisher_body() {
         "https://hub.spigotmc.org/versions/${TARGET}.json")
             [[ ${SPIGOT_TARGET:-no} == yes ]] || return 1
             jq -cn --arg ref "$(printf '%040d' 1)" '{javaVersions:[69],refs:{BuildData:$ref,Bukkit:$ref,CraftBukkit:$ref,Spigot:$ref}}' ;;
-        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}")
+        "https://meta.fabricmc.net/v2/versions/loader/${TARGET}"|"https://meta.fabricmc.net/v2/versions/loader/${OLDER}")
             jq -cn --arg v "${FABRIC_LOADER}" '[{loader:{version:$v,stable:true}}]' ;;
         "https://meta.fabricmc.net/v2/versions/loader/${TARGET}/${FABRIC_LOADER:-}/server/json"|"https://meta.fabricmc.net/v2/versions/loader/${OLDER}/${FABRIC_LOADER:-}/server/json")
             game="${url#*/loader/}"; game="${game%%/*}"
@@ -842,9 +859,10 @@ for software in spigot fabric forge neoforge quilt; do
         jq -e '.selected_candidate != ""' <<< "${wrong_java}" >/dev/null
     fi
     if [[ ${software} == neoforge ]]; then
-        wrong_loader="$(bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
-        jq -e --arg game "${TARGET}" '.available == $game and .selected_candidate == "" and
-            .minecraft_state == "unavailable" and (.update_available | not)' <<< "${wrong_loader}" >/dev/null
+        pinned_target="$(bash "${fixture_dir}/status" --instance jv-aaaaaa pinned "${TARGET}")"
+        jq -e --arg game "${TARGET}" --arg loader "${candidate_loader}" '.available == $game and .selected_candidate == $game and
+            .loader_version == $loader and .minecraft_state == "updates_available" and
+            .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${pinned_target}" >/dev/null
     fi
     if [[ ${software} != spigot ]]; then
         status="$(REMOTE_DIGEST_NUMBER=2 bash "${fixture_dir}/status" --instance jv-aaaaaa)"
@@ -853,7 +871,12 @@ for software in spigot fabric forge neoforge quilt; do
         if [[ ${release} != "${OLDER}" ]]; then
             status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
             jq -e --arg game "${release}" '.selected_candidate == $game and .minecraft_state == "updates_available" and
-                .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
+                .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${status}" >/dev/null
+            jq -c '.runtime.image_tag="java21"' "${fixture_dir}/java-config" > "${config}"
+            auto_java="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+            jq -e --arg game "${release}" '.selected_candidate == $game and .image_tag == "java25" and
+                .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${auto_java}" >/dev/null
+            cat "${fixture_dir}/java-config" > "${config}"
         fi
         jq -c 'if .runtime.software == "fabric" or .runtime.software == "neoforge" then .runtime.bedrock_enabled=true else . end |
             .network_member=true' "${config}" > "${fixture_dir}/member"
@@ -862,6 +885,10 @@ for software in spigot fabric forge neoforge quilt; do
         jq -e '.stack_state == "container_update_available" and .geyser_state == "managed_by_network" and
             .floodgate_state == "managed_by_network" and .network_floodgate_state == "" and
             (.crossplay_enabled or .managed_crossplay_available or .update_available | not)' <<< "${status}" >/dev/null
+        if [[ ${release} != "${OLDER}" ]]; then
+            status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa latest '')"
+            jq -e '.stack_state == "update_unsupported" and (.update_available or .runtime_update_required | not)' <<< "${status}" >/dev/null
+        fi
         cat "${fixture_dir}/java-config" > "${config}"
     fi
     if [[ ${software} == spigot ]]; then
@@ -951,6 +978,17 @@ for software in fabric neoforge; do
         fabric) loader="${FABRIC_LOADER}"; older_loader="${FABRIC_LOADER}" ;;
         neoforge) loader="${TARGET}.12"; older_loader="${OLDER}.12" ;;
     esac
+    for proof in native translated incompatible unavailable; do
+        : > "${CROSSPLAY_CALLS}"
+        preview="$(RESOLVER_PROOF="${proof}" bash "${fixture_dir}/status" --server-type "${software}" pinned "${TARGET}" yes)"
+        jq -e --arg proof "${proof}" --arg target "${TARGET}" --arg loader "${loader}" '
+            .selected_candidate == $target and .loader_version == $loader and .server_supported and
+            .managed_crossplay_available and .crossplay_enabled and
+            (if $proof == "incompatible" then (.crossplay_compatible | not) and (.reason | contains("unavailable"))
+             elif $proof == "unavailable" then (.crossplay_compatible | not) and (.reason | contains("could not be confirmed"))
+             else .crossplay_compatible end)' <<< "${preview}" >/dev/null
+        [[ $(cat "${CROSSPLAY_CALLS}") == "${software} ${TARGET} ${loader}" ]]
+    done
     mkdir -p "${DATA_PATH}/mods" "${fixture_dir}/${software}-artifacts"
     "${fixture_dir}/fixture-mods" "${software}" "${TARGET}" "${loader}" "${fixture_dir}/${software}-artifacts"
     case "${software}" in
@@ -992,7 +1030,7 @@ for software in fabric neoforge; do
     printf 'outdated fixture' > "${DATA_PATH}/mods/${floodgate_file}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"
     jq -e '.geyser_state == "up_to_date" and .floodgate_state == "updates_available" and
-        .stack_state == "update_unsupported" and (.update_available | not)' <<< "${status}" >/dev/null
+        .stack_state == "updates_available" and .update_available and .runtime_update_required' <<< "${status}" >/dev/null
     : > "${CROSSPLAY_CALLS}"
     set_fixture_runtime "${software}" "${OLDER}" "${older_loader}"
     status="$(bash "${fixture_dir}/status" --instance jv-aaaaaa)"

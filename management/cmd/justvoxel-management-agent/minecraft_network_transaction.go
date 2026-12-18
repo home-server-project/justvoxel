@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -133,7 +134,9 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 				return networkParticipantUnavailable(id)
 			}
 		}
-		nextRecords[i].NetworkMember = member
+		if err := nextRecords[i].setNetworkMembership(member); err != nil {
+			return err
+		}
 		if member {
 			after, err = networkEnrollWhitelist(after, id, func() ([]minecraftNetworkPlayer, error) { return networkImportWhitelist(b, record) })
 			if err != nil {
@@ -324,6 +327,15 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		if !affected[nextRecords[i].Runtime.ID] {
 			continue
 		}
+		old, target := records[i].Runtime, nextRecords[i].Runtime
+		if old.Translation != target.Translation {
+			if err = b.stopTranslation(ctx, old); err != nil {
+				return err
+			}
+			if err = networkTranslationFiles(b, &journal, old, target); err != nil {
+				return err
+			}
+		}
 		nextRecords[i].Firewall = nextFirewall[nextRecords[i].Runtime.ID]
 		data, e := json.Marshal(nextRecords[i])
 		if e != nil {
@@ -377,7 +389,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 			}
 		}
 	}
-	if after.Config.Enabled {
+	if after.Config.Enabled || networkRestoresGateway(journal) {
 		if _, err = b.command(ctx, "env", "QUADLET_UNIT_DIRS="+stage, "/usr/lib/systemd/system-generators/podman-system-generator", "--dryrun"); err != nil {
 			return instanceRuntimeFailure("Minecraft Network definitions could not be validated.")
 		}
@@ -758,8 +770,12 @@ func networkClearRemovedFailures(ctx context.Context, b *instanceRuntimeBackend)
 	return nil
 }
 
+func networkEnrolled(c minecraftNetworkConfig, id string) bool {
+	return c.Enabled && networkContains(c.Members, id)
+}
+
 func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
-	if j.Schema != 1 || j.Before.Schema != 1 || j.After.Schema != 1 || networkValidateConfig(j.Before.Config) != nil || networkValidateConfig(j.After.Config) != nil || len(j.Files) > 90 {
+	if j.Schema != 1 || j.Before.Schema != 1 || j.After.Schema != 1 || networkValidateConfig(j.Before.Config) != nil || networkValidateConfig(j.After.Config) != nil || len(j.Files) > 180 {
 		return errInstanceRecovery
 	}
 	seen := map[string]bool{}
@@ -771,6 +787,11 @@ func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal
 			}
 		}
 		for _, id := range append(append([]string{}, j.Before.Config.Members...), j.After.Config.Members...) {
+			for _, name := range []string{"crossplay-" + id + ".network", "crossplay-" + id + ".container", translationSlice(id)} {
+				if f.Path == b.companionPath(name) && networkEnrolled(j.Before.Config, id) != networkEnrolled(j.After.Config, id) {
+					allowed = networkTranslationEvidence(b, j, id, f)
+				}
+			}
 			_, env, q := b.paths(id)
 			if f.Path == env || f.Path == q || f.Path == filepath.Join(b.root, id, "config.json") {
 				allowed = true
@@ -785,7 +806,7 @@ func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal
 	for _, id := range j.HistoricalSuspensions {
 		if !instanceIDPattern.MatchString(id) || historical[id] || !seen[filepath.Join(b.root, id, "config.json")] ||
 			!j.Before.Config.Enabled || !j.After.Config.Enabled ||
-			!networkContains(j.Before.Config.Members, id) || !networkContains(j.After.Config.Members, id) {
+			!networkEnrolled(j.Before.Config, id) || !networkEnrolled(j.After.Config, id) {
 			return errInstanceRecovery
 		}
 		historical[id] = true
@@ -924,7 +945,7 @@ func networkQuadlets(n minecraftNetworkState) map[string][]byte {
 	guard := "\n[Service]\nExecStartPre=" + minecraftNetworkHelper + " check\nRestart=always\nRestartSec=10\nTimeoutStartSec=900\nTimeoutStopSec=240\n[Install]\nWantedBy=multi-user.target\n"
 	return map[string][]byte{
 		minecraftNetworkName + ".network": []byte("[Network]\nNetworkName=" + minecraftNetworkName + "\nDriver=bridge\n"),
-		"justvoxel-velocity.container":    []byte(unit + "Image=docker.io/itzg/mc-proxy:java25\nContainerName=justvoxel-velocity\nNetworkAlias=justvoxel-velocity\nEnvironment=TYPE=VELOCITY\nEnvironment=MEMORY=" + fmt.Sprint(minecraftNetworkProxyMemoryMiB) + "m\nEnvironment=ENABLE_RCON=false\nEnvironment=SKIP_CHOWN_DATA=true\nVolume=" + minecraftNetworkRoot + "/velocity:/server:Z\n" + fmt.Sprintf("PublishPort=%d:25565/tcp\nPublishPort=%d:19132/tcp\nPublishPort=%d:19132/udp\n", n.Config.JavaPort, n.Config.BedrockPort, n.Config.BedrockPort) + "LogDriver=journald\n" + strings.Replace(guard, " check\n", " start-velocity\n", 1)),
+		"justvoxel-velocity.container":    []byte(unit + "Image=docker.io/itzg/mc-proxy:java25\nContainerName=justvoxel-velocity\nNetworkAlias=justvoxel-velocity\nEnvironment=TYPE=VELOCITY\nEnvironmentFile=" + minecraftNetworkRoot + "/velocity.env\nEnvironment=MEMORY=" + fmt.Sprint(minecraftNetworkProxyMemoryMiB) + "m\nEnvironment=ENABLE_RCON=false\nEnvironment=SKIP_CHOWN_DATA=true\nVolume=" + minecraftNetworkRoot + "/velocity:/server:Z\n" + fmt.Sprintf("PublishPort=%d:25565/tcp\nPublishPort=%d:19132/tcp\nPublishPort=%d:19132/udp\n", n.Config.JavaPort, n.Config.BedrockPort, n.Config.BedrockPort) + "LogDriver=journald\n" + strings.Replace(guard, " check\n", " start-velocity\n", 1)),
 	}
 }
 func networkPublishWhitelist(ctx context.Context, b *instanceRuntimeBackend, before, after minecraftNetworkState) error {
@@ -1016,4 +1037,80 @@ func networkStopInfrastructure(ctx context.Context, b *instanceRuntimeBackend) e
 		}
 	}
 	return nil
+}
+
+func (r instanceRuntimeRecord) validSuspension() bool {
+	if r.SuspendedTranslation == "" {
+		return true
+	}
+	c := r.Runtime
+	if !r.NetworkMember || c.Translation != "" {
+		return false
+	}
+	c.Translation = r.SuspendedTranslation
+	return c.validTranslation()
+}
+
+func (r *instanceRuntimeRecord) setNetworkMembership(member bool) error {
+	if !r.validSuspension() || !r.Runtime.validTranslation() || r.NetworkMember && r.Runtime.Translation != "" {
+		return errInstanceRecovery
+	}
+	if member != r.NetworkMember {
+		r.Runtime.Translation, r.SuspendedTranslation = r.SuspendedTranslation, r.Runtime.Translation
+		r.NetworkMember = member
+	}
+	return nil
+}
+
+func networkTranslationFiles(b *instanceRuntimeBackend, j *minecraftNetworkJournal, old, target minecraftInstanceRuntimeConfig) error {
+	before, after := translationUnits(old), translationUnits(target)
+	units := before
+	if units == nil {
+		units = after
+	}
+	for name := range units {
+		if err := networkJournalFile(b, j, b.companionPath(name), after[name]); err != nil {
+			return err
+		}
+		if len(j.Files) == 0 || j.Files[len(j.Files)-1].Path != b.companionPath(name) {
+			return errInstanceRecovery
+		}
+		f := j.Files[len(j.Files)-1]
+		if f.Existed != (before[name] != nil) || !bytes.Equal(f.Before, before[name]) {
+			return errInstanceRecovery
+		}
+	}
+	return nil
+}
+
+// Recovery may only write deterministic companions of the journaled standalone record.
+func networkTranslationEvidence(b *instanceRuntimeBackend, j minecraftNetworkJournal, id string, f minecraftNetworkFile) bool {
+	for _, entry := range j.Files {
+		if entry.Path != filepath.Join(b.root, id, "config.json") {
+			continue
+		}
+		var old, target instanceRuntimeRecord
+		if instanceDecode(entry.Before, &old) != nil || instanceDecode(entry.After, &target) != nil ||
+			old.Runtime.ID != id || target.Runtime.ID != id || old.NetworkMember != networkEnrolled(j.Before.Config, id) ||
+			target.NetworkMember != networkEnrolled(j.After.Config, id) {
+			return false
+		}
+		prior := old.Runtime
+		if old.setNetworkMembership(target.NetworkMember) != nil || old.Runtime != target.Runtime || old.SuspendedTranslation != target.SuspendedTranslation {
+			return false
+		}
+		name := filepath.Base(f.Path)
+		a, z := translationUnits(prior)[name], translationUnits(target.Runtime)[name]
+		return (a != nil || z != nil) && f.Existed == (a != nil) && bytes.Equal(a, f.Before) && bytes.Equal(z, f.After)
+	}
+	return false
+}
+
+func networkRestoresGateway(j minecraftNetworkJournal) bool {
+	for _, f := range j.Files {
+		if f.After != nil && strings.HasSuffix(f.Path, ".slice") {
+			return true
+		}
+	}
+	return false
 }

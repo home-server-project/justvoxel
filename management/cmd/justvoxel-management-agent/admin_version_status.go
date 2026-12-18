@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -113,7 +114,13 @@ var runSetupVersionPreview = func(ctx context.Context, policy, version, bedrock,
 	if serverType != "" {
 		args = append([]string{"--server-type", serverType}, args...)
 	}
-	return versionCommandOutput(ctx, "/usr/libexec/justvoxel/mjust/admin-version-status-json", args...)
+	cmd := exec.CommandContext(ctx, "/usr/libexec/justvoxel/mjust/admin-version-status-json", args...)
+	if serverType == "fabric" || serverType == "neoforge" {
+		// Cancel the shell's publisher children along with the obsolete preview.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
+	return cmd.Output()
 }
 
 func registerAdminVersionStatusRoutes(mux *http.ServeMux, s *server) {
@@ -151,7 +158,11 @@ func (s *server) adminSetupVersionPreview(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "Invalid server type")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if bedrock == "yes" && (serverType == "fabric" || serverType == "neoforge") {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	output, err := runSetupVersionPreview(ctx, policy, version, bedrock, serverType)
 	if err != nil {
@@ -198,8 +209,6 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid container image tag")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
 	policy, version := r.URL.Query().Get("policy"), r.URL.Query().Get("version")
 	if policy != "" && policy != "recommended" && policy != "latest" && policy != "pinned" {
 		writeError(w, http.StatusBadRequest, "Invalid version policy")
@@ -214,6 +223,12 @@ func (s *server) adminVersionStatus(w http.ResponseWriter, r *http.Request) {
 		instanceRuntimeError(w, err, id)
 		return
 	}
+	timeout := 90 * time.Second
+	if record.Runtime.BedrockEnabled && (record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
 	if record.Runtime.Software == "bedrock" {
 		if (serverType != "" && serverType != "bedrock") || (imageTag != "" && imageTag != record.Runtime.ImageTag) {
 			writeError(w, http.StatusBadRequest, "Invalid reviewed server update")

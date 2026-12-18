@@ -127,6 +127,9 @@ for network_plugin in limboapi justvoxel-lobby; do
     [[ -s "/ctx/minecraft-network-artifacts/${network_plugin}.jar" ]]
     install -o0 -g0 -m0644 "/ctx/minecraft-network-artifacts/${network_plugin}.jar" "/usr/lib/justvoxel/minecraft-network/${network_plugin}.jar"
 done
+[[ -s /ctx/minecraft-network-artifacts/velocity-release.json ]]
+jq -e '.project == "velocity" and .channel == "STABLE" and (.version | type == "string" and test("^[0-9]+(\\.[0-9]+){1,3}$")) and (.build | type == "number" and . > 0 and . == floor) and (.filename | type == "string" and test("^velocity-[A-Za-z0-9.+-]+\\.jar$"))' /ctx/minecraft-network-artifacts/velocity-release.json >/dev/null
+install -o0 -g0 -m0644 /ctx/minecraft-network-artifacts/velocity-release.json /usr/lib/justvoxel/minecraft-network/velocity-release.json
 install -m0644 /ctx/build_artifacts/webui/webui-release.json /usr/lib/justvoxel/webui-release.json
 jq -e '.management_api == "v1" and (.version | type == "string" and length > 0) and (.source_commit | test("^[0-9a-f]{40}$")) and (.build_date | type == "string" and length > 0) and (.go_version | type == "string" and length > 0) and (has("artifact_sha256") | not) and (has("release_tag") | not)' /usr/lib/justvoxel/webui-release.json >/dev/null
 webui_version="$(jq -r '.version' /usr/lib/justvoxel/webui-release.json)"
@@ -167,7 +170,14 @@ bash -n /usr/libexec/justvoxel/console-issue-refresh
 bash -n /etc/profile.d/90-justvoxel-motd.sh
 for script in /usr/bin/mjust /usr/libexec/justvoxel/mjust/*; do
     [[ -f "${script}" ]] || continue
-    bash -n "${script}"
+    case "${script}" in
+        *.py)
+            python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "${script}"
+            ;;
+        *)
+            bash -n "${script}"
+            ;;
+    esac
 done
 just --justfile /usr/share/justvoxel/mjust/justfile --list >/dev/null
 semodule -l >/dev/null
