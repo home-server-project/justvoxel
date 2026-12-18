@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,11 +78,12 @@ type instanceRuntimeBackend struct {
 	command                         func(context.Context, string, ...string) ([]byte, error)
 	pause                           func(context.Context, time.Duration) error
 	snapshot                        func(context.Context) (minecraftInstanceRuntimeContext, uint32, uint32, error)
+	modrinthPaperProjectAvailable   func(context.Context, string, string) (bool, error)
 }
 
 var instanceRuntimes = &instanceRuntimeBackend{
 	root: "/etc/justvoxel/instances", quadlets: "/etc/containers/systemd", slices: "/etc/systemd/system", staging: "/var/lib/justvoxel-instance-runtime",
-	command: instanceRuntimeCommand, snapshot: instanceRuntimeSnapshot,
+	command: instanceRuntimeCommand, snapshot: instanceRuntimeSnapshot, modrinthPaperProjectAvailable: modrinthPaperProjectHasRelease,
 }
 var errInstanceRecovery = instanceRuntimeFailure("Instance runtime recovery is required. Retry the instance recovery operation.")
 var errInstanceBusy = instanceRuntimeFailure("Another appliance operation is active.")
@@ -1659,4 +1661,61 @@ func (b *instanceRuntimeBackend) verifyRuntimeCoverage(records []instanceRuntime
 		}
 	}
 	return nil
+}
+
+func modrinthPaperProjectHasRelease(ctx context.Context, slug, version string) (bool, error) {
+	games, err := json.Marshal([]string{version})
+	if err != nil {
+		return true, err
+	}
+	loaders, err := json.Marshal([]string{"paper"})
+	if err != nil {
+		return true, err
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var versions []struct {
+		Type  string `json:"version_type"`
+		Files []struct {
+			URL string `json:"url"`
+		} `json:"files"`
+	}
+	err = modrinthPluginJSON(lookupCtx, "/project/"+slug+"/version", url.Values{
+		"game_versions":     {string(games)},
+		"loaders":           {string(loaders)},
+		"include_changelog": {"false"},
+	}, &versions)
+	if err != nil {
+		return true, err
+	}
+	for _, entry := range versions {
+		if entry.Type == "release" && len(entry.Files) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (b *instanceRuntimeBackend) selectManagedModrinthProjects(ctx context.Context, previous instanceRuntimeRecord, next *instanceRuntimeRecord) {
+	c := &next.Runtime
+	c.OmitViaVersion, c.OmitViaBackwards = false, false
+	if !javaServerManagedViaVersion(c.Software) || c.PreserveContent || c.MatrixFixture || c.Version == "" || c.Version == "LATEST" {
+		return
+	}
+	if previous.EnvironmentSHA256 != "" && previous.Runtime.Software == c.Software && previous.Runtime.Version == c.Version && previous.Runtime.BedrockEnabled == c.BedrockEnabled {
+		c.OmitViaVersion = previous.Runtime.OmitViaVersion
+		c.OmitViaBackwards = previous.Runtime.OmitViaBackwards
+		return
+	}
+	if b.modrinthPaperProjectAvailable == nil {
+		return
+	}
+	if avail, err := b.modrinthPaperProjectAvailable(ctx, "viabackwards", c.Version); err == nil && !avail {
+		c.OmitViaBackwards = true
+	}
+	if !c.BedrockEnabled {
+		if avail, err := b.modrinthPaperProjectAvailable(ctx, "viaversion", c.Version); err == nil && !avail {
+			c.OmitViaVersion = true
+		}
+	}
 }

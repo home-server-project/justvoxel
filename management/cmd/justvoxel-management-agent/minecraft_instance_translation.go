@@ -28,6 +28,7 @@ func (r instanceRuntimeRecord) standaloneSelection(ctx context.Context) bool {
 }
 
 func (b *instanceRuntimeBackend) selectTranslation(ctx context.Context, previous instanceRuntimeRecord, next *instanceRuntimeRecord) error {
+	b.selectManagedModrinthProjects(ctx, previous, next)
 	c := &next.Runtime
 	old := previous.Runtime
 	selected := *c

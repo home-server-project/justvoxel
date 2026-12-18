@@ -55,11 +55,19 @@ fi
             [[ ${scenario} == slow && ${polls} == 4 ]]
             return
         fi
+        if [[ $* == "show --property=NRestarts --value -- ${JV_INSTANCE_UNIT}" ]]; then
+            case "${scenario}" in
+                nrestarts) printf '%s\n' "$((10 + polls))" ;;
+                *) printf '0\n' ;;
+            esac
+            return
+        fi
         [[ $* == "show --all --property=LoadState,ActiveState,SubState,Job -- ${JV_INSTANCE_UNIT}" ]] || return 1
         printf 'LoadState=loaded\n'
         case "${scenario}:${polls}" in
             failed:*) printf 'ActiveState=failed\nSubState=failed\nJob=0\n' ;;
             dead:*) printf 'ActiveState=inactive\nSubState=dead\nJob=\n' ;;
+            autorestart:*) printf 'ActiveState=activating\nSubState=auto-restart\nJob=0\n' ;;
             slow:0) printf 'ActiveState=inactive\nSubState=dead\nJob=9\n' ;;
             slow:1) printf 'ActiveState=activating\nSubState=auto-restart\nJob=0\n' ;;
             slow:2) printf 'ActiveState=activating\nSubState=start\nJob=10\n' ;;
@@ -71,7 +79,13 @@ fi
         wait_for_rcon 900 || status=$?
         [[ ${status} == 2 && ${polls} == 0 ]] || { echo 'terminal startup did not fail promptly' >&2; exit 1; }
     done
-    scenario=slow
+    polls=0 scenario=autorestart status=0
+    wait_for_rcon 900 || status=$?
+    [[ ${status} == 2 && ${polls} == 2 ]] || { echo 'auto-restart crash loop did not abort promptly' >&2; exit 1; }
+    polls=0 scenario=nrestarts status=0
+    wait_for_rcon 900 || status=$?
+    [[ ${status} == 2 && ${polls} == 3 ]] || { echo 'NRestarts crash loop did not abort promptly' >&2; exit 1; }
+    polls=0 scenario=slow
     wait_for_rcon 900
     [[ ${polls} == 4 ]] || { echo 'slow startup did not retain its readiness wait' >&2; exit 1; }
     polls=0 scenario=live

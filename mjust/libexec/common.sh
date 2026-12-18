@@ -1473,14 +1473,16 @@ update_firewall_ports() {
 wait_for_rcon() {
     local timeout="${1:-900}" elapsed=0
     local container="${JV_INSTANCE_CONTAINER:-minecraft}" unit="${JV_INSTANCE_UNIT:-minecraft.service}"
-    local properties key value loaded active sub job
+    local properties key value loaded active sub job restarts
+    local restart_baseline='' auto_restart_hits=0
     while (( elapsed < timeout )); do
         # A stopping container can still answer RCON; check the unit after the probe.
         if podman exec "${container}" rcon-cli list >/dev/null 2>&1 &&
             systemctl is-active --quiet "${unit}"; then
             return 0
         fi
-        # A queued start or automatic restart can still make progress.
+        # A queued start or automatic restart can still make progress, but a
+        # sustained auto-restart / NRestarts crash-loop must abort promptly.
         if properties="$(systemctl show --all --property=LoadState,ActiveState,SubState,Job -- "${unit}" 2>/dev/null)"; then
             loaded= active= sub= job=unknown
             while IFS='=' read -r key value; do
@@ -1491,8 +1493,28 @@ wait_for_rcon() {
                     Job) job="${value}" ;;
                 esac
             done <<< "${properties}"
-            if [[ ${loaded} == loaded && ( -z ${job} || ${job} == 0 ) &&
-                  ( ${active}:${sub} == failed:failed || ${active}:${sub} == inactive:dead ) ]]; then
+            if [[ ${loaded} == loaded ]]; then
+                if [[ ( -z ${job} || ${job} == 0 ) && ( ${active}:${sub} == failed:failed || ${active}:${sub} == inactive:dead ) ]]; then
+                    return 2
+                fi
+                case "${active}:${sub}" in
+                    activating:auto-restart|activating:auto-restart-queued|activating:failed-before-auto-restart)
+                        auto_restart_hits=$((auto_restart_hits + 1))
+                        if (( auto_restart_hits >= 3 )); then
+                            return 2
+                        fi
+                        ;;
+                    active:running)
+                        auto_restart_hits=0
+                        ;;
+                esac
+            fi
+        fi
+        restarts="$(systemctl show --property=NRestarts --value -- "${unit}" 2>/dev/null || true)"
+        if [[ ${restarts} =~ ^[0-9]+$ ]]; then
+            if [[ -z ${restart_baseline} ]] || (( restarts < restart_baseline )); then
+                restart_baseline="${restarts}"
+            elif (( restarts >= restart_baseline + 3 )); then
                 return 2
             fi
         fi

@@ -354,7 +354,9 @@ if [[ ${runtime_only} == yes ]]; then
 fi
 plugins="$(podman exec "${probe_container}" rcon-cli plugins)" || verification_failed 49
 printf 'Plugins: %s\n' "${plugins}"
-[[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
+if [[ ${BEDROCK_ENABLED} == yes || -z ${JV_INSTANCE_ID:-} ]] || ! jq -e '.runtime.omit_viaversion == true' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
+    [[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
+fi
 if [[ ${JV_NETWORK_MEMBER:-no} == yes && ${MINECRAFT_SERVER_TYPE-paper} =~ ^(paper|purpur|pufferfish|leaf)$ ]]; then
     [[ ${plugins,,} == *floodgate* && ${plugins,,} != *§cfloodgate* ]] || { echo 'ERROR: Network Floodgate could not be verified.' >&2; exit 1; }
     [[ ${plugins,,} != *geyser* ]] || { echo 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.' >&2; exit 1; }

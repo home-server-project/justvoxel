@@ -49,6 +49,8 @@ type minecraftInstanceRuntimeConfig struct {
 	BedrockOfficialDownload bool `json:"bedrock_official_download,omitempty"`
 	// A reviewed Clone exclusion also suppresses automatic content after later Version updates.
 	SwitchCloneExclusions bool   `json:"switch_clone_exclusions,omitempty"`
+	OmitViaVersion        bool   `json:"omit_viaversion,omitempty"`
+	OmitViaBackwards      bool   `json:"omit_viabackwards,omitempty"`
 	ID                    string `json:"id"`
 	JavaPort              int    `json:"java_port"`
 	Translation           string `json:"translation_sha256,omitempty"`
@@ -520,6 +522,19 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 		}
 		if c.PreserveContent || !javaServerManagedViaVersion(c.Software) {
 			source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+		} else if c.OmitViaVersion || c.OmitViaBackwards {
+			projects := make([]string, 0, 2)
+			if !c.OmitViaVersion {
+				projects = append(projects, "paper:viaversion")
+			}
+			if !c.OmitViaBackwards {
+				projects = append(projects, "paper:viabackwards")
+			}
+			if len(projects) == 0 {
+				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+			} else {
+				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "MODRINTH_PROJECTS="+strings.Join(projects, ",")+"\n")
+			}
 		}
 		f.Environment, err = instanceRuntimeTemplate([]byte(source), values)
 		if err != nil {
