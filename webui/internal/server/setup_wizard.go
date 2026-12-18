@@ -140,6 +140,7 @@ type setupWizardPageData struct {
 	CanBack                  bool
 	CanNext                  bool
 	Error                    string
+	NameError                string
 	Server                   setupServerDraft
 	Minecraft                setupMinecraftDraft
 	Storage                  setupStorageDraft
@@ -349,6 +350,7 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, setupBasePath(r), http.StatusSeeOther)
 		return
 	}
+	draft.CurrentStep = setupServerStep
 
 	serverType := strings.ToLower(strings.TrimSpace(r.FormValue("server_type")))
 	if serverType == "" {
@@ -402,7 +404,7 @@ func (a *App) setupWizardSaveServer(w http.ResponseWriter, r *http.Request) {
 			draft.Server.Complete = false
 			setupDrafts.save(a, session, draft)
 			w.WriteHeader(http.StatusBadRequest)
-			a.renderSetupWizard(w, identity, draft, csrfFromRequest(r), err.Error())
+			a.renderSetupWizardErrors(w, identity, draft, csrfFromRequest(r), "", err.Error())
 			return
 		}
 		draft.DisplayName = strings.TrimSpace(draft.DisplayName)
@@ -687,6 +689,10 @@ func (draft setupDraft) startupUnavailable() (after, boot bool) {
 }
 
 func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo, draft setupDraft, csrf, errorMessage string) {
+	a.renderSetupWizardErrors(w, identity, draft, csrf, errorMessage, "")
+}
+
+func (a *App) renderSetupWizardErrors(w http.ResponseWriter, identity api.SessionInfo, draft setupDraft, csrf, errorMessage, nameError string) {
 	if draft.SimpleState == 0 {
 		draft.SimpleState = 1
 	}
@@ -730,7 +736,7 @@ func (a *App) renderSetupWizard(w http.ResponseWriter, identity api.SessionInfo,
 		MemoryReservations: draft.MemoryReservations, MemoryRevision: draft.UpdatedAt.UnixNano(),
 		Title: ui(w, "ui.a64036d36e20"), Version: a.config.Version, ManagementAPI: a.config.ManagementAPI,
 		CSRF: csrf, Identity: identity, Started: draft.Started, CurrentStep: draft.CurrentStep,
-		Current: current, Steps: steps, Error: errorMessage,
+		Current: current, Steps: steps, Error: errorMessage, NameError: nameError,
 		Server: draft.Server, Minecraft: draft.Minecraft, Storage: draft.Storage, Backups: draft.Backups,
 		StorageBrowser: setupStorageBrowserData(draft, csrf, false), BackupBrowser: setupStorageBrowserData(draft, csrf, true),
 		MinecraftFilesystems: minecraftFilesystems, Filesystems: setupFilesystemViews(draft.Inventory), StorageDisks: storageDisks, BackupDisks: setupBackupDiskViews(draft.Inventory),
