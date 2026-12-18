@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/home-server-project/justvoxel-webui/internal/api"
 )
@@ -37,6 +38,8 @@ type phase7API struct {
 	stopConfirmation    int
 	lifecycleError      error
 	confirmations       []bool
+	startStateSequence  []string
+	pendingStartStates  []string
 }
 
 func (f *phase7API) MinecraftInstanceDeletions(context.Context, string) ([]api.RegisteredMinecraftInstance, error) {
@@ -59,6 +62,14 @@ func (f *phase7API) MinecraftInstancePlayers(_ context.Context, _, id string) (a
 	}
 	return api.InstancePlayers{ID: id, State: "offline"}, nil
 }
+func (f *phase7API) MinecraftInstanceStatus(ctx context.Context, session, id string) (api.MinecraftInstanceStatus, error) {
+	if len(f.pendingStartStates) > 0 {
+		next := f.pendingStartStates[0]
+		f.pendingStartStates = f.pendingStartStates[1:]
+		f.states[id] = api.MinecraftInstanceStatus{ID: id, State: next}
+	}
+	return f.serverInventoryTestAPI.MinecraftInstanceStatus(ctx, session, id)
+}
 func (f *phase7API) MinecraftInstanceActionConfirmed(_ context.Context, _, id, action string, confirm bool) (api.MinecraftActionResponse, error) {
 	f.actions = append(f.actions, id+":"+action)
 	f.settingsEvents = append(f.settingsEvents, action+":"+id)
@@ -68,6 +79,10 @@ func (f *phase7API) MinecraftInstanceActionConfirmed(_ context.Context, _, id, a
 	}
 	if action == "stop" && f.stopConfirmation > 0 && !confirm {
 		return api.MinecraftActionResponse{ConfirmationRequired: true, Online: f.stopConfirmation}, nil
+	}
+	if action == "start" && len(f.startStateSequence) > 0 {
+		f.pendingStartStates = append([]string(nil), f.startStateSequence...)
+		return api.MinecraftActionResponse{OK: true}, nil
 	}
 	state := "running"
 	if action == "stop" {
@@ -341,6 +356,61 @@ func TestVersionReviewAndApplyUseExactSelectedIdentity(t *testing.T) {
 	w = phase7Request(app, "POST", "/api/version/workspace/update?server=jv-family1", "csrf=csrf-token&plan_fingerprint=reviewed&policy=pinned&version=1.21.9")
 	if w.Code != 202 || !reflect.DeepEqual(f.versionCalls, []string{"jv-family1:status", "jv-family1:apply"}) || !reflect.DeepEqual(sibling, f.runtimes["jv-kids001"]) {
 		t.Fatal(w.Code, w.Body.String(), f.versionCalls)
+	}
+}
+
+type loaderVersionStatusAPI struct {
+	*phase7API
+	status api.AdminVersionStatus
+}
+
+func (l *loaderVersionStatusAPI) MinecraftInstanceVersionStatus(_ context.Context, _, _, _, _, _ string, _ ...string) (api.AdminVersionStatus, error) {
+	return l.status, nil
+}
+
+func TestSelectedVersionReviewIncludesLoaderChange(t *testing.T) {
+	app, f := phase7App(t)
+	c := f.runtimes["jv-family1"]
+	c.Software = "fabric"
+	c.Version = "26.2"
+	c.VersionPolicy = "pinned"
+	c.ImageTag = "java25"
+	c.LoaderVersion = "0.16.10"
+	f.runtimes["jv-family1"] = c
+	app.api = &loaderVersionStatusAPI{
+		phase7API: f,
+		status: api.AdminVersionStatus{
+			ServerType:            "fabric",
+			ServerSupported:       true,
+			StackState:            "updates_available",
+			UpdateAvailable:       true,
+			RuntimeUpdateRequired: true,
+			Installed:             "26.2",
+			SelectedCandidate:     "26.3",
+			LoaderVersion:         "0.16.14",
+			Policy:                "pinned",
+			ImageTag:              "java25",
+			PlanFingerprint:       "sha256:" + strings.Repeat("b", 64),
+		},
+	}
+	w := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", "csrf=csrf-token&tab=version&version_policy=pinned&version=26.3&image_tag=")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var out struct {
+		Changes []api.AdminConfigurationChange `json:"changes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	foundLoader := false
+	for _, change := range out.Changes {
+		if change.Field == "loader_version" && change.Before == "0.16.10" && change.After == "0.16.14" {
+			foundLoader = true
+		}
+	}
+	if !foundLoader {
+		t.Fatalf("expected loader_version change in review, got %#v", out.Changes)
 	}
 }
 
@@ -869,5 +939,74 @@ func TestSelectedBackupsPhysicalFilenameAndDeleteReference(t *testing.T) {
 	automatic := strings.Index(body, `class="backup-automatic-section"`)
 	if library < 0 || (destination >= 0 && !(library < destination && destination < automatic)) || automatic <= library {
 		t.Fatal("backup cards out of order")
+	}
+}
+
+func TestSelectedSettingsRestartWaitsForAsyncStart(t *testing.T) {
+	origTimeout, origPoll, origGrace := selectedRestartWaitTimeout, selectedRestartWaitPoll, selectedRestartWaitGrace
+	defer func() {
+		selectedRestartWaitTimeout, selectedRestartWaitPoll, selectedRestartWaitGrace = origTimeout, origPoll, origGrace
+	}()
+	selectedRestartWaitPoll = 5 * time.Millisecond
+	selectedRestartWaitGrace = 50 * time.Millisecond
+	selectedRestartWaitTimeout = 200 * time.Millisecond
+
+	for _, tc := range []struct {
+		name      string
+		sequence  []string
+		wantCode  int
+		wantBody  string
+		wantState string
+	}{
+		{
+			name:      "async-start-succeeds",
+			sequence:  []string{"stopped", "transitioning", "starting", "starting", "running"},
+			wantCode:  http.StatusOK,
+			wantBody:  `"restarted":true`,
+			wantState: "running",
+		},
+		{
+			name:      "failed-during-start",
+			sequence:  []string{"transitioning", "starting", "failed"},
+			wantCode:  http.StatusConflict,
+			wantBody:  "Settings were saved, but the server's running state could not be verified. Check its status.",
+			wantState: "failed",
+		},
+		{
+			name:      "stopped-after-starting",
+			sequence:  []string{"starting", "stopped"},
+			wantCode:  http.StatusConflict,
+			wantBody:  "Settings were saved, but the server's running state could not be verified. Check its status.",
+			wantState: "stopped",
+		},
+		{
+			name:      "start-timeout",
+			sequence:  []string{"starting"},
+			wantCode:  http.StatusConflict,
+			wantBody:  "Settings were saved, but the server's running state could not be verified. Check its status.",
+			wantState: "starting",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, f := phase7App(t)
+			f.states["jv-family1"] = api.MinecraftInstanceStatus{ID: "jv-family1", State: "running"}
+			f.playerSnapshot = &api.InstancePlayers{ID: "jv-family1", State: "online", Online: 0}
+			f.startStateSequence = tc.sequence
+			body := "csrf=csrf-token&tab=memory&java_memory=5G&container_memory=7G"
+			w := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", body)
+			var plan struct {
+				Review string `json:"review"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Review == "" {
+				t.Fatal("plan failed", w.Code, w.Body.String())
+			}
+			w = phase7Request(app, "POST", "/api/minecraft/workspace/settings/apply?server=jv-family1", body+"&review="+plan.Review)
+			if w.Code != tc.wantCode || !strings.Contains(w.Body.String(), tc.wantBody) || f.states["jv-family1"].State != tc.wantState {
+				t.Fatalf("code=%d body=%s state=%s", w.Code, w.Body.String(), f.states["jv-family1"].State)
+			}
+			if tc.wantCode == http.StatusOK && !strings.Contains(w.Body.String(), `"applied":true`) {
+				t.Fatalf("expected applied=true in %s", w.Body.String())
+			}
+		})
 	}
 }

@@ -166,6 +166,22 @@ func main() {
 			fatal("The staged update could not be prepared. Reboot was cancelled: %v", err)
 		}
 
+	case "translation-failed", "translation-verify":
+		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
+			fatal("invalid translation request")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+		defer cancel()
+		if args[0] == "translation-failed" {
+			if err := instanceRuntimes.failedTranslation(ctx, args[1]); err != nil {
+				fatal("Translation recovery required")
+			}
+		} else {
+			record, err := instanceRuntimes.readRuntimeConfig(args[1])
+			if err != nil || record.Runtime.Translation == "" || instanceRuntimes.verifyTranslation(record) != nil {
+				fatal("Invalid translation commitment")
+			}
+		}
 	case "instance-bedrock-start-pre":
 		if os.Geteuid() != 0 || len(args) != 2 || !instanceIDPattern.MatchString(args[1]) {
 			fatal("invalid Bedrock startup repair request")
@@ -175,7 +191,7 @@ func main() {
 		if err := instanceRuntimes.repairBedrockAtStartPre(ctx, args[1]); err != nil {
 			fatal("Bedrock startup repair: %v", err)
 		}
-	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
+	case "instance-version-publish", "instance-version-preference-publish", "instance-version-migration-preflight", "instance-version-migration-rollback", "instance-version-backup", "instance-container-publish", "instance-switch-content-verify", "instance-bedrock-repair-stopped", "instance-bedrock-verify-running":
 		if err := instanceVersionCommand(context.Background(), args); err != nil {
 			if args[0] == "instance-container-publish" {
 				traceInheritedOperationMessage(err.Error())

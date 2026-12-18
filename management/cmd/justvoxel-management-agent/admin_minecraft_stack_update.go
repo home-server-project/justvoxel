@@ -191,7 +191,7 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		instanceRuntimeError(w, err, id)
 		return
 	}
-	if software := record.Runtime.Software; !javaServerPaperFamily(software) && software != "vanilla" && software != "spigot" && software != "bedrock" {
+	if software := record.Runtime.Software; !javaServerPaperFamily(software) && software != "vanilla" && software != "spigot" && software != "bedrock" && !javaServerModLoader(software) {
 		writeError(w, http.StatusConflict, "Server updates for this software require separate compatibility support")
 		return
 	}
@@ -213,7 +213,11 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, "Server update tracking is unavailable")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if record.Runtime.BedrockEnabled && (record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if request.ServerType != "" && !validSetupServerType(request.ServerType) {
 		writeError(w, http.StatusBadRequest, "Invalid server type")
@@ -272,7 +276,7 @@ func (s *server) adminMinecraftStackUpdate(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "Server updates changed; review again")
 		return
 	}
-	request.PreferenceOnly = record.Runtime.Software == "spigot" && !plan.RuntimeUpdateRequired &&
+	request.PreferenceOnly = (record.Runtime.Software == "spigot" || javaServerModLoader(record.Runtime.Software)) && !plan.RuntimeUpdateRequired &&
 		(request.ImageTag == "" || request.ImageTag == record.Runtime.ImageTag)
 	if request.NativeBedrock && plan.RuntimeUpdateRequired && !request.ConfirmPlayers {
 		state, err := instanceRuntimes.observe(ctx, id)

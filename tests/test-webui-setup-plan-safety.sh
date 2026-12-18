@@ -89,8 +89,12 @@ if grep -Fq 'bedrock_enabled=false' "${helper}"; then
     echo 'Setup planner must not silently turn off Bedrock.' >&2
     exit 1
 fi
-grep -Fq 'jv_managed_crossplay_compatible "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}"' "${helper}"
+grep -Fq 'jv_managed_crossplay_check "${MINECRAFT_SERVER_TYPE}" "${version}" "${MINECRAFT_LOADER_VERSION}" "${geyser_supported_version}"' "${helper}"
 grep -Fq 'bedrock_version_unsupported' "${helper}"
+grep -F -A1 'crossplay_mod_artifacts_unverified|crossplay_mod_request_timeout)' "${helper}" |
+    grep -Eq 'json_error .* upstream_unavailable ;;'
+grep -F -A1 'crossplay_mod_unsupported)' "${helper}" |
+    grep -Eq 'json_error .* bedrock_version_unsupported ;;'
 
 # shellcheck disable=SC1091
 source "${repo_root}/mjust/libexec/storage-common-base.sh"

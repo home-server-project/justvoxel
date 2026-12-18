@@ -52,12 +52,7 @@ func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name, s
 	setupInstanceMarker = filepath.Join(t.TempDir(), "setup-in-progress")
 	t.Cleanup(func() { instanceRuntimes = old; setupPolicyRoot = oldPolicy; setupInstanceMarker = oldMarker })
 	if existing {
-		if err := os.Mkdir(setupPolicyRoot, 0750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(setupPolicyRoot, 0750); err != nil {
-			t.Fatal(err)
-		}
+		mkdirSetupPolicyRoot(t, 0750)
 		if dir, err := f.backend.privateDirectory(setupPolicyRoot, false); err == nil {
 			dir.Close()
 			t.Fatal("private runtime validator accepted shared directory")
@@ -75,6 +70,23 @@ func testFreshSetupCreatesOneNormalInstance(t *testing.T, existing bool, name, s
 		if err != nil || !response.OK {
 			t.Fatal(action, response, err)
 		}
+		if action == "validate" && !existing {
+			if _, err := os.Lstat(setupPolicyRoot); !os.IsNotExist(err) {
+				t.Fatal("validation created a missing policy directory", err)
+			}
+		}
+	}
+	policyInfo, err := os.Lstat(setupPolicyRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existing {
+		stat, ok := infoSysStat(policyInfo)
+		if !ok || int(stat.Uid) != f.backend.store.uid || int(stat.Gid) != os.Getegid() || policyInfo.Mode() != os.ModeDir|0750 {
+			t.Fatal("shared policy directory ownership or permissions changed")
+		}
+	} else if !policyInfo.IsDir() || !f.backend.store.private(policyInfo, 0700) {
+		t.Fatal("new policy directory was not created with private ownership and permissions")
 	}
 	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
 	if err != nil {
@@ -226,45 +238,85 @@ func TestSetupPolicyPublicationAndBoundedRollback(t *testing.T) {
 }
 
 func TestSetupRejectsUnsafePolicyRootAndPreservesUnexpectedFiles(t *testing.T) {
-	for _, mode := range []string{"symlink", "unsafe", "wrong-owner", "changed-file"} {
-		t.Run(mode, func(t *testing.T) {
+	cases := []struct {
+		name string
+		mode os.FileMode
+	}{
+		{name: "symlink"}, {name: "symlink-parent"}, {name: "wrong-owner"},
+		{name: "wrong-group"}, {name: "wrong-private-group"}, {name: "changed-file"},
+		{name: "unsafe", mode: 0770}, {name: "other-read", mode: 0754}, {name: "other-write", mode: 0752},
+		{name: "other-execute", mode: 0751}, {name: "group-read-only", mode: 0740},
+		{name: "setuid", mode: 0750 | os.ModeSetuid}, {name: "setgid", mode: 0750 | os.ModeSetgid},
+		{name: "sticky", mode: 0750 | os.ModeSticky},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newInstanceActivationFixture(t)
 			old, oldRoot := instanceRuntimes, setupPolicyRoot
 			instanceRuntimes = f.backend
 			setupPolicyRoot = filepath.Join(t.TempDir(), "justvoxel")
 			t.Cleanup(func() { instanceRuntimes = old; setupPolicyRoot = oldRoot })
 			r := setupRuntimeTransactionRequest{InstanceOnly: true, OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint}
-			switch mode {
+			switch tc.name {
 			case "symlink":
 				if err := os.Symlink(t.TempDir(), setupPolicyRoot); err != nil {
 					t.Fatal(err)
 				}
+			case "symlink-parent":
+				target := t.TempDir()
+				if err := os.Mkdir(filepath.Join(target, "policy"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, setupPolicyRoot); err != nil {
+					t.Fatal(err)
+				}
+				setupPolicyRoot = filepath.Join(setupPolicyRoot, "policy")
 			case "wrong-owner":
-				if err := os.Mkdir(setupPolicyRoot, 0750); err != nil {
-					t.Fatal(err)
-				}
+				mkdirSetupPolicyRoot(t, 0750)
 				f.backend.store.uid++
-				// Check directly so a later failure writing evidence cannot mask acceptance.
-				if dir, err := f.backend.setupPolicyDirectory(false, false); err == nil {
-					dir.Close()
-					t.Fatal("wrong policy root owner accepted")
-				}
-			case "unsafe":
-				if err := os.Mkdir(setupPolicyRoot, 0777); err != nil {
+			case "wrong-group":
+				groups, err := os.Getgroups()
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Chmod(setupPolicyRoot, 0770); err != nil {
+				gid := os.Getegid()
+				for _, group := range groups {
+					if group != gid {
+						gid = group
+						break
+					}
+				}
+				if gid == os.Getegid() {
+					t.Skip("a supplementary group is needed to exercise a different group without privileges")
+				}
+				mkdirSetupPolicyRoot(t, 0750)
+				if err := os.Chown(setupPolicyRoot, -1, gid); err != nil {
 					t.Fatal(err)
 				}
+			case "wrong-private-group":
+				mkdirSetupPolicyRoot(t, 0700)
+				f.backend.store.gid++
+			case "changed-file":
+			default:
+				mkdirSetupPolicyRoot(t, tc.mode)
 			}
-			_, err := runSetupInstanceAction(context.Background(), "validate", r)
-			if mode != "changed-file" {
-				if err == nil {
-					t.Fatal("unsafe root accepted")
+			if tc.name != "changed-file" {
+				// Check directly so a later failure writing evidence cannot mask acceptance.
+				for _, create := range []bool{false, true} {
+					if dir, err := f.backend.setupPolicyDirectory(create); err == nil {
+						dir.Close()
+						t.Fatal("unsafe policy root accepted", create)
+					}
+				}
+				for _, add := range []bool{false, true} {
+					r.AddServer = add
+					if _, err := runSetupInstanceAction(context.Background(), "validate", r); err == nil {
+						t.Fatal("unsafe root accepted", add)
+					}
 				}
 				return
 			}
-			if err != nil {
+			if _, err := runSetupInstanceAction(context.Background(), "validate", r); err != nil {
 				t.Fatal(err)
 			}
 			dir, err := f.backend.privateDirectory(setupPolicyRoot, true)
@@ -284,6 +336,20 @@ func TestSetupRejectsUnsafePolicyRootAndPreservesUnexpectedFiles(t *testing.T) {
 				t.Fatal(raw, err)
 			}
 		})
+	}
+}
+
+func mkdirSetupPolicyRoot(t *testing.T, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(setupPolicyRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(setupPolicyRoot, mode); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(setupPolicyRoot)
+	if err != nil || info.Mode() != os.ModeDir|mode {
+		t.Fatal("policy root fixture has unexpected permissions", mode, err)
 	}
 }
 
@@ -419,7 +485,7 @@ func TestSetupSlowStartReachesNormalCommit(t *testing.T) {
 }
 
 func TestSetupStartupFailsClosed(t *testing.T) {
-	for _, mode := range []string{"failed", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap"} {
+	for _, mode := range []string{"failed", "restart-pending", "timeout", "cancelled", "stopping", "configured", "stopped-after-starting", "submission-gap", "queued-dependency"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInstanceActivationFixture(t)
 			id := f.configs[0].ID
@@ -431,6 +497,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			defer cancel()
 			f.states[id] = "activating"
 			pauses := 0
+			queued := mode == "queued-dependency"
 			if mode == "failed" {
 				f.states[id] = "failed"
 			}
@@ -443,6 +510,20 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if mode == "submission-gap" {
 				f.states[id] = "inactive"
 			}
+			if mode == "queued-dependency" || mode == "restart-pending" {
+				base := f.backend.command
+				f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+					if command == "systemctl" && len(args) > 1 && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service" {
+						if mode == "restart-pending" {
+							return []byte("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nJob=19\n"), nil
+						}
+						if queued {
+							return []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=17\n"), nil
+						}
+					}
+					return base(ctx, command, args...)
+				}
+			}
 			f.backend.pause = func(context.Context, time.Duration) error {
 				pauses++
 				switch mode {
@@ -454,7 +535,8 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 					return ctx.Err()
 				case "stopped-after-starting":
 					f.states[id] = "inactive"
-				case "submission-gap":
+				case "submission-gap", "queued-dependency":
+					queued = false
 					f.states[id] = "active"
 					f.containers[id] = "running"
 				default:
@@ -463,7 +545,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 				return nil
 			}
 			err := f.backend.waitSetupInstanceRunning(ctx, id)
-			if mode == "submission-gap" {
+			if mode == "submission-gap" || mode == "queued-dependency" {
 				if err != nil || pauses != 1 {
 					t.Fatal(err, pauses)
 				}
@@ -473,7 +555,7 @@ func TestSetupStartupFailsClosed(t *testing.T) {
 			if !errors.As(err, &safe) {
 				t.Fatal("missing safe failure", err)
 			}
-			if mode == "failed" && pauses != 0 {
+			if (mode == "failed" || mode == "restart-pending") && pauses != 0 {
 				t.Fatal("failed startup did not fail promptly")
 			}
 		})
@@ -651,21 +733,46 @@ func TestExplicitSetupRecoveryStopsTrackedInstanceBeforeActivationRecovery(t *te
 }
 
 func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testing.T) {
-	f := newInstanceActivationFixture(t)
-	setupProvisionalTestHelpers(t, f)
-	f.activateBoth()
-	b := f.backend
-	old, oldPolicy, oldMarker := instanceRuntimes, setupPolicyRoot, setupInstanceMarker
-	instanceRuntimes = b
-	setupPolicyRoot = filepath.Join(filepath.Dir(b.root), "policy")
-	setupInstanceMarker = filepath.Join(filepath.Dir(b.root), "setup-in-progress")
-	t.Cleanup(func() { instanceRuntimes, setupPolicyRoot, setupInstanceMarker = old, oldPolicy, oldMarker })
-	if err := os.Mkdir(setupPolicyRoot, 0700); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		mode     os.FileMode
+		rollback bool
+	}{
+		{name: "private", mode: 0700},
+		{name: "shared", mode: 0750},
+		{name: "shared-rollback", mode: 0750, rollback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAdditionalSetupManualPlacement(t, tc.mode, tc.rollback)
+		})
 	}
-	policy := filepath.Join(setupPolicyRoot, "justvoxel.conf")
-	if err := os.WriteFile(policy, []byte("existing appliance defaults\n"), 0600); err != nil {
-		t.Fatal(err)
+}
+
+func testAdditionalSetupManualPlacement(t *testing.T, mode os.FileMode, rollback bool) {
+	t.Helper()
+	f, r := newProvisionalSetupFixture(t, true)
+	b := f.backend
+	mkdirSetupPolicyRoot(t, mode)
+	preserved := map[string][]byte{}
+	policyPaths := []string{setupPolicyRoot}
+	for name, contents := range map[string]string{
+		"justvoxel.conf":       "existing appliance defaults\n",
+		"minecraft-backup.env": "existing backup defaults\n",
+	} {
+		path := filepath.Join(setupPolicyRoot, name)
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		preserved[path] = []byte(contents)
+		policyPaths = append(policyPaths, path)
+	}
+	policyInfo := map[string]os.FileInfo{}
+	for _, path := range policyPaths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policyInfo[path] = info
 	}
 	// Separate filesystem roots are represented by explicit mount identities; no
 	// test command may mount/unmount or operate on another Minecraft runtime.
@@ -676,16 +783,19 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 			t.Fatal(err)
 		}
 	}
-	preserved := map[string][]byte{}
+	active := f.configs[0].ID
+	f.states[active], f.containers[active] = "active", "running"
+	siblingRuntime := map[string][2]string{}
 	usedPorts := map[int]bool{}
 	for _, c := range f.configs {
+		siblingRuntime[c.ID] = [2]string{f.states[c.ID], f.containers[c.ID]}
 		usedPorts[c.JavaPort] = true
 		dir, env, q := b.paths(c.ID)
 		world := filepath.Join(instanceStorageFor(f.snapshot, c.ID).DataPath, "world")
 		if err := os.WriteFile(world, []byte("sibling world"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range []string{filepath.Join(b.store.directory, c.ID+".json"), filepath.Join(dir, "config.json"), env, q, world, policy} {
+		for _, path := range []string{filepath.Join(b.store.directory, c.ID+".json"), filepath.Join(b.store.directory, "names", c.ID+".json"), filepath.Join(dir, "config.json"), env, q, world} {
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -700,23 +810,20 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 	if usedPorts[javaPort] {
 		t.Fatal("could not allocate a Java port distinct from sibling ports after 10 attempts")
 	}
-	r := setupRuntimeTransactionRequest{InstanceOnly: true, AddServer: true, StartOnBoot: false, SchemaVersion: "v1", OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint,
-		Server:    setupRuntimeServer{DisplayName: "New storage server", MOTD: "New server", MaxPlayers: 20, Timezone: "UTC"},
-		Minecraft: setupRuntimeMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: javaPort, BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
-		Storage:   setupRuntimeStorage{Type: "partition", Path: filepath.Join(dataRoot, "minecraft"), MountPoint: dataRoot, ExpectedUUID: "selected-data-uuid", ExpectedSource: "/dev/selected-data"},
-		Backups:   setupRuntimeBackups{Type: "nfs", Path: backupRoot, MountPoint: backupRoot, ExpectedSource: "nas:/selected", Keep: 7, Schedule: "*-*-* 06:00:00"}}
+	r.Server = setupRuntimeServer{DisplayName: "New storage server", MOTD: "New server", MaxPlayers: 20, Timezone: "UTC"}
+	r.Minecraft.JavaPort, r.Minecraft.BedrockPort = javaPort, 19132
+	r.Storage = setupRuntimeStorage{Type: "partition", Path: filepath.Join(dataRoot, "minecraft"), MountPoint: dataRoot, ExpectedUUID: "selected-data-uuid", ExpectedSource: "/dev/selected-data"}
+	r.Backups = setupRuntimeBackups{Type: "nfs", Path: backupRoot, MountPoint: backupRoot, ExpectedSource: "nas:/selected", Keep: 7, Schedule: "*-*-* 06:00:00"}
 	f.calls = nil
-	for _, action := range []string{"validate", "apply", "verify"} {
-		out, err := runSetupInstanceAction(context.Background(), action, r)
-		if err != nil || !out.OK {
-			t.Fatal(action, out, err)
-		}
+	e := setupActions(t, r, "validate", "apply", "verify")
+	if e.HadPolicyRoot == nil || !*e.HadPolicyRoot || len(e.Policy) != 0 || e.Publication == nil || e.Publication.Stage != "verified" {
+		t.Fatal("Add Server did not verify the provisional runtime while preserving existing policy")
 	}
-	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
-	if err != nil {
-		t.Fatal(err)
+	id := e.Record.Runtime.ID
+	if _, err := b.readRecord(id); !errors.Is(err, errInstanceNotFound) {
+		t.Fatal("instance became visible before commit", err)
 	}
-	record, err := b.readRuntimeConfig(e.Record.Runtime.ID)
+	record, err := b.readRuntimeConfig(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,15 +836,116 @@ func TestAdditionalSetupPersistsManualPlacementWithoutChangingSiblings(t *testin
 	if !record.Runtime.Whitelist || !record.Runtime.EnforceWhitelist {
 		t.Fatal("Add Server did not preserve secure whitelist defaults")
 	}
+	if rollback {
+		e = setupActions(t, r, "rollback", "rollback")
+		if !e.RolledBack || e.Publication.Stage != "rolled_back" {
+			t.Fatal("Add Server rollback did not complete")
+		}
+		dir, env, q := b.paths(id)
+		for _, path := range []string{dir, env, q, filepath.Dir(record.Storage.DataPath), setupInstanceMarker} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatal("provisional artifact survived rollback", path, err)
+			}
+		}
+		if _, err := b.readRecord(id); !errors.Is(err, errInstanceNotFound) {
+			t.Fatal("rolled-back instance appeared in the registry", err)
+		}
+	} else {
+		e = setupActions(t, r, "commit")
+		if e.Publication.Stage != "finalized" {
+			t.Fatal("Add Server publication did not complete")
+		}
+		if published, err := b.readRecord(id); err != nil || !reflect.DeepEqual(published, record) {
+			t.Fatal("provisional runtime was not published as verified", err)
+		}
+	}
 	for path, want := range preserved {
 		got, err := os.ReadFile(path)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatal("sibling or defaults changed", path, err)
 		}
 	}
+	for path, before := range policyInfo {
+		after, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldStat, oldOK := infoSysStat(before)
+		newStat, newOK := infoSysStat(after)
+		if !oldOK || !newOK || !os.SameFile(before, after) || before.Mode() != after.Mode() ||
+			oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid || oldStat.Mtim != newStat.Mtim || oldStat.Ctim != newStat.Ctim {
+			t.Fatal("existing policy metadata changed", path)
+		}
+	}
+	for id, want := range siblingRuntime {
+		if f.states[id] != want[0] || f.containers[id] != want[1] {
+			t.Fatal("sibling runtime changed", id)
+		}
+	}
 	for _, call := range f.calls {
 		if strings.Contains(call, "umount") || strings.Contains(call, "systemctl start") || strings.Contains(call, "systemctl stop") || strings.Contains(call, "systemctl restart") {
 			t.Fatal("creation disrupted runtime or topology", call)
 		}
+	}
+}
+
+func TestFreshSetupExplicitStartOnBootFalsePersistsFalse(t *testing.T) {
+	f := newInstanceActivationFixture(t)
+	setupProvisionalTestHelpers(t, f)
+	f.backend.store = testMinecraftInstances(t)
+	registry, err := f.backend.store.openDirectory(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.Close()
+	for _, c := range f.configs {
+		dir, _, _ := f.backend.paths(c.ID)
+		if err = os.Remove(filepath.Join(dir, "config.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, oldPolicy, oldMarker := instanceRuntimes, setupPolicyRoot, setupInstanceMarker
+	instanceRuntimes = f.backend
+	setupPolicyRoot = filepath.Join(filepath.Dir(f.backend.root), "justvoxel")
+	setupInstanceMarker = filepath.Join(t.TempDir(), "setup-in-progress")
+	t.Cleanup(func() { instanceRuntimes = old; setupPolicyRoot = oldPolicy; setupInstanceMarker = oldMarker })
+
+	plan := &adminSetupNormalizedPlan{
+		AddServer: false, StartOnBoot: false, StartAfterSetup: false,
+		Server:    adminSetupPlanServer{DisplayName: "First server", MOTD: "First", MaxPlayers: 10},
+		Minecraft: adminSetupPlanMinecraft{ServerType: "paper", GameMode: "survival", JavaMemory: "1G", ContainerMemory: "2G", JavaPort: instanceTestPort(t), BedrockPort: 19132, ImageTag: "stable", VersionPolicy: "pinned", Version: "1.21.4", MinecraftUID: 1000, MinecraftGID: 1000},
+		Storage:   adminSetupPlanStorage{Type: "system", Path: filepath.Join(f.snapshot.StorageRoot, "minecraft")},
+		Backups:   adminSetupPlanBackups{Type: "system", Path: f.snapshot.BackupPath, Keep: 7, Schedule: "*-*-* 04:30:00"},
+	}
+	r, err := setupRuntimeRequestForOperation(operationJournal{OperationType: operationTypeSetup, OperationID: "12345678-1234-4123-8123-123456789abc", PlanFingerprint: testSetupFingerprint}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.StartOnBootExplicit || r.StartOnBoot || r.AddServer {
+		t.Fatalf("unexpected runtime request startup flags: %+v", r)
+	}
+	for _, action := range []string{"validate", "apply"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"verify", "commit"} {
+		if response, err := runSetupInstanceAction(context.Background(), action, r); err != nil || !response.OK {
+			t.Fatal(action, response, err)
+		}
+	}
+	record, err := f.backend.readRecord(e.Record.Runtime.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Runtime.StartOnBoot {
+		t.Fatal("first-run explicit StartOnBoot=false was overridden to true")
 	}
 }

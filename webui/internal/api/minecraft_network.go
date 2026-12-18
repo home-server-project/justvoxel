@@ -20,12 +20,14 @@ type MinecraftNetworkPlayer struct {
 	Platform string `json:"platform"`
 }
 type MinecraftNetworkServer struct {
-	CompatibilityStatus string `json:"compatibility_status"`
-	CompatibilityReason string `json:"compatibility_reason"`
-	ID                  string `json:"id"`
-	Software            string `json:"software"`
-	Eligible            bool   `json:"eligible"`
-	State               string `json:"state"`
+	CompatibilityStatus              string `json:"compatibility_status"`
+	CompatibilityReason              string `json:"compatibility_reason"`
+	InstalledMinecraftVersion        string `json:"installed_minecraft_version,omitempty"`
+	LatestAdvertisedMinecraftVersion string `json:"latest_advertised_minecraft_version,omitempty"`
+	ID                               string `json:"id"`
+	Software                         string `json:"software"`
+	Eligible                         bool   `json:"eligible"`
+	State                            string `json:"state"`
 }
 type MinecraftNetworkStatus struct {
 	RuntimeReady      bool                     `json:"runtime_ready"`

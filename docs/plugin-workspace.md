@@ -31,12 +31,20 @@ any exact CurseForge JARs supplied by the user. Both paths verify size and SHA-1
 CurseForge files. CurseForge CDN redirects stay within the validated HTTPS
 `forgecdn.net` domain.
 
-Dependency handling applies to Fabric, NeoForge, Forge, and Quilt. Dependencies
-already supplied by another verified JustVoxel runtime component are reused
-rather than duplicated, with provider compatibility and exact local ownership
-rechecked before changes and after startup. Manual/unmanaged JARs are never
-silently adopted as dependency ownership; conflicting or unverifiable identities
-block Review.
+Review checks for compatible required dependencies already active on the selected
+server, including releases installed from a different provider. For mods it
+checks loader mod IDs. For Bukkit-family plugins it checks the plugin descriptor
+name and main class where applicable. Pinned dependencies require exact release
+evidence. An unpinned dependency can reuse a different artifact when verified
+ownership, descriptor version, and server compatibility establish the match.
+
+The dependency appears as already satisfied in Review. Plugins-managed
+dependencies keep their original ownership and gain a relationship to the
+content that requires them. Verified JustVoxel runtime components keep their
+runtime ownership. An unmanaged JAR can satisfy a dependency when its exact
+artifact is verified against the provider, and remains unmanaged. The installer
+rechecks reused files before changes and after startup. It never replaces them
+or removes them during rollback.
 
 Verified Plugins-managed mods support Remove only. Enable/Disable remain
 plugin-only; mod updates are not available yet. Manual/unmanaged and JustVoxel
@@ -724,11 +732,70 @@ validation. Names, descriptions and loader tags do not trigger this special
 case. PlayerDataSync has no special rejection, and Purpur compatibility and
 active-plugin verification remain unchanged.
 
+### Batch installation in Plugins & Mods
+
+Open **Batch (N)** in Discover to start selecting projects or review the queue.
+You can also add an exact release from its installation details. Search,
+pagination and provider changes keep your selections. Switching servers clears
+the queue after confirmation. Selections stay in the current browser page
+until you submit them. Releases that require a manual CurseForge JAR upload use
+the individual installation dialog.
+
+Review shows each selected release and its eligibility. Confirm sequential
+maintenance and acknowledge interruptions if players are online before applying.
+A refresh reconnects to active batch progress. The final report shows each
+project's outcome and can open the exact operation in **System → Logs → Plugins**.
+If an installation needs recovery, open its existing recovery actions from the
+batch report. After recovery the report refreshes and remaining projects stay
+unattempted.
+
+### Batch installation Management API
+
+The administrator-only backend accepts up to ten ordered selections for one
+immutable Minecraft instance. These routes are relative to
+`/v1/minecraft/instances/{id}/plugins/batch-install`.
+
+- `POST /review` takes `selections`, an array of objects with `source`
+  (Modrinth, Hangar, or CurseForge), `project_id`, `version_id`, and `target`
+  (`plugins` or `mods`). It returns the reviewed items, player confirmation
+  status, and a `review_id` valid for 15 minutes. The same provider project can
+  appear only once.
+- `POST /apply` takes `review_id`, `confirm_sequential_maintenance`, and
+  `confirm_players`. Sequential maintenance requires explicit confirmation.
+  If players are online, player confirmation covers interruptions throughout
+  the batch. Apply returns 202 with the operation. Reusing a consumed review ID
+  returns the existing operation for that instance.
+- `GET /{operation}` returns the operation and its `batch` report, including the
+  current item, selected releases, outcomes, counts, and associated installation
+  operation IDs. Project order is the order of the reviewed selections.
+  Items can include a sanitized `project_name` and `version_number`. Exact IDs
+  identify items in reports and provide display fallbacks for older journals.
+
+The Agent resolves each exact release against the current instance and runs
+the individual installation lifecycle for each project needing it. Verified
+installations remain in place after another project fails. An exact managed
+release that already satisfies the selection is reported as installed without
+another backup or restart. A CurseForge release that needs a manual JAR upload
+is skipped and can be installed through the individual upload workflow.
+
+Batch outcomes are `completed_successfully`, `completed_with_errors` (including
+skipped projects), `halted`, and `interrupted`. A startup failure confirmed
+during runtime verification is reported against the current project. The Agent
+continues with the next project after verifying rollback and restoration of the
+original running or stopped state. An unverified child installation
+keeps the existing Plugins recovery actions available and stops the queue.
+After an Agent restart, the batch report retains durable outcomes and the queue
+ends. If saving a finished batch's parent report fails temporarily, the Agent
+retries finalization from the existing operation state while holding maintenance
+exclusion. Reconciliation preserves durable child outcomes and leaves the
+remaining queue unattempted. Minecraft runtime health checks do not establish
+individual mod behavior.
+
 ### Plugins diagnostics
 
 **System → Logs → Plugins** lists, reads and downloads the private Agent log for
-`plugin_install`, `plugin_enable`, `plugin_disable`, `plugin_remove` and
-`plugin_addon_install`.
+`plugin_install`, `plugin_batch_install`, `plugin_enable`, `plugin_disable`,
+`plugin_remove` and `plugin_addon_install`.
 `plugins-logs` uses the same private protections as other operation logs.
 Operation journals provide real stage/status history. Failed final startup
 verification adds only a small sanitized excerpt from the bounded final

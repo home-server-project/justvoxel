@@ -15,20 +15,24 @@ import (
 type reviewedMigrationInstanceKey struct{}
 
 type reviewedMigrationInstance struct {
-	id        string
-	preflight bool
+	id                string
+	preflight         bool
+	transaction       string
+	crossplayVerified bool
 }
 
 type instanceVersionKey struct{}
 type instanceVersionSelectionKey struct{}
 type instanceSaveVersionPreferenceKey struct{}
+type reviewedModLoaderVersionKey struct{}
+type restoreTranslationKey struct{}
 
 func validPreferredVersionPolicy(_ string, policy string) bool {
 	return policy == "" || policy == "recommended" || policy == "latest" || policy == "pinned"
 }
 
 func canApplyVersionPreference(software string) bool {
-	return javaServerPaperFamily(software) || software == "vanilla" || software == "spigot" || software == "bedrock"
+	return javaServerPaperFamily(software) || software == "vanilla" || software == "spigot" || software == "bedrock" || javaServerModLoader(software)
 }
 
 var (
@@ -125,6 +129,12 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "instance-version-migration-rollback" {
+		if len(args) != 3 {
+			return errInstanceID
+		}
+		return b.rollbackMigrationPublication(ctx, previous, args[2])
+	}
 	if args[0] == "instance-version-preference-publish" {
 		if len(args) != 6 {
 			return errInstanceID
@@ -169,7 +179,9 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		if !javaServerAllowsSwitch(previous.Runtime.Software, args[2]) {
 			return instanceRuntimeFailure("Software conversion requires a separate supported operation.")
 		}
-		if !migration && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" && (args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
+		if !migration && !javaServerPaperFamily(previous.Runtime.Software) && previous.Runtime.Software != "vanilla" &&
+			!(javaServerModLoader(previous.Runtime.Software) && args[2] == previous.Runtime.Software) &&
+			(args[2] != previous.Runtime.Software || args[4] != previous.Runtime.Version || args[5] != previous.Runtime.VersionPolicy) {
 			return instanceRuntimeFailure("Version updates for this server software require separate compatibility support.")
 		}
 		snapshot, _, _, err := b.snapshot(ctx)
@@ -189,7 +201,25 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 			if args[2] != previous.Runtime.Software || args[3] != previous.Runtime.ImageTag || args[6] != previous.Runtime.ImageDigest || args[5] != "pinned" || next.Runtime.VersionPolicy != "pinned" || args[4] != next.Runtime.Version {
 				return errInstanceRecovery
 			}
-			ctx = context.WithValue(ctx, reviewedMigrationInstanceKey{}, reviewedMigrationInstance{id: id, preflight: preflight})
+			review := reviewedMigrationInstance{id: id, preflight: preflight, transaction: args[8]}
+			if !next.Runtime.PreserveContent &&
+				(next.Runtime.Software == "fabric" || next.Runtime.Software == "neoforge") {
+				dataPath := next.Storage.DataPath
+				mode := "native-live-verify"
+				if preflight {
+					mode = "native-verify"
+					dataPath = filepath.Join(review.transaction, "staged-server")
+				}
+				dir, _, _ := b.paths(id)
+				verifiedTranslation, err := b.command(ctx, "/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership",
+					mode, next.Runtime.Software, dataPath, filepath.Join(dir, "crossplay-mods.json"),
+					review.transaction, next.Runtime.Version, next.Runtime.LoaderVersion, strconv.FormatBool(next.Runtime.BedrockEnabled))
+				if err != nil || strings.TrimSpace(string(verifiedTranslation)) != next.Runtime.Translation {
+					return instanceRuntimeFailure("The reviewed native cross-play artifacts could not be verified.")
+				}
+				review.crossplayVerified = true
+			}
+			ctx = context.WithValue(ctx, reviewedMigrationInstanceKey{}, review)
 		} else {
 			next.Runtime.PreserveContent = previous.Runtime.SwitchCloneExclusions || os.Getenv("JUSTVOXEL_SWITCH_PRESERVE_CONTENT") == "yes"
 		}
@@ -207,6 +237,23 @@ func instanceVersionCommand(ctx context.Context, args []string) error {
 		next.Runtime.Version = args[4]
 		next.Runtime.VersionPolicy = args[5]
 		next.Runtime.ImageDigest = args[6]
+		if !migration && javaServerModLoader(args[2]) {
+			loader := strings.TrimSpace(os.Getenv("JUSTVOXEL_PUBLISH_LOADER_VERSION"))
+			if loader == "" && args[4] == previous.Runtime.Version {
+				loader = previous.Runtime.LoaderVersion
+			}
+			if loader == "" {
+				return errInstanceRecovery
+			}
+			next.Runtime.LoaderVersion = loader
+			ctx = context.WithValue(ctx, reviewedModLoaderVersionKey{}, true)
+			if restore := strings.TrimSpace(os.Getenv("JUSTVOXEL_PUBLISH_RESTORE_TRANSLATION")); restore != "" {
+				if restore != "native" && !instanceSHA256Pattern.MatchString(restore) {
+					return errInstanceRecovery
+				}
+				ctx = context.WithValue(ctx, restoreTranslationKey{}, restore)
+			}
+		}
 		if previous.Runtime.Version != next.Runtime.Version || previous.Runtime.Software != next.Runtime.Software {
 			next.Runtime.SwitchLeafBuild, next.Runtime.SwitchPublisherBuild = "", ""
 			channel, err := b.command(ctx, instanceRuntimeHelper, "channel", next.Runtime.Software, next.Runtime.Version, next.Runtime.VersionPolicy)
@@ -302,6 +349,10 @@ func (b *instanceRuntimeBackend) publishContainerImage(ctx context.Context, id, 
 
 // instanceMaintenanceColdBackup leaves only the selected instance stopped for maintenance.
 func instanceMaintenanceColdBackup(ctx context.Context, id string) error {
+	return instanceMaintenanceColdBackupWithConfirmation(ctx, id, true, false)
+}
+
+func instanceMaintenanceColdBackupWithConfirmation(ctx context.Context, id string, confirmPlayers, acceptInactiveFailure bool) error {
 	if !instanceIDPattern.MatchString(id) {
 		return errInstanceID
 	}
@@ -325,10 +376,10 @@ func instanceMaintenanceColdBackup(ctx context.Context, id string) error {
 		return err
 	}
 	if state.State == "running" {
-		if err = b.actionWithWarnings(ctx, id, "stop", true); err != nil {
+		if err = b.actionWithWarnings(ctx, id, "stop", confirmPlayers); err != nil {
 			return err
 		}
-	} else if state.State != "stopped" {
+	} else if state.State != "stopped" && !(acceptInactiveFailure && state.inactiveFailure) {
 		return errInstanceBusy
 	}
 	// Switch's backup records the verified fixed game version, even when the

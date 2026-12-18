@@ -3,6 +3,12 @@
 # Move only the selected server root into the clean activation staging path.
 staged_server="${transaction}/staged-server"
 [[ ! -e ${staged_server} ]] || { echo 'ERROR: staged-server path already exists.' >&2; exit 1; }
+native_mod_crossplay=false
+if [[ ${is_native} == true && ( ${native_software} == fabric || ${native_software} == neoforge ) ]]; then
+    [[ ${JV_NETWORK_MEMBER} != yes && ${native_software} == "${MINECRAFT_SERVER_TYPE}" ]] || exit 1
+    selected="$(/usr/libexec/justvoxel/mjust/migration-archive native-prepare "${selected_root}" "${native_software}" "${native_version}" "${native_digest}" "${transaction}")"
+    native_mod_crossplay=true
+fi
 mv -- "${selected_root}" "${staged_server}"
 if [[ $is_native == true ]]; then
     /usr/libexec/justvoxel/mjust/migration-archive native-data "$staged_server" "$native_software" "$native_version" >/dev/null
@@ -52,7 +58,9 @@ jv_migration_validate_setting_values
 source_geyser="$(jq -r '.geyserEnabled' <<< "${selected}")"
 source_geyser_auth="$(jq -r '.geyserAuthType // empty' <<< "${selected}")"
 source_floodgate="$(jq -r '.floodgateEnabled' <<< "${selected}")"
-if [[ ${source_bedrock_manifest} == true && ${source_geyser_auth} != floodgate ]] && server_supports_bukkit_plugins "$native_software"; then
+if [[ ${native_mod_crossplay} == true ]]; then
+    BEDROCK_ENABLED="$(jv_migration_bool_to_yesno "${source_bedrock_manifest:-false}")"
+elif [[ ${source_bedrock_manifest} == true && ${source_geyser_auth} != floodgate ]] && server_supports_bukkit_plugins "$native_software"; then
     echo 'ERROR: native manifest says Bedrock/Floodgate is enabled, but staged Geyser auth-type is not floodgate.' >&2
     exit 1
 elif [[ ${source_geyser} == true && ${source_floodgate} == true && ${source_geyser_auth} == floodgate ]]; then
@@ -67,21 +75,45 @@ fi
 # Imported configuration is data; managed binaries belong to JustVoxel.
 BEDROCK_MANAGED_PLUGINS=yes
 
-# Capture the reviewed Minecraft-side settings, never source appliance identity.
+if [[ ${native_mod_crossplay} == true ]]; then
+    if [[ ${BEDROCK_ENABLED} == yes ]]; then
+        if [[ ${BEDROCK_PORT} == 0 ]]; then
+            BEDROCK_PORT="${JV_MIGRATION_API_BEDROCK_PORT:-19132}"
+            [[ ${BEDROCK_PORT} != 0 ]] || BEDROCK_PORT=19132
+        fi
+        validate_port "${BEDROCK_PORT}"
+        [[ ${JAVA_PORT} != "${BEDROCK_PORT}" ]]
+        jv_migration_check_import_bedrock_port "${BEDROCK_PORT}" "${old_bedrock_enabled}" "${old_bedrock}"
+    else
+        BEDROCK_PORT=0
+    fi
+fi
+
+# Capture the reviewed Minecraft settings with the selected destination identity.
 portable_tmp="$(jv_migration_private_temp "${transaction}/.portable.XXXXXX")"
-jq -cn --arg id "${JV_INSTANCE_ID}" --arg software "$native_software" --arg version "$source_version" --arg build "${native_build:-}" --arg loader "${native_loader:-}" --arg game_mode "${GAME_MODE}" --arg difficulty "${DIFFICULTY}" --argjson whitelist "$([[ ${WHITELIST_ENABLED} == yes ]] && echo true || echo false)" --argjson enforce "$([[ ${ENFORCE_WHITELIST} == yes ]] && echo true || echo false)" --argjson max_players "${MAX_PLAYERS}" --arg motd "${MOTD}" '{instance_id:$id,game_mode:$game_mode,difficulty:$difficulty,whitelist:$whitelist,enforce_whitelist:$enforce,max_players:$max_players,motd:$motd,source_software:$software,version:$version,loader_version:$loader} + (if $build == "" then {} else {pufferfish_build:($build|tonumber)} end)' > "${portable_tmp}"
+translation=""
+if [[ ${native_mod_crossplay} == true ]]; then
+    translation="$(jq -r '.translation // empty' "${transaction}/crossplay-import.json")"
+fi
+jq -cn --arg translation "$translation" --argjson crossplay "${native_mod_crossplay}" --arg enabled "${source_bedrock_manifest}" --argjson port "${BEDROCK_PORT:-0}" --arg id "${JV_INSTANCE_ID}" --arg software "$native_software" --arg version "$source_version" --arg build "${native_build:-}" --arg loader "${native_loader:-}" --arg game_mode "${GAME_MODE}" --arg difficulty "${DIFFICULTY}" --argjson whitelist "$([[ ${WHITELIST_ENABLED} == yes ]] && echo true || echo false)" --argjson enforce "$([[ ${ENFORCE_WHITELIST} == yes ]] && echo true || echo false)" --argjson max_players "${MAX_PLAYERS}" --arg motd "${MOTD}" '{instance_id:$id,game_mode:$game_mode,difficulty:$difficulty,whitelist:$whitelist,enforce_whitelist:$enforce,max_players:$max_players,motd:$motd,source_software:$software,version:$version,loader_version:$loader} + (if $build == "" then {} else {pufferfish_build:($build|tonumber)} end) + (if $translation == "" then {} else {translation_sha256:$translation} end) + (if $crossplay then {bedrock_enabled:($enabled == "true"),bedrock_port:$port} else {} end)' > "${portable_tmp}"
 jv_migration_publish_private "${portable_tmp}" "${transaction}/portable.json"
 
-# The destination's committed runtime owns ports, resources, software and identity.
-# Source runtime settings never replace the selected instance configuration.
+# Restore destination-owned values before normalizing the staged runtime files.
 jv_migration_load_instance "${JV_INSTANCE_ID}"
+if [[ ${native_mod_crossplay} == true ]]; then
+    BEDROCK_ENABLED="$(jv_migration_bool_to_yesno "${source_bedrock_manifest:-false}")"
+    BEDROCK_PORT="$(jq -er '.bedrock_port' "${transaction}/portable.json")"
+fi
 
 # Recalculate data destination ownership and normalize only appliance-specific runtime values.
 if [[ $MINECRAFT_SERVER_TYPE != bedrock ]]; then
-    jv_migration_normalize_staged_runtime_files "${staged_server}" "${BEDROCK_ENABLED}"
+    jv_migration_normalize_staged_runtime_files "${staged_server}" "${BEDROCK_ENABLED}" "${MINECRAFT_SERVER_TYPE}"
     if [[ $is_native != true ]]; then
         /usr/libexec/justvoxel/mjust/managed-plugin-files "${staged_server}/plugins" all ''
     fi
+fi
+if [[ ${native_mod_crossplay} == true ]]; then
+    staged_digest="$(/usr/libexec/justvoxel/mjust/migration-archive staged-digest "${staged_server}")"
 fi
 
 # Show the final plan before any live destination changes.

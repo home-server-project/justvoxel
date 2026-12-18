@@ -52,7 +52,7 @@ func gatewayProjectNetwork(c gatewayConnection, config minecraftNetworkConfig, s
 			continue
 		}
 		item := map[string]any{"id": id, "network_member": config.Enabled && networkContains(members, id)}
-		for _, key := range []string{"software", "eligible", "compatibility_status", "compatibility_reason", "state"} {
+		for _, key := range []string{"software", "eligible", "compatibility_status", "compatibility_reason", "installed_minecraft_version", "latest_advertised_minecraft_version", "state"} {
 			if value, ok := server[key]; ok {
 				item[key] = value
 			}
@@ -66,7 +66,7 @@ func gatewayProjectNetwork(c gatewayConnection, config minecraftNetworkConfig, s
 // expand the public field policy of any established gateway operation.
 var gatewayNetworkPublicFields = func() map[string]bool {
 	out := map[string]bool{}
-	for _, key := range strings.Fields("config enabled java_port bedrock_port members whitelist_enforced servers id software eligible compatibility_status compatibility_reason state recovery_required runtime_ready whitelist name platform welcome_message network_member ok error") {
+	for _, key := range strings.Fields("config enabled java_port bedrock_port members whitelist_enforced servers id software eligible compatibility_status compatibility_reason installed_minecraft_version latest_advertised_minecraft_version state recovery_required runtime_ready whitelist name platform welcome_message network_member ok error") {
 		out[key] = true
 	}
 	return out

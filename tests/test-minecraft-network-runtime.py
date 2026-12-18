@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 import stat
+import subprocess
 import sys
 
 SOURCE = Path(__file__).resolve().parents[1] / 'mjust/libexec/minecraft-network-runtime'
@@ -122,6 +123,81 @@ class BackendProfiles(unittest.TestCase):
                     runtime[operation](*args)
 
 
+class SuspensionFileIdentity(unittest.TestCase):
+    def test_single_file_ignores_atime_and_detects_replacement_or_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = str(Path(temporary)/'source.bin')
+            real_lstat = os.lstat
+            for change in ('atime','replacement','mutation'):
+                with self.subTest(change=change):
+                    Path(path).write_bytes(b'original')
+
+                    def changed(pathname):
+                        if change=='atime':
+                            info = real_lstat(pathname)
+                            return SimpleNamespace(**{
+                                field:getattr(info,field)+int(field.startswith('st_atime'))
+                                for field in dir(info) if field.startswith('st_')
+                            })
+                        if change=='replacement':
+                            replacement = Path(temporary)/'replacement.bin'
+                            replacement.write_bytes(b'original')
+                            replacement.replace(pathname)
+                        else:
+                            Path(pathname).write_bytes(b'mutation')
+                        return real_lstat(pathname)
+
+                    # Inject the change directly at the post-read path check.
+                    with mock.patch.dict(runtime,{'safe':lambda name:name}), mock.patch.object(os,'lstat',changed):
+                        if change=='atime':
+                            self.assertEqual(runtime['single_file'](path),b'original')
+                        else:
+                            with self.assertRaisesRegex(ValueError,'artifact changed'):
+                                runtime['single_file'](path)
+
+    def test_move_ignores_atime_and_rejects_replacement_or_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'mods').mkdir()
+            name = 'managed.jar'
+            source = root/'mods'/name
+            parked = Path(runtime['suspended_path'](str(root),name))
+            original = b'original'
+            plan = {'artifacts':{name:hashlib.sha256(original).hexdigest()}}
+            real_stat = os.stat
+            for change in ('atime','replacement','mutation'):
+                with self.subTest(change=change):
+                    source.write_bytes(original)
+
+                    def changed(path,*args,**kwargs):
+                        if kwargs.get('dir_fd') is None:
+                            return real_stat(path,*args,**kwargs)
+                        if change=='atime':
+                            info = real_stat(path,*args,**kwargs)
+                            return SimpleNamespace(**{
+                                field:getattr(info,field)+int(field.startswith('st_atime'))
+                                for field in dir(info) if field.startswith('st_')
+                            })
+                        if change=='replacement':
+                            replacement = root/'replacement'
+                            replacement.write_bytes(original)
+                            replacement.replace(source)
+                        else:
+                            source.write_bytes(b'mutation')
+                        return real_stat(path,*args,**kwargs)
+
+                    with mock.patch.object(os,'stat',changed):
+                        if change=='atime':
+                            runtime['move_suspension'](str(root),plan,parking=True)
+                            runtime['move_suspension'](str(root),plan,parking=True)
+                            runtime['move_suspension'](str(root),plan,parking=False)
+                        else:
+                            with self.assertRaisesRegex(ValueError,'artifact changed while moving'):
+                                runtime['move_suspension'](str(root),plan,parking=True)
+                    self.assertFalse(parked.exists())
+                    self.assertEqual(source.read_bytes(),b'mutation' if change=='mutation' else original)
+
+
 class BackendStandaloneRecovery(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -153,6 +229,19 @@ class BackendStandaloneRecovery(unittest.TestCase):
         (self.network/'state.json').write_text(json.dumps(self.state))
         self.save_record()
         original_stat = os.stat
+        real_run = subprocess.run
+        archive_commands = {
+            ('bash',str(SOURCE.parent/'restore-archive'),'extract-full'),
+            *(('bash',str(SOURCE.parent/'migration-archive'),action)
+              for action in ('create-native','verify-native','extract')),
+        }
+
+        def run_fixture(command, *args, **kwargs):
+            if tuple(command[:3]) in archive_commands:
+                for argument in command[3:]:
+                    self.assertTrue(Path(argument).resolve().is_relative_to(base.resolve()))
+                return real_run(command,*args,**kwargs)
+            return subprocess.CompletedProcess(command,0)
 
         def snapshot_stat(path, *args, **kwargs):
             info = original_stat(path, *args, **kwargs)
@@ -169,7 +258,7 @@ class BackendStandaloneRecovery(unittest.TestCase):
             }),
             mock.patch.object(os, 'chown'), mock.patch.object(os, 'fchown'),
             mock.patch.object(os, 'stat', side_effect=snapshot_stat),
-            mock.patch('subprocess.run'),
+            mock.patch('subprocess.run',side_effect=run_fixture),
         ]
         for patch in patches:
             patch.start()
@@ -636,6 +725,7 @@ class NetworkPackageContract(unittest.TestCase):
     def test_stable_package_consumption(self):
         root = SOURCE.parents[2]
         containerfile = (root/'Containerfile.dev').read_text()
+        prod_containerfile = (root/'Containerfile').read_text()
         build = (root/'build_files/build-common.sh').read_text()
         self.assertIn(
             'ARG MINECRAFT_NETWORK_PACKAGE_IMAGE=ghcr.io/home-server-project/minecraft-network-plugins:stable',
@@ -646,12 +736,19 @@ class NetworkPackageContract(unittest.TestCase):
             self.assertIn(
                 f'COPY --from=minecraft-network-package /artifacts/{jar} /minecraft-network-artifacts/{jar}',
                 containerfile.splitlines())
+        for cf in (containerfile, prod_containerfile):
+            self.assertIn(
+                'COPY --from=minecraft-network-package /metadata/velocity-release.json /minecraft-network-artifacts/velocity-release.json',
+                cf.splitlines())
         self.assertIn('install -d -m0755 /usr/lib/justvoxel/minecraft-network', build)
         self.assertIn('for network_plugin in limboapi justvoxel-lobby; do', build)
         self.assertIn('[[ -s "/ctx/minecraft-network-artifacts/${network_plugin}.jar" ]]', build)
         self.assertIn(
             'install -o0 -g0 -m0644 "/ctx/minecraft-network-artifacts/${network_plugin}.jar" '
             '"/usr/lib/justvoxel/minecraft-network/${network_plugin}.jar"', build)
+        self.assertIn(
+            'install -o0 -g0 -m0644 /ctx/minecraft-network-artifacts/velocity-release.json '
+            '/usr/lib/justvoxel/minecraft-network/velocity-release.json', build)
         for path in ['build_files/build-minecraft-network-plugins.sh',
                      'build_files/resolve-limboapi-release.py',
                      'build_files/resolve-velocity-release.py', 'velocity-lobby']:
@@ -660,6 +757,69 @@ class NetworkPackageContract(unittest.TestCase):
             workflow = (root/'.github/workflows'/name).read_text()
             self.assertNotIn('actions/setup-java', workflow)
             self.assertNotIn('build-minecraft-network-plugins.sh', workflow)
+
+
+class VelocityRuntimeReleaseSync(unittest.TestCase):
+    def test_sync_velocity_runtime_writes_env_and_prunes_stale_jars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            velocity_dir = root/'velocity'
+            velocity_dir.mkdir(parents=True)
+            baked.mkdir(parents=True)
+            stale = velocity_dir/'velocity-4.4.1-1.jar'
+            current = velocity_dir/'velocity-4.3.1-45.jar'
+            other = velocity_dir/'velocity.toml'
+            stale.write_bytes(b'old')
+            current.write_bytes(b'good')
+            other.write_text('keep')
+            release_path = baked/'velocity-release.json'
+            release_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'STABLE',
+                'version': '4.3.1',
+                'build': 45,
+                'filename': 'velocity-4.3.1-45.jar',
+            }))
+            release_path.chmod(0o644)
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic, 'safe': lambda p: p}), \
+                 mock.patch.object(runtime['os'], 'lstat', side_effect=lambda p: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')],
+                             (b'VELOCITY_VERSION=4.3.1\nVELOCITY_BUILD_ID=45\n', 0, 0, 0o600))
+            self.assertFalse(stale.exists())
+            self.assertTrue(current.exists())
+            self.assertTrue(other.exists())
+
+    def test_sync_velocity_runtime_placeholder_when_absent_and_rejects_bad_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'net'
+            baked = Path(tmp)/'baked'
+            root.mkdir()
+            baked.mkdir()
+            written = {}
+            def fake_atomic(path, data, uid=0, gid=0, mode=0o600):
+                written[path] = (data, uid, gid, mode)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}):
+                runtime['sync_velocity_runtime']()
+            self.assertEqual(written[str(root/'velocity.env')], (b'# Managed by JustVoxel\n', 0, 0, 0o600))
+
+            bad_path = baked/'velocity-release.json'
+            bad_path.write_text(json.dumps({
+                'project': 'velocity',
+                'channel': 'ALPHA',
+                'version': '4.4.1',
+                'build': 1,
+                'filename': 'velocity-4.4.1-1.jar',
+            }))
+            bad_path.chmod(0o644)
+            with mock.patch.dict(runtime, {'ROOT': str(root), 'BAKED_ROOT': str(baked), 'atomic': fake_atomic}), \
+                 mock.patch.object(runtime['os'], 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)):
+                with self.assertRaisesRegex(ValueError, 'invalid baked velocity release'):
+                    runtime['sync_velocity_runtime']()
 
 
 # Tiny synthetic jars carry only descriptors; no large fixtures or downloads.
@@ -1057,7 +1217,7 @@ class FabricNetworkLifecycle(unittest.TestCase):
                 'modrinth_release':lambda *args,**kwargs:[release],
                 'fetch_modrinth_artifact':lambda *args,**kwargs:fpl,
                 'atomic':forbidden,'directory':forbidden}):
-            self.assertEqual(runtime['backend_availability'](self.instance),'supported')
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
         forbidden.assert_not_called()
         self.assertEqual(self.data_bytes(),before)
         self.assertEqual((self.root/'mods/user-fabric-api.jar').read_bytes(),api)
@@ -1079,19 +1239,19 @@ class FabricNetworkLifecycle(unittest.TestCase):
         before = self.data_bytes()
         provider = mock.Mock(side_effect=AssertionError('provider called despite local conflict'))
         with mock.patch.dict(runtime,{'modrinth_release':provider}):
-            self.assertEqual(runtime['backend_availability'](self.instance),'compatibility-conflict')
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
         provider.assert_not_called()
         self.assertEqual(self.data_bytes(),before)
 
     def test_provider_outage_is_distinct(self):
         with mock.patch.dict(runtime,{'modrinth_release':mock.Mock(side_effect=runtime['CompatibilityCheckUnavailable']())}):
-            self.assertEqual(runtime['backend_availability'](self.instance),'compatibility-check-unavailable')
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-check-unavailable'})
 
 
 # Synthetic publisher JARs: metadata only; never execute downloaded code.
 
 def forge_jar(platform='forge', identity='pcf', game='[1.20.5,1.21)', loader='[50,51)',
-              version='1.3.0', extra='', contract=True, nested=None):
+              version='1.3.0', extra='', contract=True, nested=None, nested_prefix='META-INF/jarjar/'):
     import io
     import zipfile
     descriptor = ('META-INF/mods.toml' if platform=='forge' else 'META-INF/neoforge.mods.toml')
@@ -1109,9 +1269,9 @@ def forge_jar(platform='forge', identity='pcf', game='[1.20.5,1.21)', loader='[5
                                  ('forwarding/Mode',b'MODERN')]:
                 jar.writestr('org/adde0109/pcf/'+name+'.class',b'\xca\xfe\xba\xbe'+markers)
         if nested:
-            jar.writestr('META-INF/jarjar/metadata.json',json.dumps({'jars':[{'path':'META-INF/jarjar/'+name} for name in nested]}))
+            jar.writestr('META-INF/jarjar/metadata.json',json.dumps({'jars':[{'path':nested_prefix+name} for name in nested]}))
             for name,data in nested.items():
-                jar.writestr('META-INF/jarjar/'+name,data)
+                jar.writestr(nested_prefix+name,data)
     return output.getvalue()
 
 
@@ -1155,10 +1315,26 @@ class ForgeResolution(unittest.TestCase):
         context = {'software':'forge','game':'1.20.6','loader':'50.1.0'}
         dependency = '[[dependencies.pcf]]\nmodId="bundled"\ntype="required"\nversionRange="[1,)"\n'
         nested = forge_jar(identity='bundled',version='1.0.0')
-        data = forge_jar(extra=dependency,nested={'bundled.jar':nested})
-        self.assertIn('bundled',runtime['verify_pcf'](data,context,'1.3.0'))
+        for prefix in ('META-INF/jarjar/','META-INF/jars/'):
+            with self.subTest(prefix=prefix):
+                data = forge_jar(extra=dependency,nested={'bundled-1.0+test.jar':nested},nested_prefix=prefix)
+                self.assertEqual(runtime['verify_pcf'](data,context,'1.3.0')['bundled'],'1.0.0')
+                duplicate = forge_jar(nested={'duplicate.jar':forge_jar()},nested_prefix=prefix)
+                with self.assertRaisesRegex(ValueError,'duplicate nested mod identity'):
+                    runtime['forge_descriptors'](duplicate)
         with self.assertRaises(ValueError):
             runtime['verify_pcf'](forge_jar(extra=dependency),context,'1.3.0')
+
+    def test_unsafe_nested_paths_are_rejected_even_when_present_in_archive(self):
+        nested = forge_jar(identity='bundled')
+        for path in ('META-INF/jars/../bundled.jar','META-INF/jarjar/./bundled.jar',
+                     '/META-INF/jars/bundled.jar','META-INF/jars//bundled.jar',
+                     r'META-INF/jars/..\bundled.jar',r'META-INF\jarjar\bundled.jar',
+                     'META-INF/lib/bundled.jar','META-INF/jars/nested/bundled.jar',
+                     'META-INF/jars/bundled jar.jar','META-INF/jars/bundled.jar.bak',
+                     'META-INF/jarjar/.jar'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError,'unsafe nested mod'):
+                runtime['forge_descriptors'](forge_jar(nested={path:nested},nested_prefix=''))
 
     def test_slug_project_and_release_failures(self):
         import copy
@@ -1305,6 +1481,9 @@ class ForgeNetworkLifecycle(unittest.TestCase):
     leave = BackendStandaloneRecovery.leave
     assert_unowned = BackendStandaloneRecovery.assert_unowned
     data_bytes = FabricNetworkLifecycle.data_bytes
+    project = {'id':'resolvedPCF','slug':'proxy-compatible-forge',
+               'title':'Proxy Compatible Forge','project_type':'mod',
+               'source_url':'https://github.com/adde0109/Proxy-Compatible-Forge'}
 
     def setUp(self):
         BackendStandaloneRecovery.setUp(self)
@@ -1329,10 +1508,8 @@ class ForgeNetworkLifecycle(unittest.TestCase):
         patch=mock.patch.object(os,'stat',side_effect=stage_stat)
         patch.start()
         self.addCleanup(patch.stop)
-        project = {'id':'resolvedPCF','slug':'proxy-compatible-forge','title':'Proxy Compatible Forge',
-                   'project_type':'mod','source_url':'https://github.com/adde0109/Proxy-Compatible-Forge'}
         def metadata(url):
-            if url.endswith('/proxy-compatible-forge'): return project
+            if url.endswith('/proxy-compatible-forge'): return self.project
             return [pcf_release(self.pcf,self.record['runtime']['software'])]
         patch=mock.patch.dict(runtime,{'modrinth_metadata':metadata,'fetch_modrinth_artifact':lambda url,limit=runtime['MAX_JAR']:self.pcf})
         patch.start()
@@ -1419,8 +1596,29 @@ class ForgeNetworkLifecycle(unittest.TestCase):
                     else: path.write_bytes(b'invalid' if kind=='malformed' else forge_jar())
                 before=self.data_bytes()
                 with self.assertRaises((ValueError,zipfile.BadZipFile)): self.prepare()
+                provider = mock.Mock(side_effect=AssertionError('provider called despite local conflict'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':provider}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
+                provider.assert_not_called()
                 self.assertEqual(self.data_bytes(),before)
                 for path in paths: path.unlink()
+
+    def test_local_mod_scan_inspects_both_nested_layouts(self):
+        for prefix in ('META-INF/jarjar/','META-INF/jars/'):
+            with self.subTest(prefix=prefix):
+                def installed_jar(nested):
+                    return forge_jar(identity='standalone',nested={'dependency.jar':nested},
+                                     nested_prefix=prefix)
+
+                self.write('mods/user.jar',installed_jar(forge_jar(identity='bundled')))
+                self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
+                self.write('mods/user.jar',installed_jar(forge_jar()))
+                before = self.data_bytes()
+                provider = mock.Mock(side_effect=AssertionError('embedded conflict reached the provider'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':provider}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
+                provider.assert_not_called()
+                self.assertEqual(self.data_bytes(),before)
 
     def test_private_manifest_and_stage_identity_are_required(self):
         self.prepare()
@@ -1476,6 +1674,7 @@ class ForgeNetworkLifecycle(unittest.TestCase):
         jar=self.root/runtime['PCF_FILE']
         jar.write_bytes(forge_jar(version='1.3.1'))
         before=self.data_bytes()
+        self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
         with self.assertRaises(ValueError): self.leave()
         self.assertEqual(self.data_bytes(),before)
         with self.assertRaises(ValueError): runtime['restore_portable'](str(self.root),os.getuid(),os.getgid(),'forge-family')
@@ -1487,13 +1686,11 @@ class ForgeNetworkLifecycle(unittest.TestCase):
             forbidden = mock.Mock(side_effect=AssertionError('read-only check attempted a write'))
             patch = {'atomic':forbidden,'directory':forbidden}
             if result=='compatibility-unavailable':
-                patch['modrinth_metadata'] = lambda url: ({'id':'resolvedPCF','slug':'proxy-compatible-forge',
-                    'title':'Proxy Compatible Forge','project_type':'mod',
-                    'source_url':'https://github.com/adde0109/Proxy-Compatible-Forge'} if url.endswith('/proxy-compatible-forge') else [])
+                patch['modrinth_metadata'] = lambda url: self.project if url.endswith('/proxy-compatible-forge') else []
             elif result=='compatibility-check-unavailable':
                 patch['modrinth_metadata'] = mock.Mock(side_effect=runtime['CompatibilityCheckUnavailable']())
             with mock.patch.dict(runtime,patch), mock.patch('subprocess.run') as commands:
-                self.assertEqual(runtime['backend_availability'](self.instance),result)
+                self.assertEqual(runtime['backend_availability'](self.instance),{'status':result})
             for call in commands.call_args_list:
                 self.assertEqual(call.args[0][:2],['/usr/libexec/justvoxel/mjust/instance-runtime-prerequisites','version'])
             forbidden.assert_not_called()
@@ -1501,6 +1698,89 @@ class ForgeNetworkLifecycle(unittest.TestCase):
             for path in (self.private/'network-staging',self.private/'network-before',
                          self.private/'network-before.json',self.root/runtime['PORTABLE_NAME']):
                 self.assertFalse(path.exists())
+
+    def test_advertised_versions_are_loader_specific_and_informational(self):
+        import urllib.parse
+
+        installed = '111.12.13'
+        self.record['runtime'].update(version=installed,image_tag='java25')
+        # A sequence of newer publications must not hide an older record that
+        # advertises a higher Minecraft version.
+        lower = [dict(pcf_release(self.pcf,identity=f'forge{i}'),
+                      game_versions=['99.99.99','110.9.99','110.12.9','999.0-rc.1'])
+                 for i in range(17)]
+        catalog = lower + [
+            dict(pcf_release(self.pcf,identity='forgeHigher'),game_versions=['110.12.10'],
+                 date_published='2025-01-01T00:00:00Z'),
+            dict(pcf_release(self.pcf,'neoforge',identity='neo'),game_versions=['25.10.12','25.9.2']),
+            dict(pcf_release(self.pcf,identity='beta'),game_versions=['999.0'],version_type='beta'),
+            dict(pcf_release(self.pcf,identity='unlisted'),game_versions=['999.1'],status='unlisted'),
+        ]
+        for platform,loader,latest in (('forge','150.12.3','110.12.10'),('neoforge','111.12.13.4','25.10.12')):
+            with self.subTest(platform=platform):
+                self.record['runtime'].update(software=platform,loader_version=loader)
+                self.save_record()
+                queries = []
+
+                def metadata(url):
+                    if url.endswith('/proxy-compatible-forge'):
+                        return dict(self.project,game_versions=['999.0',installed])
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    queries.append(query)
+                    self.assertEqual(json.loads(query['loaders'][0]),[platform])
+                    if 'game_versions' in query:
+                        self.assertEqual(json.loads(query['game_versions'][0]),[installed])
+                        return []
+                    return catalog
+
+                fetch = mock.Mock(side_effect=AssertionError('advertisement downloaded an artifact'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':metadata,'fetch_modrinth_artifact':fetch}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{
+                        'status':'compatibility-unavailable','installed_minecraft_version':installed,
+                        'latest_advertised_minecraft_version':latest})
+                    with self.assertRaisesRegex(ValueError,'no compatible release'):
+                        runtime['backend_preflight'](self.instance)
+                fetch.assert_not_called()
+                self.assertEqual(['game_versions' in q for q in queries],[True,False,True])
+                self.assertFalse((self.private/'network-staging').exists())
+
+    def test_advertised_installed_version_keeps_exact_compatibility_result(self):
+        for reason in ('verified','wrong-loader','missing-java-evidence','wrong-artifact','new-release'):
+            with self.subTest(reason=reason):
+                data = forge_jar(loader='[51,52)' if reason=='wrong-loader' else '[50,51)',
+                                 contract=reason!='wrong-artifact',
+                                 extra='[[dependencies.pcf]]\nmodId="java"\ntype="required"\nversionRange="[25,)"\n'
+                                 if reason=='missing-java-evidence' else '')
+                release = pcf_release(data)
+                release_list = mock.Mock(side_effect=[[],[release]] if reason=='new-release' else [[release]])
+                metadata = lambda url: self.project if url.endswith('/proxy-compatible-forge') else release_list(url)
+                fetch = mock.Mock(return_value=data)
+                with mock.patch.dict(runtime,{'modrinth_metadata':metadata,'fetch_modrinth_artifact':fetch}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{
+                        'status':'supported' if reason=='verified' else 'compatibility-unavailable'})
+                self.assertEqual(fetch.call_count,0 if reason=='new-release' else 1)
+                self.assertEqual(release_list.call_count,2 if reason=='new-release' else 1)
+
+    def test_untrusted_metadata_cannot_supply_advertised_version(self):
+        release = pcf_release(self.pcf)
+        catalog_failures = [
+            {'versions':[release]}, [None], [dict(release,project_id='unexpected')],
+            [dict(release,loaders='forge')], [dict(release,game_versions=[123])],
+            [dict(release,game_versions=['1.'+'2'*32])], [dict(release,game_versions=['1.20<script>'])],
+            [dict(release,id='../other')], [release]*1001,
+            runtime['CompatibilityCheckUnavailable'](),
+        ]
+        for bad in catalog_failures:
+            metadata = mock.Mock(side_effect=[self.project,[],bad])
+            fetch = mock.Mock(side_effect=AssertionError('malformed catalog downloaded an artifact'))
+            with self.subTest(bad=repr(bad)[:120]), mock.patch.dict(runtime,{
+                    'modrinth_metadata':metadata,'fetch_modrinth_artifact':fetch}):
+                self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-check-unavailable'})
+            fetch.assert_not_called()
+        for responses in ([dict(self.project,source_url='https://example.invalid/pcf')],
+                          [self.project,[dict(release,game_versions=None)]]):
+            with mock.patch.dict(runtime,{'modrinth_metadata':mock.Mock(side_effect=responses)}):
+                self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-check-unavailable'})
 
     def test_availability_key_binds_runtime_and_mod_bytes(self):
         first = runtime['availability_key'](self.instance)
@@ -1511,6 +1791,566 @@ class ForgeNetworkLifecycle(unittest.TestCase):
         self.save_record()
         self.assertNotEqual(second,runtime['availability_key'](self.instance))
 
+
+class SuspendedCrossplayCases:
+    write = BackendStandaloneRecovery.write
+    save_record = BackendStandaloneRecovery.save_record
+    data_bytes = FabricNetworkLifecycle.data_bytes
+    project = ForgeNetworkLifecycle.project
+
+    def mod_jar(self,identity,*,nested=None,version='1.0.0',dependency=None):
+        if self.software=='fabric':
+            dependencies = dict([dependency]) if dependency else None
+            return fabric_jar(identity,dependencies=dependencies,nested=nested,version=version)
+        extra = ''
+        if dependency:
+            name,rule = dependency
+            extra = (f'[[dependencies.{identity}]]\nmodId="{name}"\n'
+                     f'type="required"\nversionRange="{rule}"\n')
+        return forge_jar('neoforge',identity,loader='[20.6,20.7)',contract=False,
+                         nested=nested,version=version,extra=extra)
+
+    def install_crossplay(self, enabled=True, schema=1, nested_by_identity=None):
+        self.record['network_member'] = False
+        self.record['runtime']['bedrock_enabled'] = enabled
+        self.save_record()
+        self.names = runtime['STANDALONE_MODS'][self.software]
+        self.jars = {name:self.mod_jar(identity,nested=(nested_by_identity or {}).get(identity))
+                     for name,identity in self.names.items()}
+        if self.software == 'fabric':
+            self.jars['fabric-api.jar'] = self.api
+        for name,data in self.jars.items():
+            self.write('mods/'+name,data)
+        self.write('config/standalone/floodgate-key.pem',b'original key')
+        self.write('config/standalone/settings.yml',b'original cross-play settings')
+        self.receipt = self.private/'crossplay-mods.json'
+        document = {'schema':schema,'platform':self.software,
+                    'artifacts':{name:hashlib.sha256(data).hexdigest() for name,data in self.jars.items()}}
+        if schema==2:
+            document.update(game=self.record['runtime']['version'],loader=self.record['runtime']['loader_version'])
+        self.receipt.write_text(json.dumps(document))
+        self.receipt.chmod(0o600)
+        self.raw_receipt = self.receipt.read_bytes()
+        self.attribute = hashlib.sha256(b'fixture compatibility xattr').hexdigest() if schema==1 else None
+
+        def read_ownership(instance,record,root):
+            path = self.instances/instance/'crossplay-mods.json'
+            if not path.exists():
+                return None
+            raw = path.read_bytes()
+            return {'receipt':hashlib.sha256(raw).hexdigest(),'compatibility':self.attribute,
+                    'artifacts':json.loads(raw)['artifacts']}
+
+        patch = mock.patch.dict(runtime,{'crossplay_receipt':read_ownership})
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch('subprocess.check_call')
+        self.offline_verifier = patch.start()
+        self.addCleanup(patch.stop)
+
+    def parked(self,name,root=None):
+        return Path(runtime['suspended_path'](str(root or self.root),name))
+
+    def membership(self,member):
+        self.record['network_member'] = member
+        self.save_record()
+
+    def apply_join(self):
+        before = self.data_bytes()
+        self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
+        runtime['backend_preflight'](self.instance)
+        self.assertEqual(before,self.data_bytes())
+        self.membership(True)
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_suspended()
+
+    def assert_suspended(self):
+        for name in self.names:
+            self.assertFalse((self.root/'mods'/name).exists())
+            self.assertEqual(self.parked(name).read_bytes(),self.jars[name])
+        self.assertEqual(runtime['check_suspended_archive'](self.instance),sorted(self.names))
+
+    def assert_restored(self):
+        for name,data in self.jars.items():
+            self.assertEqual((self.root/'mods'/name).read_bytes(),data)
+            self.assertFalse(self.parked(name).exists())
+        self.assertEqual(self.receipt.read_bytes(),self.raw_receipt)
+        self.assertEqual((self.root/'config/standalone/floodgate-key.pem').read_bytes(),b'original key')
+        self.assertEqual((self.root/'config/standalone/settings.yml').read_bytes(),b'original cross-play settings')
+        self.assertEqual((self.root/'mods/user.jar').read_bytes(),self.unowned['mods/user.jar'])
+
+    def test_cycle3c_translated_network_backup_and_repeated_leave(self):
+        import shutil
+        self.install_crossplay()
+        geyser = next(name for name in self.names if name.startswith('Geyser-'))
+        self.names = {name:value for name,value in self.names.items() if name!=geyser}
+        del self.jars[geyser]
+        (self.root/'mods'/geyser).unlink()
+        receipt = json.loads(self.raw_receipt)
+        del receipt['artifacts'][geyser]
+        self.receipt.write_text(json.dumps(receipt))
+        self.raw_receipt = self.receipt.read_bytes()
+        key = os.urandom(48)
+        self.write('config/floodgate/key.pem',key)
+        identity = hashlib.sha256(b'gateway release').hexdigest()
+        self.record['runtime']['translation_sha256'] = identity
+        self.save_record()
+
+        def check_backup():
+            tx = os.urandom(16).hex()
+            target = self.root.parent/('.restore-'+tx)/'replacement/data'
+            shutil.copytree(self.root,target)
+            config = (self.private/'config.json').read_bytes()
+            journal = dict(id=self.instance,transaction=tx,config_sha256=hashlib.sha256(config).hexdigest())
+            (self.private/'restore-journal.json').write_text(json.dumps(journal))
+            runtime['restore_gateway'](self.instance,'check')
+            self.assertEqual((target/'config/floodgate/key.pem').read_bytes(),key)
+            if self.record['network_member'] and self.software=='neoforge':
+                def inode(path):
+                    st = path.stat()
+                    return [st.st_dev,st.st_ino]
+                journal.update(original=inode(self.root),replacement=inode(target))
+                (self.private/'restore-journal.json').write_text(json.dumps(journal))
+                saved = target.parents[1]/'original'
+                self.root.rename(saved)
+                target.rename(self.root)
+                runtime['restore_gateway'](self.instance,'activate')
+                self.assert_suspended()
+                self.root.rename(target)
+                saved.rename(self.root)
+                runtime['restore_gateway'](self.instance,'rollback')
+                runtime['restore_gateway'](self.instance,'rollback')
+                self.assert_suspended()
+            artifact = self.parked(next(iter(self.names)),target) if self.record['network_member'] else target/'mods'/next(iter(self.names))
+            artifact.write_bytes(b'altered')
+            with self.assertRaises(ValueError):
+                runtime['restore_gateway'](self.instance,'check')
+
+        check_backup()
+        for cycle in range(2):
+            self.assertEqual(runtime['backend_availability'](self.instance),{'status':'supported'})
+            runtime['backend_preflight'](self.instance)
+            self.record['suspended_translation_sha256'] = self.record['runtime'].pop('translation_sha256')
+            self.membership(True)
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_suspended()
+            runtime['backend'](self.instance)
+            check_backup()
+            view = runtime['native_export_view'](self.instance,str(self.root))
+            self.assertEqual(view['translation'],identity)
+            self.assertEqual(set(view['moves']),{'mods/'+name for name in self.names})
+            runtime['backend_preflight'](self.instance,joining=False)
+            self.record['runtime']['translation_sha256'] = self.record.pop('suspended_translation_sha256')
+            self.membership(False)
+            if cycle:
+                self.state['config']['enabled'] = False
+                (self.network/'state.json').write_text(json.dumps(self.state))
+            runtime['backend'](self.instance,publishing=True)
+            self.assert_restored()
+            self.assertEqual((self.root/'config/floodgate/key.pem').read_bytes(),key)
+        self.assertTrue(any(call.args[0][1:3]==['verify-release',identity]
+                            for call in self.offline_verifier.call_args_list))
+
+    def test_join_restart_leave_and_disabled_network_restore_offline(self):
+        self.install_crossplay()
+        self.apply_join()
+        forbidden = mock.Mock(side_effect=AssertionError('unexpected provider request'))
+        with mock.patch.dict(runtime,{'modrinth_metadata':forbidden,'fetch_modrinth_artifact':forbidden}):
+            for _ in range(2):
+                runtime['backend'](self.instance)
+                self.assert_suspended()
+            runtime['backend_preflight'](self.instance,joining=False)
+            self.membership(False)
+            self.state['config']['enabled'] = False
+            (self.network/'state.json').write_text(json.dumps(self.state))
+            runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+        self.assertTrue(self.record['runtime']['bedrock_enabled'])
+        self.assertFalse(self.snapshot.exists())
+
+    def test_disabled_bedrock_preference_and_historical_receipt_schema(self):
+        self.install_crossplay(enabled=False,schema=2)
+        self.apply_join()
+        self.offline_verifier.assert_not_called()
+        runtime['backend_preflight'](self.instance,joining=False)
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+        self.assertFalse(self.record['runtime']['bedrock_enabled'])
+
+    def test_missing_or_malformed_ownership_and_alternate_identity_refuse_preflight(self):
+        self.install_crossplay()
+        self.receipt.unlink()
+        self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
+        with self.assertRaises(ValueError):
+            runtime['backend_preflight'](self.instance)
+        self.receipt.write_text('{')
+        with self.assertRaises(ValueError):
+            runtime['backend_preflight'](self.instance)
+        self.receipt.write_bytes(self.raw_receipt)
+        self.write('mods/alternate.jar',self.jars[next(iter(self.names))])
+        before = self.data_bytes()
+        self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
+        with self.assertRaises(ValueError):
+            runtime['backend_preflight'](self.instance)
+        self.assertEqual(before,self.data_bytes())
+
+    def test_nested_required_dependency_blocks_enrollment(self):
+        self.install_crossplay()
+        if self.software=='fabric':
+            dependency = fabric_jar('retained-child',dependencies={'floodgate':'*'})
+            jar = fabric_jar('retained-parent',nested={'child.jar':dependency})
+        else:
+            dependency = forge_jar('neoforge','retained_child',contract=False,
+                                   extra='[[dependencies.retained_child]]\nmodId="floodgate"\ntype="required"\nversionRange="*"\n')
+            jar = forge_jar('neoforge','retained_parent',contract=False,nested={'child.jar':dependency})
+        self.write('mods/dependent.jar',jar)
+        before = self.data_bytes()
+        with self.assertRaisesRegex(ValueError,'conflicts with standalone'):
+            runtime['backend_preflight'](self.instance)
+        self.assertEqual(runtime['backend_availability'](self.instance),{'status':'compatibility-conflict'})
+        self.assertEqual(before,self.data_bytes())
+
+    def test_shared_nested_library_can_be_suspended_or_retained(self):
+        library = self.mod_jar('shared_library',version='2.1.0')
+        nested = {identity:{'library.jar':library} for identity in runtime['STANDALONE_MODS'][self.software].values()}
+        self.install_crossplay(nested_by_identity=nested)
+        runtime['backend_preflight'](self.instance)
+        rule = '>=2.0.0 <3.0.0' if self.software=='fabric' else '[2.0.0,3.0.0)'
+        consumer = self.mod_jar('retained_consumer',dependency=('shared_library',rule))
+        self.write('mods/consumer.jar',consumer)
+        with self.assertRaisesRegex(ValueError,'conflicts with standalone'):
+            runtime['backend_preflight'](self.instance)
+        retained_jar = self.mod_jar('retained_provider',nested={'library.jar':library})
+        self.write('mods/provider.jar',retained_jar)
+        runtime['backend_preflight'](self.instance)
+        self.write('mods/library.jar',library)
+        self.apply_join()
+        self.assertEqual((self.root/'mods/library.jar').read_bytes(),library)
+        self.assertEqual((self.root/'mods/provider.jar').read_bytes(),retained_jar)
+        self.assertEqual((self.root/'mods/consumer.jar').read_bytes(),consumer)
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+
+    def test_shared_nested_library_rejects_ambiguous_providers_and_requirements(self):
+        library = self.mod_jar('shared_library',version='2.1.0')
+        nested = {identity:{'library.jar':library} for identity in runtime['STANDALONE_MODS'][self.software].values()}
+        self.install_crossplay(nested_by_identity=nested)
+        rule = '>=3.0.0' if self.software=='fabric' else '[3.0.0,)'
+        cases = (
+            {'duplicate.jar':self.jars[next(iter(self.names))]},
+            {'library.jar':self.mod_jar('shared_library',version='3.0.0')},
+            {'library.jar':self.mod_jar('shared_library',version='2.1.0',dependency=('unproven_library',rule))},
+            {'library.jar':library,'other-library.jar':library},
+            {'library.jar':library,'consumer.jar':self.mod_jar('retained_consumer',dependency=('shared_library',rule))},
+        )
+        for files in cases:
+            with self.subTest(files=tuple(files)):
+                for name,data in files.items():
+                    self.write('mods/'+name,data)
+                before = self.data_bytes()
+                with self.assertRaisesRegex(ValueError,'conflicts with standalone'):
+                    runtime['backend_preflight'](self.instance)
+                self.assertEqual(self.data_bytes(),before)
+                self.assertEqual(self.receipt.read_bytes(),self.raw_receipt)
+                for name in files:
+                    (self.root/'mods'/name).unlink()
+
+    def test_different_managed_nested_versions_suspend_and_restore_together(self):
+        nested = {identity:{'library.jar':self.mod_jar('shared_library',version=version)}
+                  for identity,version in zip(runtime['STANDALONE_MODS'][self.software].values(),('2.1.0','3.0.0'))}
+        self.install_crossplay(nested_by_identity=nested)
+        rule = '>=3.0.0' if self.software=='fabric' else '[3.0.0,)'
+        self.write('mods/consumer.jar',self.mod_jar('retained_consumer',dependency=('shared_library',rule)))
+        with self.assertRaisesRegex(ValueError,'conflicts with standalone'):
+            runtime['backend_preflight'](self.instance)
+        self.write('mods/library.jar',self.mod_jar('shared_library',version='2.1.0'))
+        with self.assertRaisesRegex(ValueError,'conflicts with standalone'):
+            runtime['backend_preflight'](self.instance)
+        library = self.mod_jar('shared_library',version='3.0.0')
+        self.write('mods/library.jar',library)
+        self.apply_join()
+        self.assertEqual((self.root/'mods/library.jar').read_bytes(),library)
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+
+    def test_changed_receipt_and_reappearing_or_modified_artifact_preserve_evidence(self):
+        self.install_crossplay()
+        self.apply_join()
+        with mock.patch.object(os,'stat',side_effect=os.lstat):
+            key = runtime['availability_key'](self.instance)
+            self.receipt.write_bytes(self.raw_receipt+b'\n')
+            self.assertNotEqual(runtime['availability_key'](self.instance),key)
+        with self.assertRaises(ValueError):
+            runtime['backend'](self.instance)
+        self.receipt.write_bytes(self.raw_receipt)
+        name = next(iter(self.names))
+        self.write('mods/'+name,b'user replacement')
+        with self.assertRaises(ValueError):
+            runtime['backend_preflight'](self.instance,joining=False)
+        with self.assertRaises(ValueError):
+            runtime['backend'](self.instance)
+        self.assertEqual((self.root/'mods'/name).read_bytes(),b'user replacement')
+        (self.root/'mods'/name).unlink()
+        self.parked(name).write_bytes(b'changed parked')
+        evidence = self.snapshot.read_bytes()
+        portable = (self.root/runtime['PORTABLE_NAME']).read_bytes()
+        with self.assertRaisesRegex(ValueError,'checksum changed'):
+            runtime['backend'](self.instance)
+        with self.assertRaisesRegex(ValueError,'checksum changed'):
+            runtime['check_suspended_archive'](self.instance)
+        self.assertEqual(self.parked(name).read_bytes(),b'changed parked')
+        self.assertEqual(self.receipt.read_bytes(),self.raw_receipt)
+        self.assertEqual(self.snapshot.read_bytes(),evidence)
+        self.assertEqual((self.root/runtime['PORTABLE_NAME']).read_bytes(),portable)
+
+    def test_malformed_owned_archive_and_metadata_raise_validation_errors(self):
+        import io
+        import zipfile
+        self.install_crossplay()
+        archive = io.BytesIO()
+        descriptor,body = ('fabric.mod.json','[]') if self.software=='fabric' else (
+            'META-INF/neoforge.mods.toml','mods = [1]')
+        with zipfile.ZipFile(archive,'w') as jar:
+            jar.writestr(descriptor,body)
+        identity = next(iter(self.names.values()))
+        library = self.mod_jar('shared_library')
+        duplicate = self.mod_jar(identity,nested={'first.jar':library,'second.jar':library})
+        for data in (b'not a zip',archive.getvalue(),duplicate):
+            with self.assertRaises(ValueError):
+                runtime['standalone_mod_metadata'](data,self.software,owned=True)
+
+    def test_partial_suspension_rolls_back_and_partial_leave_can_republish(self):
+        self.install_crossplay()
+        runtime['backend_preflight'](self.instance)
+        self.membership(True)
+        pending = self.network/'pending.json'
+        pending.touch()
+
+        def interrupt(root,plan,parking):
+            name = next(iter(plan['artifacts']))
+            active = self.root/'mods'/name
+            parked = self.parked(name)
+            if parking:
+                active.rename(parked)
+            else:
+                parked.rename(active)
+            raise OSError('fixture interruption')
+
+        with mock.patch.dict(runtime,{'move_suspension':interrupt}), self.assertRaises(OSError):
+            runtime['backend'](self.instance,publishing=True)
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+        self.assertTrue(self.snapshot.exists())
+        pending.unlink()
+        runtime['backend'](self.instance,publishing=True)
+        self.assertFalse(self.snapshot.exists())
+        self.apply_join()
+
+        runtime['backend_preflight'](self.instance,joining=False)
+        pending.touch()
+        self.membership(False)
+        with mock.patch.dict(runtime,{'move_suspension':interrupt}), self.assertRaises(OSError):
+            runtime['backend'](self.instance,publishing=True)
+        self.membership(True)
+        runtime['backend'](self.instance,publishing=True)
+        pending.unlink()
+        self.assert_suspended()
+
+    def make_historical_member(self):
+        self.install_crossplay()
+        self.membership(True)
+        # The previous implementation staged forwarding with the full set
+        # of standalone mods active and the original runtime preference.
+        with mock.patch.dict(runtime,{'inspect_suspension':lambda *args,**kwargs:None}):
+            runtime['backend_preflight'](self.instance)
+            runtime['backend'](self.instance,publishing=True)
+        self.assertNotIn('crossplay',json.loads(self.snapshot.read_text()))
+
+    def test_historical_member_can_apply_suspension_using_existing_staging(self):
+        self.make_historical_member()
+        with self.assertRaises(ValueError):
+            runtime['backend'](self.instance)
+        forbidden = mock.Mock(side_effect=AssertionError('existing member fetched an artifact'))
+        with mock.patch.dict(runtime,{'modrinth_metadata':forbidden,'fetch_modrinth_artifact':forbidden}):
+            self.assertTrue(runtime['backend_preflight'](self.instance))
+            runtime['backend'](self.instance,publishing=True)
+        self.assert_suspended()
+
+    def test_historical_apply_rollback_preserves_active_artifacts_and_forwarding(self):
+        self.make_historical_member()
+        before = self.data_bytes()
+        original_snapshot = self.snapshot.read_bytes()
+        stage = self.private/'network-staging/manifest.json'
+        staged_before = json.loads(stage.read_bytes())
+        pending = self.network/'pending.json'
+        pending.touch()
+
+        def interrupted_move(root,plan,parking):
+            self.assertTrue(parking)
+            name = next(iter(plan['artifacts']))
+            (self.root/'mods'/name).rename(self.parked(name))
+            raise OSError('fixture interruption during parking')
+
+        # Recovery must work before publication, with a partially parked
+        # set, and after publication if Apply fails at a subsequent step.
+        for phase in ('before-publication','during-parking','after-publication'):
+            with self.subTest(phase=phase):
+                self.assertTrue(runtime['backend_preflight'](self.instance))
+                if phase=='during-parking':
+                    with mock.patch.dict(runtime,{'move_suspension':interrupted_move}), self.assertRaises(OSError):
+                        runtime['backend'](self.instance,publishing=True)
+                elif phase=='after-publication':
+                    runtime['backend'](self.instance,publishing=True)
+                    self.assert_suspended()
+                for _ in range(2):
+                    runtime['rollback_historical_suspension'](self.instance)
+                    self.assertEqual(self.data_bytes(),before)
+                    self.assertEqual(self.snapshot.read_bytes(),original_snapshot)
+                    self.assertEqual(json.loads(stage.read_bytes()),staged_before)
+                    self.assert_restored()
+
+    def test_forwarding_publication_failure_restores_original_artifacts(self):
+        self.install_crossplay()
+        runtime['backend_preflight'](self.instance)
+        self.membership(True)
+        pending = self.network/'pending.json'
+        pending.touch()
+        original = runtime['publish_managed']
+
+        def failed_publication(*args):
+            original(*args)
+            raise OSError('fixture interruption after forwarding publication')
+
+        with mock.patch.dict(runtime,{'publish_managed':failed_publication}), self.assertRaises(OSError):
+            runtime['backend'](self.instance,publishing=True)
+        self.assert_suspended()
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        pending.unlink()
+        runtime['backend'](self.instance,publishing=True)
+        self.assert_restored()
+        forwarding = runtime['FPL_FILE'] if self.software=='fabric' else runtime['PCF_FILE']
+        self.assertFalse((self.root/forwarding).exists())
+
+    def test_backup_restore_and_native_import_have_distinct_ownership_boundaries(self):
+        import tarfile
+        # Exercise the historical raw schema 4 archive and bare restore boundary.
+        # The reviewed cross-appliance import runs in test-network-native-migration.sh.
+        self.install_crossplay()
+        self.apply_join()
+        expected_files = self.data_bytes()
+        work = self.network.parent
+        backup = work/'backup.tar.gz'
+        with tarfile.open(backup,'w:gz',dereference=False) as archive:
+            archive.add(self.root,arcname='data')
+        restored = work/'restore'
+        subprocess.check_output(['bash',str(SOURCE.parent/'restore-archive'),'extract-full',str(backup),str(restored)])
+        manifest = work/'manifest.json'
+        manifest.write_text(json.dumps({'schema':'org.justvoxel.migration','schemaVersion':1}))
+        export,imported = work/'export.tar.gz',work/'import'
+        migration = ['bash',str(SOURCE.parent/'migration-archive')]
+        subprocess.check_output(migration+['create-native',str(self.root),str(manifest),str(export)])
+        verified = subprocess.check_output(migration+['verify-native',str(export)])
+        self.assertEqual(json.loads(verified),json.loads(manifest.read_bytes()))
+        subprocess.check_output(migration+['extract',str(export),str(imported)])
+        destination = imported/'justvoxel-migration/server'
+        index = json.loads((destination.parent/'integrity/files.json').read_bytes())
+        self.assertEqual({entry['path']:entry['sha256'] for entry in index['files'] if entry['path'].startswith('server/')},
+                         {'server/'+name:hashlib.sha256(data).hexdigest() for name,data in expected_files.items()})
+        expected_hashes = {name:hashlib.sha256(self.jars[name]).hexdigest() for name in self.names}
+        for data in (restored/'data',destination):
+            self.assertEqual({str(path.relative_to(data)):path.read_bytes() for path in data.rglob('*') if path.is_file()},
+                             expected_files)
+            self.assertFalse((data/'crossplay-mods.json').exists())
+            portable = (data/runtime['PORTABLE_NAME']).read_text()
+            self.assertEqual(json.loads(portable)['crossplay'],expected_hashes)
+            self.assertNotIn(self.instance,portable)
+            self.assertNotIn(str(self.root),portable)
+            self.assertNotIn(self.attribute,portable)
+            for name in self.names:
+                self.assertEqual(self.parked(name,data).read_bytes(),self.jars[name])
+        profile = runtime['backend_profile'](self.software)
+        with self.assertRaises(ValueError):
+            runtime['restore_portable'](str(destination),os.getuid(),os.getgid(),profile,'jv-d4e5f6',self.record)
+        self.assertEqual({str(path.relative_to(destination)):path.read_bytes() for path in destination.rglob('*') if path.is_file()},
+                         expected_files)
+        for name in self.names:
+            self.assertEqual(self.parked(name,destination).read_bytes(),self.jars[name])
+            self.assertFalse((destination/'mods'/name).exists())
+        runtime['backend_preflight'](self.instance,joining=False)
+        self.membership(False)
+        runtime['backend'](self.instance,publishing=True)
+        self.root.rename(work/'pre-restore')
+        (restored/'data').rename(self.root)
+        self.assertTrue(runtime['backend'](self.instance))
+        self.assert_restored()
+
+    def test_archiving_parked_content_without_private_snapshot_fails_closed(self):
+        self.install_crossplay()
+        self.apply_join()
+        before = self.data_bytes()
+        self.snapshot.rename(self.private/'held-snapshot.json')
+        with self.assertRaisesRegex(ValueError,'suspension evidence is missing'):
+            runtime['check_suspended_archive'](self.instance)
+        self.assertEqual(self.data_bytes(),before)
+
+
+class FabricSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
+    software = 'fabric'
+    setUp = FabricNetworkLifecycle.setUp
+
+    def test_advertised_versions_on_fabric_and_quilt(self):
+        import urllib.parse
+        for platform in ('fabric','quilt'):
+            with self.subTest(platform=platform):
+                self.record['runtime'].update(software=platform,version='26.4.1',loader_version='0.18.4',image_tag='java25')
+                self.save_record()
+                catalog = [
+                    dict(self.releases[runtime['FPL_PROJECT']],id='old1',game_versions=['1.21.11'],date_published='2025-12-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='cur1',game_versions=['26.3'],date_published='2026-06-01T00:00:00Z'),
+                    dict(self.releases[runtime['FPL_PROJECT']],id='beta1',game_versions=['26.4'],version_type='beta'),
+                ]
+                def catalog_metadata(url):
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                    self.assertEqual(json.loads(query['loaders'][0]),['fabric'])
+                    if 'game_versions' in query:
+                        self.assertEqual(json.loads(query['game_versions'][0]),['26.4.1'])
+                        return []
+                    return catalog
+                fetch = mock.Mock(side_effect=AssertionError('advertisement downloaded an artifact'))
+                with mock.patch.dict(runtime,{'modrinth_metadata':catalog_metadata,'fetch_modrinth_artifact':fetch}):
+                    self.assertEqual(runtime['backend_availability'](self.instance),{
+                        'status':'compatibility-unavailable','installed_minecraft_version':'26.4.1',
+                        'latest_advertised_minecraft_version':'26.3'})
+                fetch.assert_not_called()
+
+
+class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
+    software = 'neoforge'
+
+    def setUp(self):
+        ForgeNetworkLifecycle.setUp(self)
+        self.record['runtime'].update(software='neoforge',loader_version='20.6.119')
+        self.pcf = forge_jar('neoforge',loader='[20.6,20.7)')
+        self.save_record()
+
+    def test_availability_key_tracks_translation_floodgate_key_and_cache(self):
+        self.record['runtime']['translation_sha256'] = 'a'*64
+        self.save_record()
+        with tempfile.TemporaryDirectory() as cache_dir, mock.patch.dict(runtime,{'CROSSPLAY_CACHE':cache_dir}):
+            absent = runtime['availability_key'](self.instance)
+            self.write('config/floodgate/key.pem',b'initial-key')
+            with_key = runtime['availability_key'](self.instance)
+            self.assertNotEqual(absent,with_key)
+            self.write('config/floodgate/key.pem',b'rotated-key')
+            self.assertNotEqual(with_key,runtime['availability_key'](self.instance))
+            with_rotated = runtime['availability_key'](self.instance)
+            (Path(cache_dir)/('a'*64)).mkdir()
+            self.assertNotEqual(with_rotated,runtime['availability_key'](self.instance))
 
 if __name__ == '__main__':
     unittest.main()

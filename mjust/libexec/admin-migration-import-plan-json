@@ -235,7 +235,10 @@ plan() {
     source_geyser="$(jq -r '.geyserEnabled // false' <<< "$selected")"
     source_geyser_auth="$(jq -r '.geyserAuthType // empty' <<< "$selected")"
     source_floodgate="$(jq -r '.floodgateEnabled // false' <<< "$selected")"
-    if [[ ${source_bedrock_manifest} == true && ${source_geyser_auth} != floodgate ]] && server_supports_bukkit_plugins "$native_software"; then [[ -n ${temp:-} ]] && rm -rf -- "$temp"; trap - RETURN 2>/dev/null || true; emit_error bedrock_conflict 'Native manifest says Bedrock is enabled but staged Geyser is not using Floodgate authentication.'; return 0
+    if [[ $native_software == fabric || $native_software == neoforge ]]; then
+        bedrock_enabled="$source_bedrock_manifest"
+        [[ $JV_NETWORK_MEMBER != yes && $native_software == "$destination_server_type" ]] || incompatible=true
+    elif [[ ${source_bedrock_manifest} == true && ${source_geyser_auth} != floodgate ]] && server_supports_bukkit_plugins "$native_software"; then [[ -n ${temp:-} ]] && rm -rf -- "$temp"; trap - RETURN 2>/dev/null || true; emit_error bedrock_conflict 'Native manifest says Bedrock is enabled but staged Geyser is not using Floodgate authentication.'; return 0
     elif [[ ${source_geyser} == true && ${source_floodgate} == true && ${source_geyser_auth} == floodgate ]]; then bedrock_enabled=true; else bedrock_enabled=false; fi
     plugin_names="$(jq -r '.pluginJars[]? | ascii_downcase' <<< "$selected" 2>/dev/null || true)"
     if [[ ${bedrock_enabled} == true ]] && grep -q geyser <<< "$plugin_names" && grep -q floodgate <<< "$plugin_names"; then bedrock_managed=false; else bedrock_managed=true; fi
@@ -254,12 +257,23 @@ plan() {
 
     if [[ ${configured} == true ]]; then
         require_config
-        java_port="$JAVA_PORT"; bedrock_port="$BEDROCK_PORT"
+        java_port="$JAVA_PORT"
+        if [[ $native_software == fabric || $native_software == neoforge ]]; then
+            if [[ $bedrock_enabled == false ]]; then
+                bedrock_port=0
+            elif [[ $BEDROCK_PORT != 0 ]]; then
+                bedrock_port="$BEDROCK_PORT"
+            else
+                [[ $bedrock_port != 0 ]] || bedrock_port=19132
+            fi
+        else
+            bedrock_port="$BEDROCK_PORT"
+        fi
         if [[ ${incompatible} == false ]]; then
             jv_migration_validate_data >/dev/null 2>&1 || { [[ -n ${temp:-} ]] && rm -rf -- "$temp"; trap - RETURN 2>/dev/null || true; emit_error destination_unavailable 'Configured Minecraft data storage could not be validated.'; return 0; }
             jv_restore_validate_data_layout "$DATA_PATH" >/dev/null 2>&1 || { [[ -n ${temp:-} ]] && rm -rf -- "$temp"; trap - RETURN 2>/dev/null || true; emit_error destination_unavailable 'Configured Minecraft data layout could not be validated.'; return 0; }
             check_bedrock="$(jv_migration_bool_to_yesno "$bedrock_enabled")"
-            if [[ $is_native == true ]]; then check_bedrock="$BEDROCK_ENABLED"; fi
+            if [[ $is_native == true && $native_software != fabric && $native_software != neoforge ]]; then check_bedrock="$BEDROCK_ENABLED"; fi
             if [[ $native_software != bedrock ]]; then
                 [[ ${java_port} =~ ^[0-9]+$ ]] || java_port="$JAVA_PORT"
                 [[ ${bedrock_port} =~ ^[0-9]+$ ]] || bedrock_port="$BEDROCK_PORT"

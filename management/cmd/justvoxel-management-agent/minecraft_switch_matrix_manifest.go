@@ -132,7 +132,7 @@ func decodeSwitchMatrixCrossplayCheck(raw []byte) string {
 	case "crossplay_helper_failed", "crossplay_selection_invalid", "crossplay_loader_missing", "geyser_java_target_mismatch",
 		"geyser_request_timeout", "geyser_request_failed", "geyser_response_invalid",
 		"viaversion_request_timeout", "viaversion_request_failed", "viaversion_response_invalid",
-		"viaversion_release_unverified", "viaversion_exact_release_unsupported", "crossplay_mod_artifacts_unverified", "crossplay_mod_request_timeout",
+		"viaversion_release_unverified", "viaversion_exact_release_unsupported", "crossplay_mod_artifacts_unverified", "crossplay_mod_request_timeout", "crossplay_mod_unsupported",
 		"geyser_artifact_unverified", "floodgate_artifact_unverified":
 		return reply.Reason
 	default:
@@ -143,7 +143,7 @@ func decodeSwitchMatrixCrossplayCheck(raw []byte) string {
 func switchMatrixCrossplayPairReason(source, target string) string {
 	for _, check := range []string{source, target} {
 		switch check {
-		case "geyser_java_target_mismatch", "viaversion_exact_release_unsupported":
+		case "geyser_java_target_mismatch", "viaversion_exact_release_unsupported", "crossplay_mod_unsupported":
 			return "managed_crossplay_stack_unsupported"
 		}
 	}

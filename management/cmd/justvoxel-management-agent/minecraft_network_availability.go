@@ -11,11 +11,14 @@ import (
 )
 
 var networkCompatibilityInitMu sync.Mutex
+var networkAdvertisedMinecraftVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}$`)
 
 // Capability results are presentation only. Publication never reads this cache.
 type networkCompatibilityResult struct {
-	Status string
-	Reason string
+	Status                           string
+	Reason                           string
+	InstalledMinecraftVersion        string
+	LatestAdvertisedMinecraftVersion string
 }
 type networkCompatibilityEntry struct {
 	result  networkCompatibilityResult
@@ -118,10 +121,24 @@ func (b *instanceRuntimeBackend) networkCompatibility(ctx context.Context, recor
 	cancel()
 	result := unavailable
 	var response struct {
-		Status string `json:"status"`
+		Status                           string `json:"status"`
+		InstalledMinecraftVersion        string `json:"installed_minecraft_version"`
+		LatestAdvertisedMinecraftVersion string `json:"latest_advertised_minecraft_version"`
 	}
 	if err == nil && len(output) <= 256 && instanceDecode(output, &response) == nil {
 		result = networkCompatibilityPublic(response.Status, c.Version)
+		if response.Status == "compatibility-unavailable" && (c.Software == "fabric" || c.Software == "quilt" || c.Software == "forge" || c.Software == "neoforge") {
+			installed, latest := response.InstalledMinecraftVersion, response.LatestAdvertisedMinecraftVersion
+			if installed != "" || latest != "" {
+				if len(installed) <= 32 && len(latest) <= 32 && installed == c.Version && latest != installed &&
+					networkAdvertisedMinecraftVersion.MatchString(installed) && networkAdvertisedMinecraftVersion.MatchString(latest) {
+					result.InstalledMinecraftVersion = installed
+					result.LatestAdvertisedMinecraftVersion = latest
+				} else {
+					result = unavailable
+				}
+			}
+		}
 	}
 	ttl := 5 * time.Minute
 	if result.Status == "compatibility-check-unavailable" {

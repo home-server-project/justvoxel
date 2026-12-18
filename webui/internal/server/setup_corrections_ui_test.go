@@ -582,6 +582,7 @@ const form = {dataset: {serverType: "pufferfish"}, querySelector: () => null};
 const versionPolicy = {value: "recommended"};
 const versionInput = {value: ""};
 let sequence = 0;
+let timer;
 let fetch = async () => { throw new Error("transport unavailable"); };
 ` + source[start:end] + `
 (async () => {

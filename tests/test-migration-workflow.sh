@@ -1,6 +1,9 @@
 #!/usr/bin/bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if (( EUID != 0 )); then
+    exec podman unshare bash "${repo_root}/tests/test-migration-workflow.sh" "$@"
+fi
 fail(){ echo "FAIL: $*" >&2; exit 1; }
 # Static workflow invariants that require the full appliance at runtime.
 import_files=(
@@ -207,7 +210,7 @@ grep -Fq '"${source_version}" pinned' "${repo_root}/mjust/libexec/migration-impo
 #!/usr/bin/bash
 set -euo pipefail
 case "$1" in
-    inspect) jq -cn --argjson native "$REVIEW_NATIVE" '{expandedBytes:1024,nativeBundle:$native}' ;;
+    inspect) if [[ $REVIEW_NATIVE == true ]]; then exec "$REVIEW_ARCHIVE" "$@"; fi; printf '%s\n' '{"expandedBytes":1024,"nativeBundle":false}' ;;
     extract|verify-native|native-candidate) exec "$REVIEW_ARCHIVE" "$@" ;;
     detect) [[ $REVIEW_NATIVE == false ]] || exit 1; jq -cn --arg root "$REVIEW_FIXTURE/server" --arg type "$REVIEW_CANDIDATE_TYPE" '{candidates:[{root:$root,sourceType:$type,minecraftVersion:"26.2",onlineMode:true,maxPlayers:10,javaPortHint:25565,pluginJarCount:0}]}' ;;
     *) exit 1 ;;
@@ -222,7 +225,14 @@ FIXTURE
 printf '%s\n' '{"state":"stopped","online":0,"names":[]}'
 FIXTURE
     chmod +x "${review_fixture}/helpers/"*
-    export REVIEW_ARCHIVE="$repo_root/mjust/libexec/migration-archive"
+    for helper in migration-archive minecraft-network-runtime managed-crossplay-mods; do
+        sed "s|/usr/libexec/justvoxel/mjust|$review_fixture/helpers|g" \
+            "$repo_root/mjust/libexec/$helper" > "$review_fixture/helpers/real-$helper"
+        chmod +x "$review_fixture/helpers/real-$helper"
+    done
+    mv "$review_fixture/helpers/real-minecraft-network-runtime" "$review_fixture/helpers/minecraft-network-runtime"
+    mv "$review_fixture/helpers/real-managed-crossplay-mods" "$review_fixture/helpers/managed-crossplay-mods"
+    export REVIEW_ARCHIVE="$review_fixture/helpers/real-migration-archive"
     make_native_source() {
         local software="$1" version=26.2 loader='' data="$review_fixture/native-data"
         rm -rf "$data"
@@ -242,7 +252,7 @@ FIXTURE
             if server_is_mod_loader "$software"; then loader=1.2.3; fi
         fi
         jq -cn --arg software "$software" --arg version "$version" --arg loader "$loader" \
-            '{schema:"org.justvoxel.migration",schemaVersion:1,minecraft:{implementation:$software,version:$version,loaderVersion:$loader}}' > "$review_fixture/manifest.json"
+            '{schema:"org.justvoxel.migration",schemaVersion:1,minecraft:{implementation:$software,version:$version,loaderVersion:$loader,onlineMode:($software!="bedrock")},bedrock:{enabled:false}}' > "$review_fixture/manifest.json"
         rm -f "$review_fixture/native.tar.gz"
         "$REVIEW_ARCHIVE" create-native "$data" "$review_fixture/manifest.json" "$review_fixture/native.tar.gz"
     }
@@ -267,7 +277,7 @@ FIXTURE
         printf '%s\n' "$MINECRAFT_SERVER_TYPE" >> "${review_fixture}/availability"
     }
     DATA_PATH="${review_fixture}/server" BACKUP_PATH="${review_fixture}/backups"
-    JAVA_PORT=25565 BEDROCK_PORT=19132 BEDROCK_ENABLED=no
+    JAVA_PORT=25565 BEDROCK_PORT=19132 BEDROCK_ENABLED=no JV_NETWORK_MEMBER=no
     JAVA_MEMORY=4G CONTAINER_MEMORY=6G TIMEZONE=UTC MINECRAFT_IMAGE_TAG=stable
     MINECRAFT_UID=1001 MINECRAFT_GID=1001 BACKUP_KEEP=7
     BACKUP_SCHEDULE='*-*-* 04:30:00' BACKUP_TIMER_ENABLED=yes
@@ -604,6 +614,7 @@ grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INS
         JV_MIGRATION_API_MODE=1 JV_MIGRATION_API_IMPORT_CONFIRMED=yes
         JV_MIGRATION_INSTANCE_CONFIG="${case_dir}/config.json"
         JV_MIGRATION_SOURCE=fixture source_class=paper source_version=26.2
+        native_mod_crossplay=false
         MINECRAFT_SERVER_TYPE=paper MINECRAFT_IMAGE_TAG=stable JV_INSTANCE_IMAGE_DIGEST=''
         JAVA_PORT=25565 BEDROCK_ENABLED=no BEDROCK_PORT=19132
         old_java=25565 old_bedrock_enabled=no old_bedrock=19132
@@ -639,38 +650,45 @@ grep -Fq 'if [[ ${minecraft_was_active} != yes ]]; then systemctl stop "${JV_INS
         source "${fixture}/activate.sh"
     )
 
+    fail_stop_import() {
+        printf 'Import case %s exited with status %s\n' "${failure}" "${rc}" >&2
+        cat "${case_log}" >&2
+        fail "$@"
+    }
+
     for failure in none timeout deactivating query-failed; do
         case_dir="${fixture}/${failure}"
+        case_log="${fixture}/${failure}.log"
         finish_stop=yes assertion_state=inactive
         case "${failure}" in
             timeout) finish_stop=no ;;
             deactivating|query-failed) assertion_state="${failure}" ;;
         esac
         set +e
-        run_stop_import "${case_dir}" "${finish_stop}" "${assertion_state}" > "${fixture}/${failure}.log" 2>&1
+        run_stop_import "${case_dir}" "${finish_stop}" "${assertion_state}" > "${case_log}" 2>&1
         rc=$?
         set -e
-        grep -Fxq 'systemctl --no-block stop minecraft-jv-aaaaaa.service' "${case_dir}/calls" || fail 'Import missed selected stop'
-        [[ $(grep -cFx waited "${case_dir}/calls") == 1 ]] || fail 'Import did not wait through deactivation within its timeout'
+        grep -Fxq 'systemctl --no-block stop minecraft-jv-aaaaaa.service' "${case_dir}/calls" || fail_stop_import 'Import missed selected stop'
+        [[ $(grep -cFx waited "${case_dir}/calls") == 1 ]] || fail_stop_import 'Import did not wait through deactivation within its timeout'
         if [[ ${failure} == none ]]; then
-            [[ ${rc} == 0 && $(cat "${case_dir}/live/world") == imported ]] || fail 'terminal stop did not allow activation'
-            grep -Fxq 'activate with live_modified=yes' "${case_dir}/calls" || fail 'activation was not marked live'
-            grep -Fxq 'instance-version-publish' "${case_dir}/calls" || fail 'terminal stop did not allow publication'
+            [[ ${rc} == 0 && $(cat "${case_dir}/live/world") == imported ]] || fail_stop_import 'terminal stop did not allow activation'
+            grep -Fxq 'activate with live_modified=yes' "${case_dir}/calls" || fail_stop_import 'activation was not marked live'
+            grep -Fxq 'instance-version-publish' "${case_dir}/calls" || fail_stop_import 'terminal stop did not allow publication'
         else
             [[ ${rc} == 1 && $(cat "${case_dir}/live/world") == old && ! -e ${case_dir}/transaction ]] ||
-                fail "failed stop changed live data or stranded staging: ${failure}"
+                fail_stop_import "failed stop changed live data or stranded staging: ${failure}"
             if grep -Eq '^(activate with live_modified=|phase switching$|instance-version-publish$)' "${case_dir}/calls"; then
-                fail "failed stop entered live activation: ${failure}"
+                fail_stop_import "failed stop entered live activation: ${failure}"
             fi
-            grep -Fxq 'start with live_modified=no' "${case_dir}/calls" || fail 'pre-activation failure did not restart destination'
-            grep -Fxq 'result rolled_back pre-activation' "${case_dir}/calls" || fail 'stop failure bypassed pre-activation cleanup'
+            grep -Fxq 'start with live_modified=no' "${case_dir}/calls" || fail_stop_import 'pre-activation failure did not restart destination'
+            grep -Fxq 'result rolled_back pre-activation' "${case_dir}/calls" || fail_stop_import 'stop failure bypassed pre-activation cleanup'
             if [[ ${failure} != timeout ]]; then
-                grep -Fq 'selected Minecraft instance did not finish stopping' "${fixture}/${failure}.log" ||
-                    fail "missing pre-activation stop error: ${failure}"
+                grep -Fq 'selected Minecraft instance did not finish stopping' "${case_log}" ||
+                    fail_stop_import "missing pre-activation stop error: ${failure}"
             fi
         fi
         if grep -E '^(systemctl|podman) ' "${case_dir}/calls" | grep -Ev ' minecraft-jv-aaaaaa(\.service)?$'; then
-            fail 'Import targeted another instance'
+            fail_stop_import 'Import targeted another instance'
         fi
     done
 )

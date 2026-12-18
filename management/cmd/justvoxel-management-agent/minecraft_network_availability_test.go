@@ -136,7 +136,8 @@ func TestNetworkRuntimePollingOmitsCompatibilityChecks(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 	roleServerForTest(roleAdministrator).minecraftNetworkStatus(rr, authorizedRequest("GET", "/v1/minecraft/network?runtime_only=true", ""))
-	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"state":`) || strings.Contains(rr.Body.String(), `"eligible":`) {
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"state":`) || strings.Contains(rr.Body.String(), `"eligible":`) ||
+		strings.Contains(rr.Body.String(), `"installed_minecraft_version":`) || strings.Contains(rr.Body.String(), `"latest_advertised_minecraft_version":`) {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
 	for _, id := range []string{f.configs[0].ID, f.configs[1].ID} {
@@ -144,6 +145,77 @@ func TestNetworkRuntimePollingOmitsCompatibilityChecks(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(f.backend.root, id, name)); !os.IsNotExist(err) {
 				t.Fatal("status created evidence", name, err)
 			}
+		}
+	}
+}
+
+func TestNetworkCompatibilityVersionCacheAndValidation(t *testing.T) {
+	record := instanceRuntimeRecord{Runtime: minecraftInstanceRuntimeConfig{
+		ID: "jv-abc123", Software: "neoforge", Version: "26.3", VersionPolicy: "pinned",
+		LoaderVersion: "26.3.0.102", ImageTag: "java25",
+	}}
+	b := &instanceRuntimeBackend{}
+	checks := 0
+	status, installed, latest := "compatibility-unavailable", "26.3", "26.2.10"
+	b.command = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "backend-availability-key" {
+			return []byte(strings.Repeat("a", 64)), nil
+		}
+		if args[0] != "backend-availability" {
+			t.Fatal("unexpected command", args)
+		}
+		checks++
+		return json.Marshal(map[string]string{
+			"status": status, "installed_minecraft_version": installed, "latest_advertised_minecraft_version": latest,
+		})
+	}
+	expire := func() {
+		for _, entry := range b.networkCompatibilityCache.entries {
+			entry.expires = time.Now().Add(-time.Second)
+		}
+	}
+	ctx := context.Background()
+	first := b.networkCompatibility(ctx, record)
+	if first.Status != status || first.InstalledMinecraftVersion != installed || first.LatestAdvertisedMinecraftVersion != latest {
+		t.Fatal(first)
+	}
+	latest = "26.2.11"
+	if got := b.networkCompatibility(ctx, record); got != first || checks != 1 {
+		t.Fatal(got, checks)
+	}
+	expire()
+	if got := b.networkCompatibility(ctx, record); got.Status != status || got.LatestAdvertisedMinecraftVersion != latest || checks != 2 {
+		t.Fatal(got, checks)
+	}
+	for _, software := range []string{"fabric", "quilt", "forge", "neoforge"} {
+		record.Runtime.Software = software
+		expire()
+		status, installed, latest = "compatibility-unavailable", "26.3", "26.2.10"
+		if got := b.networkCompatibility(ctx, record); got.Status != status || got.InstalledMinecraftVersion != installed || got.LatestAdvertisedMinecraftVersion != latest {
+			t.Fatal(software, got)
+		}
+	}
+	record.Runtime.Software = "neoforge"
+	for _, tc := range []struct{ status, installed, latest, want string }{
+		{"compatibility-unavailable", "26.3", "26.3", "compatibility-check-unavailable"},
+		{"compatibility-unavailable", "26.2", "26.1", "compatibility-check-unavailable"},
+		{"compatibility-unavailable", "26.3", "", "compatibility-check-unavailable"},
+		{"compatibility-unavailable", "26.3", "26.1-rc.1", "compatibility-check-unavailable"},
+		{"compatibility-unavailable", "26.3", "26." + strings.Repeat("1", 31), "compatibility-check-unavailable"},
+		{"compatibility-unavailable", "26.3", "https://private.invalid", "compatibility-check-unavailable"},
+		{"compatibility-check-unavailable", "26.3", "26.2", "compatibility-check-unavailable"},
+		{"compatibility-conflict", "26.3", "26.2", "compatibility-unavailable"},
+		{"supported", "26.3", "26.2", "supported"},
+	} {
+		expire()
+		status, installed, latest = tc.status, tc.installed, tc.latest
+		got := b.networkCompatibility(ctx, record)
+		want := networkCompatibilityPublic(tc.status, record.Runtime.Version)
+		if tc.want == "compatibility-check-unavailable" {
+			want = networkCompatibilityPublic(tc.want, "")
+		}
+		if got != want {
+			t.Fatal(tc, got)
 		}
 	}
 }
@@ -169,7 +241,9 @@ func TestNetworkStatusPublishesDynamicAvailability(t *testing.T) {
 					case "backend-availability-key":
 						return []byte(strings.Repeat("a", 64)), nil
 					case "backend-availability":
-						return json.Marshal(map[string]string{"status": reply})
+						return json.Marshal(map[string]string{
+							"status": reply, "installed_minecraft_version": "26.3", "latest_advertised_minecraft_version": "26.2",
+						})
 					default:
 						t.Fatal("status attempted a mutation", args)
 					}
@@ -183,10 +257,12 @@ func TestNetworkStatusPublishesDynamicAvailability(t *testing.T) {
 			roleServerForTest(roleAdministrator).minecraftNetworkStatus(rr, authorizedRequest("GET", "/v1/minecraft/network", ""))
 			var status struct {
 				Servers []struct {
-					ID       string `json:"id"`
-					Eligible bool   `json:"eligible"`
-					Status   string `json:"compatibility_status"`
-					Reason   string `json:"compatibility_reason"`
+					ID                               string `json:"id"`
+					Eligible                         bool   `json:"eligible"`
+					Status                           string `json:"compatibility_status"`
+					Reason                           string `json:"compatibility_reason"`
+					InstalledMinecraftVersion        string `json:"installed_minecraft_version"`
+					LatestAdvertisedMinecraftVersion string `json:"latest_advertised_minecraft_version"`
 				} `json:"servers"`
 			}
 			if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &status) != nil {
@@ -198,6 +274,13 @@ func TestNetworkStatusPublishesDynamicAvailability(t *testing.T) {
 					found = true
 					want := networkCompatibilityPublic(reply, "26.3")
 					if server.Eligible != (reply == "supported") || server.Status != want.Status || server.Reason != want.Reason {
+						t.Fatal(server)
+					}
+					if reply == "compatibility-unavailable" {
+						if server.InstalledMinecraftVersion != "26.3" || server.LatestAdvertisedMinecraftVersion != "26.2" {
+							t.Fatal(server)
+						}
+					} else if server.InstalledMinecraftVersion != "" || server.LatestAdvertisedMinecraftVersion != "" {
 						t.Fatal(server)
 					}
 				}

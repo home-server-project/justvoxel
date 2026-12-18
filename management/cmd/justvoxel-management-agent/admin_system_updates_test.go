@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -371,12 +372,51 @@ func isolateSystemUpdateLock(t *testing.T) {
 	dir := t.TempDir()
 	acquireSystemUpdateLock = func() (*os.File, error) { return os.CreateTemp(dir, "system-update-lock-") }
 }
+
+func TestBootcCommand(t *testing.T) {
+	diagnostics, err := os.ReadFile("setup_diagnostics.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diagnostics), `return bootcCommand(ctx, "status", "--json").CombinedOutput()`) {
+		t.Fatal("setup diagnostics must use isolated bootc status --json")
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"status", []string{"status", "--json", "--format-version=1"}},
+		{"setup diagnostics", []string{"status", "--json"}},
+		{"check", []string{"upgrade", "--check"}},
+		{"download", []string{"upgrade", "--download-only"}},
+		{"activate", []string{"upgrade", "--from-downloaded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := append([]string{"/usr/bin/unshare", "--mount", "--propagation", "slave", "--", "/usr/bin/bootc"}, tc.args...)
+			cmd := bootcCommand(context.Background(), tc.args...)
+			if cmd.Path != want[0] || !slices.Equal(cmd.Args, want) {
+				t.Fatalf("got path %q and args %q, want path %q and args %q", cmd.Path, cmd.Args, want[0], want)
+			}
+		})
+	}
+}
+
 func TestDownloadOnlyStageAndAutomaticSchedulingContract(t *testing.T) {
 	source, err := os.ReadFile("admin_system_updates.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{`exec.CommandContext(ctx, "bootc", "upgrade", "--check")`, `exec.CommandContext(ctx, "bootc", "upgrade", "--download-only")`, `exec.CommandContext(ctx, "bootc", "upgrade", "--from-downloaded")`} {
+	if strings.Count(string(source), "exec.Command") != 1 {
+		t.Fatal("all bootc operations must use the isolated command helper")
+	}
+	for _, command := range []string{
+		`args = append([]string{"--mount", "--propagation", "slave", "--", "/usr/bin/bootc"}, args...)`,
+		`return exec.CommandContext(ctx, "/usr/bin/unshare", args...)`,
+		`return bootcCommand(ctx, "status", "--json", "--format-version=1").Output()`,
+		`return bootcCommand(ctx, "upgrade", "--download-only").CombinedOutput()`,
+		`return bootcCommand(ctx, "upgrade", "--check").CombinedOutput()`,
+		`return bootcCommand(ctx, "upgrade", "--from-downloaded").Run()`,
+	} {
 		if !strings.Contains(string(source), command) {
 			t.Fatal(command)
 		}

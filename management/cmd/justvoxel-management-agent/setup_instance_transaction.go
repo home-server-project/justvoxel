@@ -37,10 +37,7 @@ var runSetupInstanceRuntimeAction = runSetupInstanceAction
 var setupPolicyRoot = "/etc/justvoxel"
 var setupInstanceMarker = "/var/lib/justvoxel/management/setup-in-progress"
 
-func (b *instanceRuntimeBackend) setupPolicyDirectory(addServer, create bool) (*os.File, error) {
-	if addServer {
-		return b.privateDirectory(setupPolicyRoot, create)
-	}
+func (b *instanceRuntimeBackend) setupPolicyDirectory(create bool) (*os.File, error) {
 	if !filepath.IsAbs(setupPolicyRoot) || filepath.Clean(setupPolicyRoot) != setupPolicyRoot || setupPolicyRoot == "/" {
 		return nil, errInstanceRecovery
 	}
@@ -136,7 +133,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 	}
 	e, err := setupInstanceRead(r.OperationID, r.PlanFingerprint)
 	if action == "validate" && errors.Is(err, os.ErrNotExist) {
-		policyDir, policyErr := b.setupPolicyDirectory(r.AddServer, false)
+		policyDir, policyErr := b.setupPolicyDirectory(false)
 		hadPolicyRoot := policyErr == nil
 		if policyErr == nil {
 			policyDir.Close()
@@ -184,7 +181,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 		if err = b.writePrivate(setupInstanceMarker, []byte(r.OperationID+" "+r.PlanFingerprint+"\n"), false); err != nil {
 			return response, err
 		}
-		policyDir, policyErr := b.setupPolicyDirectory(r.AddServer, true)
+		policyDir, policyErr := b.setupPolicyDirectory(true)
 		if policyErr != nil {
 			return response, policyErr
 		}
@@ -212,7 +209,7 @@ func runSetupInstanceAction(ctx context.Context, action string, r setupRuntimeTr
 		if r.Server.BedrockEnabled {
 			port = r.Minecraft.BedrockPort
 		}
-		c := minecraftInstanceRuntimeConfig{JavaPort: r.Minecraft.JavaPort, BedrockEnabled: r.Server.BedrockEnabled, BedrockPort: port, JavaMemory: r.Minecraft.JavaMemory, ContainerMemory: r.Minecraft.ContainerMemory, Software: r.Minecraft.ServerType, LoaderVersion: r.Minecraft.LoaderVersion, PufferfishBuild: r.Minecraft.PufferfishBuild, Version: r.Minecraft.Version, VersionPolicy: r.Minecraft.VersionPolicy, PaperChannel: "default", ImageTag: r.Minecraft.ImageTag, StartOnBoot: !r.AddServer || r.StartOnBoot, EULAAccepted: true, UID: uid, GID: gid, GameMode: r.Minecraft.GameMode, Difficulty: "normal", MaxPlayers: r.Server.MaxPlayers, Whitelist: true, EnforceWhitelist: true, MOTD: r.Server.MOTD, RCONPassword: hex.EncodeToString(secret[:])}
+		c := minecraftInstanceRuntimeConfig{JavaPort: r.Minecraft.JavaPort, BedrockEnabled: r.Server.BedrockEnabled, BedrockPort: port, JavaMemory: r.Minecraft.JavaMemory, ContainerMemory: r.Minecraft.ContainerMemory, Software: r.Minecraft.ServerType, LoaderVersion: r.Minecraft.LoaderVersion, PufferfishBuild: r.Minecraft.PufferfishBuild, Version: r.Minecraft.Version, VersionPolicy: r.Minecraft.VersionPolicy, PaperChannel: "default", ImageTag: r.Minecraft.ImageTag, StartOnBoot: (!r.AddServer && !r.StartOnBootExplicit) || r.StartOnBoot, EULAAccepted: true, UID: uid, GID: gid, GameMode: r.Minecraft.GameMode, Difficulty: "normal", MaxPlayers: r.Server.MaxPlayers, Whitelist: true, EnforceWhitelist: true, MOTD: r.Server.MOTD, RCONPassword: hex.EncodeToString(secret[:])}
 		if c.Software == "bedrock" {
 			c.BedrockTCPPort, c.BedrockUDPStart, c.BedrockUDPEnd = r.Minecraft.BedrockTCPPort, r.Minecraft.BedrockUDPStart, r.Minecraft.BedrockUDPEnd
 			c.JavaPort = 0
@@ -365,7 +362,7 @@ func (b *instanceRuntimeBackend) waitSetupInstanceRunning(ctx context.Context, i
 		switch state.State {
 		case "running":
 			return nil
-		case "starting":
+		case "starting", "transitioning":
 			starting = true
 		case "stopped":
 			if starting || !time.Now().Before(graceUntil) {
@@ -396,7 +393,7 @@ func (b *instanceRuntimeBackend) waitSetupInstanceInactive(ctx context.Context, 
 		switch state.State {
 		case "stopped", "failed", "configured":
 			return nil
-		case "starting", "stopping":
+		case "starting", "stopping", "transitioning", "restart_pending":
 		default:
 			return errInstanceRecovery
 		}
@@ -473,7 +470,7 @@ func rollbackSetupInstance(ctx context.Context, e *setupInstanceEvidence, save f
 				}
 			}
 		}
-		if state.State == "starting" {
+		if state.State == "starting" || state.State == "restart_pending" || state.State == "transitioning" {
 			// Cancel the accepted start job and wait for this generated unit only.
 			if _, err = b.command(ctx, "systemctl", "stop", "--", "minecraft-"+id+".service"); err != nil {
 				return instanceRuntimeFailure("Setup instance startup could not be stopped safely.")

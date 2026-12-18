@@ -49,8 +49,11 @@ type minecraftInstanceRuntimeConfig struct {
 	BedrockOfficialDownload bool `json:"bedrock_official_download,omitempty"`
 	// A reviewed Clone exclusion also suppresses automatic content after later Version updates.
 	SwitchCloneExclusions bool   `json:"switch_clone_exclusions,omitempty"`
+	OmitViaVersion        bool   `json:"omit_viaversion,omitempty"`
+	OmitViaBackwards      bool   `json:"omit_viabackwards,omitempty"`
 	ID                    string `json:"id"`
 	JavaPort              int    `json:"java_port"`
+	Translation           string `json:"translation_sha256,omitempty"`
 	BedrockEnabled        bool   `json:"bedrock_enabled"`
 	BedrockPort           int    `json:"bedrock_port"`
 	BedrockTCPPort        int    `json:"bedrock_tcp_port,omitempty"`
@@ -101,6 +104,7 @@ type minecraftInstanceRuntimeFiles struct {
 	QuadletPath     string
 	EnvironmentPath string
 	DataPath        string
+	Companions      map[string][]byte
 	Quadlet         []byte
 	Environment     []byte // private; must never be returned through a preview API/log
 }
@@ -425,6 +429,9 @@ func (s *minecraftInstanceStore) validateInstanceRuntimeConfigs(ctx minecraftIns
 		if limit-heap < 512 {
 			return nil, errors.New("container memory must leave at least 512 MiB above Java memory")
 		}
+		if !c.validTranslation() {
+			return nil, errors.New("invalid cross-play evidence")
+		}
 		if limit > ctx.TotalMemoryMiB-1024 {
 			return nil, errors.New("container memory must leave at least 1 GiB for the appliance")
 		}
@@ -515,6 +522,19 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 		}
 		if c.PreserveContent || !javaServerManagedViaVersion(c.Software) {
 			source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+		} else if c.OmitViaVersion || c.OmitViaBackwards {
+			projects := make([]string, 0, 2)
+			if !c.OmitViaVersion {
+				projects = append(projects, "paper:viaversion")
+			}
+			if !c.OmitViaBackwards {
+				projects = append(projects, "paper:viabackwards")
+			}
+			if len(projects) == 0 {
+				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+			} else {
+				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "MODRINTH_PROJECTS="+strings.Join(projects, ",")+"\n")
+			}
 		}
 		f.Environment, err = instanceRuntimeTemplate([]byte(source), values)
 		if err != nil {
@@ -540,7 +560,7 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 			install = "[Install]\nWantedBy=multi-user.target"
 		}
 		bedrockPublish := ""
-		if c.BedrockEnabled {
+		if c.BedrockEnabled && c.Translation == "" {
 			bedrockPublish = "PublishPort=" + strconv.Itoa(c.BedrockPort) + ":19132/tcp\nPublishPort=" + strconv.Itoa(c.BedrockPort) + ":19132/udp"
 		}
 		f.Quadlet, err = instanceRuntimeTemplate(quadletTemplate, map[string]string{
@@ -551,6 +571,9 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 		})
 		if err != nil {
 			return nil, err
+		}
+		if c.Translation != "" {
+			f.translate(c)
 		}
 		if c.MatrixFixture {
 			f.Quadlet = bytes.ReplaceAll(f.Quadlet, []byte("PublishPort="), []byte("PublishPort=127.0.0.1:"))
@@ -652,6 +675,11 @@ func (s *minecraftInstanceStore) stageInstanceRuntimeFiles(ctx minecraftInstance
 		return file.Close()
 	}
 	for _, f := range files {
+		for name, data := range f.Companions {
+			if err := write(filepath.Join(temp, name), data); err != nil {
+				return err
+			}
+		}
 		if err := write(filepath.Join(temp, f.ID+".env"), f.Environment); err != nil {
 			return err
 		}

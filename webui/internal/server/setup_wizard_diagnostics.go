@@ -102,7 +102,7 @@ func (a *App) setupWizardDiagnosticDownload(w http.ResponseWriter, r *http.Reque
 	if r.URL.Path == "/setup/progress/"+id+"/log/view" {
 		w.Header().Set("Content-Disposition", "inline")
 	} else {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"justvoxel-setup-%s.log\"", id))
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"justvoxel-setup-%s.txt\"", id))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

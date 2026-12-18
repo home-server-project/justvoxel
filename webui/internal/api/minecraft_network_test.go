@@ -36,7 +36,7 @@ func TestMinecraftNetworkCompatibilityAndRuntimeTransport(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/minecraft/network" {
 			t.Fatal(r.Method, r.URL)
 		}
-		body := `{"servers":[{"id":"jv-abc123","software":"forge","eligible":false,"state":"running","compatibility_status":"compatibility-unavailable","compatibility_reason":"Network compatibility is not currently available for Minecraft 26.3."}]}`
+		body := `{"servers":[{"id":"jv-abc123","software":"forge","eligible":false,"state":"running","compatibility_status":"compatibility-unavailable","compatibility_reason":"Network compatibility is not currently available for Minecraft 26.3.","installed_minecraft_version":"26.3","latest_advertised_minecraft_version":"26.2"}]}`
 		if r.URL.Query().Get("runtime_only") == "true" {
 			body = `{"servers":[{"id":"jv-abc123","state":"starting"}]}`
 		}
@@ -46,9 +46,15 @@ func TestMinecraftNetworkCompatibilityAndRuntimeTransport(t *testing.T) {
 	if err != nil || len(status.Servers) != 1 || status.Servers[0].Eligible || status.Servers[0].CompatibilityStatus != "compatibility-unavailable" || status.Servers[0].CompatibilityReason == "" {
 		t.Fatal(status, err)
 	}
+	if status.Servers[0].InstalledMinecraftVersion != "26.3" || status.Servers[0].LatestAdvertisedMinecraftVersion != "26.2" {
+		t.Fatal(status.Servers[0])
+	}
 	status, err = client.MinecraftNetworkRuntime(context.Background(), "token")
 	if err != nil || len(status.Servers) != 1 || status.Servers[0].State != "starting" {
 		t.Fatal(status, err)
+	}
+	if status.Servers[0].InstalledMinecraftVersion != "" || status.Servers[0].LatestAdvertisedMinecraftVersion != "" {
+		t.Fatal(status.Servers[0])
 	}
 }
 

@@ -1,0 +1,8 @@
+[Unit]
+Description=Recover failed JustVoxel translation activation for %i
+After=minecraft-%i.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=180
+ExecStart=/usr/bin/flock -w 60 /run/justvoxel-minecraft-maintenance.lock /usr/libexec/justvoxel/management-agent translation-failed %i

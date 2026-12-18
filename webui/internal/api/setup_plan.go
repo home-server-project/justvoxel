@@ -65,7 +65,7 @@ type AdminSetupPlanBackupsRequest struct {
 type AdminSetupPlanRequest struct {
 	AddServer           bool                           `json:"add_server,omitempty"`
 	StartAfterSetup     bool                           `json:"start_after_setup,omitempty"`
-	StartOnBoot         bool                           `json:"start_on_boot,omitempty"`
+	StartOnBoot         bool                           `json:"start_on_boot"`
 	MountedOnly         bool                           `json:"mounted_only,omitempty"`
 	DiagnosticSessionID string                         `json:"diagnostic_session_id,omitempty"`
 	Server              AdminSetupPlanServerRequest    `json:"server"`
@@ -198,6 +198,9 @@ func (c *Client) AdminSetupPlan(ctx context.Context, session string, request Adm
 
 	client := *c.http
 	client.Timeout = adminSetupPlanClientTimeout
+	if request.Server.BedrockEnabled && (request.Minecraft.ServerType == "fabric" || request.Minecraft.ServerType == "neoforge") {
+		client.Timeout += 10 * time.Minute
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, fmt.Errorf("management API unavailable: %w", err)

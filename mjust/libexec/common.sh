@@ -498,17 +498,18 @@ jv_crossplay_viaversion_supports() {
     fi
 }
 
-# Verify an exact runtime against the current Geyser Java target.
+# Verify an exact runtime using its standalone platform.
 jv_managed_crossplay_compatible() {
     jv_managed_crossplay_check "$@" >/dev/null
 }
 
 # The matrix records only fixed failure codes from the same compatibility check.
 jv_managed_crossplay_check() {
-    local software="$1" game="$2" loader="$3" geyser="$4" reason status
-    [[ -n ${software} && ${game} =~ ^[0-9]+([.][0-9]+){1,2}$ && ${geyser} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] &&
+    local software="$1" game="$2" loader="$3" geyser="${4:-}" reason status
+    [[ -n ${software} && ${game} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] &&
         server_supports_managed_crossplay "${software}" || { printf crossplay_selection_invalid; return 1; }
     if server_supports_viaversion "${software}"; then
+        [[ ${geyser} =~ ^[0-9]+([.][0-9]+){1,2}$ ]] || { printf geyser_request_failed; return 1; }
         bedrock_crossplay_supports_version "${game}" "${geyser}" && return 0
         if [[ $(printf '%s\n' "${game}" "${geyser}" | sort -V | tail -n1) != "${geyser}" ]]; then
             reason=geyser_java_target_mismatch
@@ -524,16 +525,17 @@ jv_managed_crossplay_check() {
                 *) reason=viaversion_release_unverified ;;
             esac
         fi
-    elif ! bedrock_crossplay_supports_version "${game}" "${geyser}"; then
-        reason=geyser_java_target_mismatch
     elif [[ -z ${loader} ]]; then
         reason=crossplay_loader_missing
     elif jv_crossplay_mod_compatible "${software}" "${game}" "${loader}" >/dev/null; then
         return 0
     else
         status=$?
-        reason=crossplay_mod_artifacts_unverified
-        [[ ${status} != 124 ]] || reason=crossplay_mod_request_timeout
+        case ${status} in
+            8) reason=crossplay_mod_unsupported ;;
+            124) reason=crossplay_mod_request_timeout ;;
+            *) reason=crossplay_mod_artifacts_unverified ;;
+        esac
     fi
     printf '%s' "${reason}"
     return 1
@@ -1471,14 +1473,16 @@ update_firewall_ports() {
 wait_for_rcon() {
     local timeout="${1:-900}" elapsed=0
     local container="${JV_INSTANCE_CONTAINER:-minecraft}" unit="${JV_INSTANCE_UNIT:-minecraft.service}"
-    local properties key value loaded active sub job
+    local properties key value loaded active sub job restarts
+    local restart_baseline='' auto_restart_hits=0
     while (( elapsed < timeout )); do
         # A stopping container can still answer RCON; check the unit after the probe.
         if podman exec "${container}" rcon-cli list >/dev/null 2>&1 &&
             systemctl is-active --quiet "${unit}"; then
             return 0
         fi
-        # A queued start or automatic restart can still make progress.
+        # A queued start or automatic restart can still make progress, but a
+        # sustained auto-restart / NRestarts crash-loop must abort promptly.
         if properties="$(systemctl show --all --property=LoadState,ActiveState,SubState,Job -- "${unit}" 2>/dev/null)"; then
             loaded= active= sub= job=unknown
             while IFS='=' read -r key value; do
@@ -1489,8 +1493,28 @@ wait_for_rcon() {
                     Job) job="${value}" ;;
                 esac
             done <<< "${properties}"
-            if [[ ${loaded} == loaded && ( -z ${job} || ${job} == 0 ) &&
-                  ( ${active}:${sub} == failed:failed || ${active}:${sub} == inactive:dead ) ]]; then
+            if [[ ${loaded} == loaded ]]; then
+                if [[ ( -z ${job} || ${job} == 0 ) && ( ${active}:${sub} == failed:failed || ${active}:${sub} == inactive:dead ) ]]; then
+                    return 2
+                fi
+                case "${active}:${sub}" in
+                    activating:auto-restart|activating:auto-restart-queued|activating:failed-before-auto-restart)
+                        auto_restart_hits=$((auto_restart_hits + 1))
+                        if (( auto_restart_hits >= 3 )); then
+                            return 2
+                        fi
+                        ;;
+                    active:running)
+                        auto_restart_hits=0
+                        ;;
+                esac
+            fi
+        fi
+        restarts="$(systemctl show --property=NRestarts --value -- "${unit}" 2>/dev/null || true)"
+        if [[ ${restarts} =~ ^[0-9]+$ ]]; then
+            if [[ -z ${restart_baseline} ]] || (( restarts < restart_baseline )); then
+                restart_baseline="${restarts}"
+            elif (( restarts >= restart_baseline + 3 )); then
                 return 2
             fi
         fi

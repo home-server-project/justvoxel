@@ -360,12 +360,19 @@ func TestSetupImagePreservesServerSoftwareRequirements(t *testing.T) {
 			var checked [][]string
 			base := f.backend.command
 			f.backend.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				if cmd == translationHelper {
+					if !tc.crossplay || !slices.Equal(args, []string{"resolve", tc.software, version, tc.loader}) {
+						t.Fatal("unexpected translation command", args)
+					}
+					checked = append(checked, args)
+					return []byte("native"), nil
+				}
 				if cmd == instanceRuntimeHelper {
 					checked = append(checked, args)
 					if args[0] == "channel" {
 						return []byte(channel), nil
 					}
-					if args[0] == "bedrock-release" || args[0] == "crossplay" {
+					if args[0] == "bedrock-release" {
 						return nil, nil
 					}
 				}
@@ -390,10 +397,10 @@ func TestSetupImagePreservesServerSoftwareRequirements(t *testing.T) {
 				default:
 					args = append(args, tc.loader)
 				}
-				want = append(want, args)
 				if tc.crossplay {
-					want = append(want, []string{"crossplay", tc.software, version, tc.loader})
+					want = append(want, []string{"resolve", tc.software, version, tc.loader})
 				}
+				want = append(want, args)
 			}
 			if !reflect.DeepEqual(checked, want) {
 				t.Fatal("server-specific prerequisite checks changed", checked)
@@ -859,4 +866,64 @@ func TestSetupSchemaOneEvidenceRetainsLegacyRecoveryContract(t *testing.T) {
 	if err != nil || !out.OK || out.Phase != "runtime_rolled_back" || !d.removed {
 		t.Fatal("legacy compatibility path lost", out, err)
 	}
+}
+
+func TestProvisionalSetupRollbackStopsAutoRestartAndResetsFailedUnit(t *testing.T) {
+	t.Run("auto-restart", func(t *testing.T) {
+		f, r := newProvisionalSetupFixture(t, false)
+		b := f.backend
+		e := setupActions(t, r, "validate", "apply")
+		id := e.Record.Runtime.ID
+		autoRestart := true
+		stopped := false
+		base := b.command
+		b.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+			if cmd == "systemctl" && len(args) > 1 && args[0] == "show" && args[len(args)-1] == "minecraft-"+id+".service" && autoRestart {
+				return []byte("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nJob=23\n"), nil
+			}
+			if cmd == "systemctl" && slices.Equal(args, []string{"stop", "--", "minecraft-" + id + ".service"}) {
+				stopped = true
+				autoRestart = false
+			}
+			return base(ctx, cmd, args...)
+		}
+		setupActions(t, r, "rollback")
+		if !stopped {
+			t.Fatal("auto-restart provisional unit was not stopped during rollback")
+		}
+		dir, env, q := b.paths(id)
+		for _, p := range []string{dir, env, q, e.Record.Storage.DataPath} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatal("provisional resource survived", p, err)
+			}
+		}
+	})
+	t.Run("failed-unit", func(t *testing.T) {
+		f, r := newProvisionalSetupFixture(t, false)
+		b := f.backend
+		e := setupActions(t, r, "validate", "apply")
+		id := e.Record.Runtime.ID
+		dir, env, q := b.paths(id)
+		f.states[id] = "failed"
+		resetFailed := false
+		base := b.command
+		b.command = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+			if cmd == "systemctl" && slices.Equal(args, []string{"reset-failed", "--", "minecraft-" + id + ".service"}) {
+				if _, err := os.Lstat(q); err != nil {
+					t.Fatal("reset-failed ran after quadlet removal", err)
+				}
+				resetFailed = true
+			}
+			return base(ctx, cmd, args...)
+		}
+		setupActions(t, r, "rollback")
+		if !resetFailed || f.states[id] != "" {
+			t.Fatal("failed provisional unit was not reset and unloaded", resetFailed, f.states[id])
+		}
+		for _, p := range []string{dir, env, q, e.Record.Storage.DataPath} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatal("provisional resource survived", p, err)
+			}
+		}
+	})
 }

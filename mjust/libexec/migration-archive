@@ -5,7 +5,7 @@ command_name="${1:-}"
 shift || true
 
 case "${command_name}" in
-    inspect|extract|copy-dir|detect|native-data|native-candidate|create-native|verify-native) ;;
+    inspect|extract|copy-dir|detect|native-data|native-candidate|native-prepare|staged-digest|create-native|verify-native) ;;
     *)
         echo 'Usage: migration-archive {inspect|extract|copy-dir|detect|native-data|native-candidate|create-native|verify-native} ...' >&2
         exit 2
@@ -14,12 +14,15 @@ esac
 
 python3 - "${command_name}" "$@" <<'PY'
 import hashlib
+import base64
+import io
 import json
 import os
 import pathlib
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -33,11 +36,35 @@ MAX_PATH = int(os.environ.get("JV_MIGRATION_MAX_PATH", "1024"))
 MAX_MANIFEST = int(os.environ.get("JV_MIGRATION_MAX_MANIFEST_BYTES", str(1024 * 1024)))
 MAX_INDEX = int(os.environ.get("JV_MIGRATION_MAX_INDEX_BYTES", str(128 * 1024 * 1024)))
 NATIVE_ROOT = "justvoxel-migration"
+LIBEXEC = "/usr/libexec/justvoxel/mjust"
+MOD_CROSSPLAY = {
+    "fabric": ("Geyser-Fabric", "floodgate-fabric.jar"),
+    "neoforge": ("Geyser-NeoForge", "floodgate-neoforge.jar"),
+}
 
 
 def fail(message):
     print(f"ERROR: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def decode_manifest(data):
+    def unique(fields):
+        document = dict(fields)
+        if len(document) != len(fields):
+            raise ValueError("duplicate manifest field")
+        return document
+
+    def invalid_constant(_):
+        raise ValueError("invalid manifest number")
+
+    try:
+        result = json.loads(data, object_pairs_hook=unique, parse_constant=invalid_constant)
+        if not isinstance(result, dict):
+            raise ValueError("invalid manifest document")
+        return result
+    except (ValueError, RecursionError):
+        fail("invalid native migration manifest JSON")
 
 
 def path_parts(name):
@@ -517,7 +544,7 @@ def external_software(root):
     return source_type, supported
 
 
-def java_data(root, version=None):
+def java_data(root, version=None, software=None, artifact_hashes=None):
     props_path = os.path.join(root, "server.properties")
     props = read_properties(props_path)
     level = props.get("level-name", "world") or "world"
@@ -538,13 +565,29 @@ def java_data(root, version=None):
         os.path.join(root, "plugins", "Floodgate", "key.pem"),
         os.path.join(root, "plugins", "Geyser-Spigot", "key.pem"),
     ]
-    geyser_enabled = os.path.isfile(geyser_cfg) or any("geyser" in p.lower() for p in plugins)
+    if software in MOD_CROSSPLAY:
+        geyser, floodgate = MOD_CROSSPLAY[software]
+        geyser_cfg = os.path.join(root, "config", geyser, "config.yml")
+        floodgate_key_paths = [os.path.join(root, "config", "floodgate", "key.pem")]
+        geyser_enabled = geyser + ".jar" in (artifact_hashes or {})
+        floodgate_enabled = floodgate in (artifact_hashes or {})
+    else:
+        geyser_enabled = os.path.isfile(geyser_cfg) or any("geyser" in p.lower() for p in plugins)
+        floodgate_enabled = any("floodgate" in p.lower() for p in plugins) or any(os.path.isfile(p) for p in floodgate_key_paths)
     geyser_port = None
     geyser_auth_type = None
     if os.path.isfile(geyser_cfg):
         try:
             text = read_small_file(geyser_cfg, 4 * 1024 * 1024).decode("utf-8", errors="replace")
-            auth_matches = re.findall(r"(?mi)^[ \t]*auth-type:[ \t]*['\"]?([A-Za-z0-9_-]+)", text)
+            authentication = text
+            if software in MOD_CROSSPLAY:
+                section = re.search(r"(?m)^java:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*", text)
+                if section is None:
+                    section = re.search(r"(?m)^remote:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*", text)
+                authentication = section.group() if section else ""
+            auth_matches = re.findall(r"(?mi)^[ \t]*auth-type:[ \t]*['\"]?([A-Za-z0-9_-]+)", authentication)
+            if software in MOD_CROSSPLAY and len(auth_matches) > 1:
+                fail("native Geyser configuration contains ambiguous authentication")
             if auth_matches:
                 geyser_auth_type = auth_matches[-1].lower()
             in_bedrock = False
@@ -569,7 +612,6 @@ def java_data(root, version=None):
                             break
         except OSError:
             pass
-    floodgate_enabled = any("floodgate" in p.lower() for p in plugins) or any(os.path.isfile(p) for p in floodgate_key_paths)
     floodgate_key = next((p for p in floodgate_key_paths if os.path.isfile(p)), None)
     floodgate_sha = None
     if floodgate_key:
@@ -619,17 +661,29 @@ def detect_one(root):
     return data
 
 
-def native_data(root, software, version):
+def native_data(root, software, version, artifacts=None):
     if software == "bedrock":
         worlds = pathlib.Path(root) / "worlds"
         if not any(path.is_file() for path in worlds.glob("*/level.dat")):
             fail("native Bedrock world data is missing")
         return {"onlineMode": None, "pluginJars": [], "pluginJarCount": 0,
                 "geyserEnabled": False, "floodgateEnabled": False}
-    data = java_data(root, None if version == "LATEST" else version)
+    data = java_data(root, None if version == "LATEST" else version, software, artifacts)
     if not data or data["onlineMode"] is None:
         fail("selected Java world or online-mode evidence is missing")
     return data
+
+
+def require_native_crossplay(candidate, translation=None, key_hash=None):
+    if translation:
+        if (candidate["geyserEnabled"] or not candidate["floodgateEnabled"]
+                or not candidate["floodgateKeySha256"] or candidate["floodgateKeySha256"] != key_hash):
+            fail("translated Floodgate identity is incomplete or changed")
+        return
+    if not (candidate["geyserEnabled"] and candidate["floodgateEnabled"]
+            and candidate["geyserAuthType"] == "floodgate" and candidate["floodgateKeySha256"]
+            and candidate["bedrockPortHint"] == 19132):
+        fail("native managed cross-play configuration is incomplete")
 
 
 def detect_roots(path):
@@ -690,7 +744,7 @@ def verify_native(path, review=False):
     index_name = f"{NATIVE_ROOT}/integrity/files.json"
     try:
         manifest_bytes = native_read_member(path, manifest_name, MAX_MANIFEST)
-        manifest = json.loads(manifest_bytes)
+        manifest = decode_manifest(manifest_bytes)
         index_bytes = native_read_member(path, index_name, MAX_INDEX)
         index = json.loads(index_bytes)
     except json.JSONDecodeError as exc:
@@ -771,45 +825,93 @@ def verify_native(path, review=False):
     return manifest
 
 
-def native_records(data_dir, manifest_data):
+def native_entries(data_dir, view=None):
+    replacements = view["replace"] if view else {}
+    moves = view["moves"] if view else {}
+    skip = replacements.keys() | set(moves.values())
+    for root, dirs, files in os.walk(data_dir, topdown=True, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, data_dir)
+            if rel in skip:
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    fail("native export overlay encountered a non-regular file")
+                continue
+            if rel in moves:
+                fail("native export would overwrite an existing artifact")
+            yield rel, path, None
+    for rel, prior in moves.items():
+        yield rel, os.path.join(data_dir, prior), None
+    for rel, replacement in replacements.items():
+        if replacement is not None:
+            yield rel, None, base64.b64decode(replacement["data"], validate=True)
+
+
+def native_records(data_dir, manifest_data, view=None):
     records = []
     h = hashlib.sha256(manifest_data).hexdigest()
     records.append({"path": "manifest.json", "type": "file", "size": len(manifest_data), "sha256": h})
-    base = os.path.realpath(data_dir)
-    for root, dirs, files in os.walk(base, topdown=True, followlinks=False):
-        rel_root = os.path.relpath(root, base)
-        rel_root = "" if rel_root == "." else rel_root.replace(os.sep, "/")
-        for name in sorted(list(dirs) + list(files)):
-            full = os.path.join(root, name)
-            rel = (f"{rel_root}/{name}" if rel_root else name).replace(os.sep, "/")
-            path_parts(rel)
-            st = os.lstat(full)
-            bundle_rel = f"server/{rel}"
-            if stat.S_ISREG(st.st_mode):
-                hh = hashlib.sha256()
-                with open(full, "rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                        hh.update(chunk)
-                records.append({"path": bundle_rel, "type": "file", "size": st.st_size, "sha256": hh.hexdigest()})
-            elif stat.S_ISLNK(st.st_mode):
-                records.append({"path": bundle_rel, "type": "symlink", "target": os.readlink(full)})
-            elif not stat.S_ISDIR(st.st_mode):
-                fail(f"unsupported special file in export source: {rel}")
+    for rel, path, data in native_entries(data_dir, view):
+        path_parts(rel)
+        bundle_rel = f"server/{rel}"
+        if data is not None:
+            records.append({"path": bundle_rel, "type": "file", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            continue
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode):
+            with open(path, "rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            records.append({"path": bundle_rel, "type": "file", "size": st.st_size, "sha256": digest})
+        elif stat.S_ISLNK(st.st_mode):
+            records.append({"path": bundle_rel, "type": "symlink", "target": os.readlink(path)})
+        elif not stat.S_ISDIR(st.st_mode):
+            fail(f"unsupported special file in export source: {rel}")
 
     return records
 
 
-def create_native(data_dir, manifest_path, output):
+def create_native(data_dir, manifest_path, output, instance=None):
     inspect_directory(data_dir)
     manifest_data = read_small_file(manifest_path, MAX_MANIFEST)
-    try:
-        manifest = json.loads(manifest_data)
-    except json.JSONDecodeError as exc:
-        fail(f"manifest is invalid JSON: {exc}")
+    manifest = decode_manifest(manifest_data)
     if manifest.get("schema") != "org.justvoxel.migration" or manifest.get("schemaVersion") != 1:
         fail("manifest does not describe JustVoxel migration schema version 1")
 
-    records = native_records(data_dir, manifest_data)
+    view = None
+    if instance:
+        view = json.loads(subprocess.check_output(
+            [LIBEXEC + "/minecraft-network-runtime", "native-export-view", instance, data_dir]))
+        minecraft = manifest["minecraft"]
+        candidate = native_data(data_dir, minecraft["implementation"], minecraft["version"], view["artifacts"])
+        if manifest["bedrock"]["enabled"]:
+            require_native_crossplay(candidate, view.get("translation"), candidate["floodgateKeySha256"])
+            if view.get("translation"):
+                manifest["bedrock"]["translationSha256"] = view["translation"]
+        manifest["bedrock"].update(geyserEnabled=candidate["geyserEnabled"], floodgateEnabled=candidate["floodgateEnabled"],
+                                   floodgateKeySha256=candidate["floodgateKeySha256"])
+        if view["artifacts"]:
+            manifest["bedrock"]["managedArtifacts"] = view["artifacts"]
+        if view.get("releases"):
+            manifest["bedrock"]["releaseHints"] = view["releases"]
+        if view["online"]:
+            properties = read_small_file(os.path.join(data_dir, "server.properties"), 1024 * 1024)
+            properties = re.sub(rb"(?m)^[ \t]*online-mode[ \t]*(?:[=:]|[ \t])[^\r\n]*(?:\r?\n|$)", b"", properties)
+            view["replace"]["server.properties"] = {"data": base64.b64encode(properties.rstrip(b"\r\n") + b"\nonline-mode=true\n").decode()}
+            minecraft["onlineMode"] = True
+        entries = list(native_entries(data_dir, view))
+        manifest["data"]["members"] = len(entries)
+        manifest["data"]["bytes"] = sum(len(data) if data is not None else
+                                        os.lstat(path).st_size if stat.S_ISREG(os.lstat(path).st_mode) else 0
+                                        for _, path, data in entries)
+        manifest_data = json.dumps(manifest).encode()
+        if len(manifest_data) > MAX_MANIFEST:
+            fail("native migration manifest exceeds its size limit")
+    records = native_records(data_dir, manifest_data, view)
+    if view:
+        captured = {entry["path"]:entry.get("sha256") for entry in records}
+        if any(captured.get("server/mods/" + name) != digest for name, digest in view["artifacts"].items()):
+            fail("exported managed artifact differs from source ownership")
     index = json.dumps({"algorithm": "sha256", "files": records}, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     if len(index) > MAX_INDEX:
         fail("native integrity index exceeds its size limit")
@@ -828,7 +930,16 @@ def create_native(data_dir, manifest_path, output):
             tf.add(troot / "manifest.json", arcname=f"{NATIVE_ROOT}/manifest.json", recursive=False)
             tf.add(troot / "integrity", arcname=f"{NATIVE_ROOT}/integrity", recursive=False)
             tf.add(troot / "integrity" / "files.json", arcname=f"{NATIVE_ROOT}/integrity/files.json", recursive=False)
-            tf.add(data_dir, arcname=f"{NATIVE_ROOT}/server", recursive=True)
+            tf.add(data_dir, arcname=f"{NATIVE_ROOT}/server", recursive=view is None)
+            if view:
+                for rel, path, data in native_entries(data_dir, view):
+                    name = f"{NATIVE_ROOT}/server/{rel}"
+                    if data is None:
+                        tf.add(path, arcname=name, recursive=False)
+                    else:
+                        member = tarfile.TarInfo(name)
+                        member.mode, member.size = 0o600, len(data)
+                        tf.addfile(member, io.BytesIO(data))
 
 
 if CMD == "inspect":
@@ -857,10 +968,17 @@ elif CMD == "native-data":
     if len(ARGS) != 3:
         fail("native-data requires DATA_DIR SOFTWARE VERSION")
     print(json.dumps(native_data(*ARGS), separators=(",", ":")))
-elif CMD == "native-candidate":
-    if len(ARGS) != 4:
+elif CMD == "staged-digest":
+    if len(ARGS) != 1 or os.path.islink(ARGS[0]):
+        fail("staged-digest requires a regular staged directory")
+    inspect_directory(ARGS[0])
+    print(hashlib.sha256(json.dumps(sorted(native_records(ARGS[0], b""), key=lambda item: item["path"]),
+                                   sort_keys=True).encode()).hexdigest())
+elif CMD in ("native-candidate", "native-prepare"):
+    preparing = CMD == "native-prepare"
+    if len(ARGS) != (5 if preparing else 4):
         fail("native-candidate requires SERVER SOFTWARE VERSION INDEX_SHA256")
-    root, software, version, digest = ARGS
+    root, software, version, digest = ARGS[:4]
     if pathlib.Path(root).is_symlink():
         fail("native server root is a symlink")
     inspect_directory(root)
@@ -868,17 +986,52 @@ elif CMD == "native-candidate":
     index = read_small_file(bundle / "integrity/files.json", MAX_INDEX)
     if hashlib.sha256(index).hexdigest() != digest:
         fail("staged integrity index differs from reviewed bundle")
-    records = native_records(root, read_small_file(bundle / "manifest.json", MAX_MANIFEST))
+    manifest_data = read_small_file(bundle / "manifest.json", MAX_MANIFEST)
+    records = native_records(root, manifest_data)
     by_path = lambda entry: entry["path"]
     if sorted(records, key=by_path) != sorted(json.loads(index)["files"], key=by_path):
         fail("staged data differs from reviewed bundle")
-    candidate = native_data(root, software, version)
+    manifest = decode_manifest(manifest_data)
+    artifacts = {}
+    if software in MOD_CROSSPLAY:
+        if (manifest["minecraft"]["implementation"], manifest["minecraft"]["version"]) != (software, version):
+            fail("native runtime differs from reviewed manifest")
+        cmd = [LIBEXEC + "/minecraft-network-runtime", "native-mod-import", root]
+        if preparing:
+            transaction = ARGS[4]
+            parent = os.lstat(transaction)
+            if ((parent.st_uid, parent.st_gid, parent.st_mode) != (0, 0, stat.S_IFDIR | 0o700)
+                    or root != transaction + "/staging-source/" + NATIVE_ROOT + "/server"
+                    or os.path.realpath(root) != root or not os.path.basename(transaction).startswith(".justvoxel-import-")
+                    or manifest["minecraft"].get("onlineMode", True) is not True
+                    or native_data(root, software, version)["onlineMode"] is not True):
+                fail("native preparation requires private staging and reviewed online identity")
+            cmd.append(transaction)
+        try:
+            result = json.loads(subprocess.check_output(cmd, input=manifest_data))
+        except (OSError, subprocess.CalledProcessError):
+            if preparing and manifest.get("bedrock",{}).get("translationSha256"):
+                fail("translated backend, key or exact publisher release unavailable or changed; retry with verified artifacts")
+            fail("native cross-play artifacts could not be verified")
+        artifacts = result["artifacts"]
+        if preparing:
+            result.update(index=digest, platform=software, game=version, loader=manifest["minecraft"]["loaderVersion"])
+            fd = os.open(transaction + "/crossplay-import.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                os.fchown(stream.fileno(), 0, 0)
+                json.dump(result, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+    candidate = native_data(root, software, version, artifacts)
+    if software in MOD_CROSSPLAY and manifest.get("bedrock", {}).get("enabled", False):
+        require_native_crossplay(candidate, manifest["bedrock"].get("translationSha256"),
+                                 manifest["bedrock"].get("floodgateKeySha256"))
     candidate.update(root=root, sourceType=software, minecraftVersion=version, supported=True)
     print(json.dumps(candidate, separators=(",", ":")))
 elif CMD == "create-native":
-    if len(ARGS) != 3:
+    if len(ARGS) not in (3, 4):
         fail("create-native requires DATA_DIR MANIFEST OUTPUT")
-    create_native(ARGS[0], ARGS[1], ARGS[2])
+    create_native(*ARGS)
 elif CMD == "verify-native":
     if len(ARGS) != 1 and not (len(ARGS) == 2 and ARGS[1] == "--review"):
         fail("verify-native requires ARCHIVE [--review]")

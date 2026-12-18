@@ -1,4 +1,64 @@
 document.addEventListener("DOMContentLoaded", () => {
+  const wizardInteractive = () => Boolean(document.querySelector("form.setup-form, form[data-simple-setup], [data-setup-configure]"));
+  if (wizardInteractive()) {
+    const nonEntryInputTypes = new Set(["button", "submit", "reset", "checkbox", "radio", "hidden", "image"]);
+    const isEntryField = (el) => {
+      if (!el || !el.tagName) return false;
+      const tag = String(el.tagName).toUpperCase();
+      if (tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (tag !== "INPUT") return false;
+      return !nonEntryInputTypes.has(String(el.type || "text").toLowerCase());
+    };
+    const isInteractiveAction = (el) => {
+      if (!el || !el.tagName) return false;
+      const tag = String(el.tagName).toUpperCase();
+      if (tag === "BUTTON" || tag === "A" || tag === "SUMMARY") return true;
+      const role = typeof el.getAttribute === "function" ? el.getAttribute("role") : "";
+      if (role === "button" || role === "link") return true;
+      return Boolean(typeof el.closest === "function" && el.closest("button, a[href], summary, [role='button'], [role='link']"));
+    };
+    const submitPrimary = (form, button) => {
+      if (!button || button.disabled) return;
+      if (form && typeof form.requestSubmit === "function") form.requestSubmit(button);
+      else if (typeof button.click === "function") button.click();
+    };
+    document.addEventListener("keydown", (event) => {
+      if (!event || (event.key !== "Enter" && event.code !== "NumpadEnter")) return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (document.querySelector("dialog[open]")) return;
+      const active = document.activeElement && document.activeElement !== document.body
+        ? document.activeElement
+        : (event.target || document.activeElement);
+      if (isEntryField(active)) {
+        event.preventDefault();
+        if (typeof active.blur === "function") active.blur();
+        return;
+      }
+      if (isInteractiveAction(active)) return;
+      const configure = document.querySelector("[data-setup-configure]");
+      if (configure) {
+        event.preventDefault();
+        if (!configure.disabled && typeof configure.click === "function") configure.click();
+        return;
+      }
+      const setupForm = document.querySelector("form.setup-form");
+      if (setupForm) {
+        event.preventDefault();
+        const next = setupForm.querySelector('.setup-step-navigation button[type="submit"][name="direction"][value="next"]')
+          || setupForm.querySelector('.setup-step-navigation button[type="submit"]:not([value="back"])');
+        submitPrimary(setupForm, next);
+        return;
+      }
+      const simpleForm = document.querySelector("form[data-simple-setup]");
+      if (simpleForm) {
+        event.preventDefault();
+        const next = simpleForm.querySelector('button[type="submit"][data-simple-next]')
+          || simpleForm.querySelector('.setup-simple-actions button[type="submit"]:not([value="back"])');
+        submitPrimary(simpleForm, next);
+      }
+    });
+  }
+
   const applyForm = document.querySelector("[data-setup-apply]");
   if (applyForm) {
     const addingServer = applyForm.dataset.addServer === "true";

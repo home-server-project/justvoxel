@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -133,7 +134,9 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 				return networkParticipantUnavailable(id)
 			}
 		}
-		nextRecords[i].NetworkMember = member
+		if err := nextRecords[i].setNetworkMembership(member); err != nil {
+			return err
+		}
 		if member {
 			after, err = networkEnrollWhitelist(after, id, func() ([]minecraftNetworkPlayer, error) { return networkImportWhitelist(b, record) })
 			if err != nil {
@@ -175,6 +178,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 			return instanceRuntimeFailure("Verified Minecraft Network components are unavailable. Existing server definitions were preserved.")
 		}
 	}
+	var historicalSuspensions []string
 	for _, record := range nextRecords {
 		if !affected[record.Runtime.ID] {
 			continue
@@ -183,8 +187,12 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		if record.NetworkMember {
 			mode = "member"
 		}
-		if _, err = b.command(ctx, minecraftNetworkHelper, "backend-preflight", record.Runtime.ID, mode); err != nil {
+		output, checkErr := b.command(ctx, minecraftNetworkHelper, "backend-preflight", record.Runtime.ID, mode)
+		if checkErr != nil {
 			return instanceRuntimeFailure("No verified Minecraft Network compatibility component is available for this server version and loader, or installed mods conflict. The server was not changed.")
+		}
+		if strings.TrimSpace(string(output)) == "historical-suspension" {
+			historicalSuspensions = append(historicalSuspensions, record.Runtime.ID)
 		}
 	}
 	// Each independent normal lifecycle retains its own player check and bounded
@@ -287,7 +295,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	if encoded, e := json.Marshal(after); e != nil || len(encoded) > 256*1024 {
 		return instanceRuntimeFailure("Minecraft Network whitelist exceeds the private state size limit.")
 	}
-	journal := minecraftNetworkJournal{Schema: 1, Before: before, After: after, Files: []minecraftNetworkFile{}}
+	journal := minecraftNetworkJournal{Schema: 1, Before: before, After: after, Files: []minecraftNetworkFile{}, HistoricalSuspensions: historicalSuspensions}
 	for _, f := range rendered {
 		if !affected[f.ID] {
 			continue
@@ -318,6 +326,15 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	for i := range nextRecords {
 		if !affected[nextRecords[i].Runtime.ID] {
 			continue
+		}
+		old, target := records[i].Runtime, nextRecords[i].Runtime
+		if old.Translation != target.Translation {
+			if err = b.stopTranslation(ctx, old); err != nil {
+				return err
+			}
+			if err = networkTranslationFiles(b, &journal, old, target); err != nil {
+				return err
+			}
 		}
 		nextRecords[i].Firewall = nextFirewall[nextRecords[i].Runtime.ID]
 		data, e := json.Marshal(nextRecords[i])
@@ -372,7 +389,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 			}
 		}
 	}
-	if after.Config.Enabled {
+	if after.Config.Enabled || networkRestoresGateway(journal) {
 		if _, err = b.command(ctx, "env", "QUADLET_UNIT_DIRS="+stage, "/usr/lib/systemd/system-generators/podman-system-generator", "--dryrun"); err != nil {
 			return instanceRuntimeFailure("Minecraft Network definitions could not be validated.")
 		}
@@ -394,7 +411,7 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 	fail := func() error {
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		rollbackErr := networkRollbackDurable(recoveryCtx, b, journal)
+		rollbackErr := networkRollbackDurable(recoveryCtx, b, journal, stopped)
 		if rollbackErr != nil && networkPending(b) != nil {
 			return instanceRuntimeFailure("Minecraft Network needs recovery. Use Retry recovery in Minecraft Network.")
 		}
@@ -443,6 +460,16 @@ func networkApplyWithMaintenanceRelease(ctx context.Context, b *instanceRuntimeB
 		return errInstanceRecovery
 	}
 	committed = true
+	for _, id := range networkStandaloneBackends(journal, true) {
+		if networkContains(stopped, id) {
+			// Startup will consume the verified restoration before the normal
+			// standalone preparer can refresh or rewrite any restored content.
+			continue
+		}
+		if _, cleanupErr := b.command(ctx, minecraftNetworkHelper, "backend-finalize", id); cleanupErr != nil {
+			result = errors.Join(result, instanceRuntimeFailure("Minecraft Network was saved, but standalone recovery evidence could not be finalized. Retry the server's normal Start."))
+		}
+	}
 	if !c.Enabled {
 		if cleanupErr := networkClearRemovedFailures(ctx, b); cleanupErr != nil {
 			// The configuration is committed. Retain cleanup failures while still
@@ -596,7 +623,7 @@ func networkWriteState(b *instanceRuntimeBackend, n minecraftNetworkState) error
 	return b.writeJSON(filepath.Join(b.networkDirectory(), "state.json"), n, !errors.Is(err, os.ErrNotExist))
 }
 func networkRollback(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
-	if err := networkRollbackDurable(ctx, b, j); err != nil {
+	if err := networkRollbackDurable(ctx, b, j, nil); err != nil {
 		return err
 	}
 	if j.Before.Config.Enabled {
@@ -609,7 +636,7 @@ func networkRollback(ctx context.Context, b *instanceRuntimeBackend, j minecraft
 
 // Configure restores durable state under maintenance, then releases maintenance
 // before its deferred runtime restoration. Recovery callers keep their behavior.
-func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
+func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j minecraftNetworkJournal, restarting []string) error {
 	// Refuse paths and contents not attributable to this bounded feature journal.
 	if err := networkValidateJournal(b, j); err != nil {
 		return err
@@ -650,7 +677,11 @@ func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j mi
 	for _, f := range j.Files {
 		if filepath.Base(f.Path) == "config.json" {
 			id := filepath.Base(filepath.Dir(f.Path))
-			if _, err := b.command(ctx, minecraftNetworkHelper, "backend-publish", id); err != nil {
+			action := "backend-rollback"
+			if networkContains(j.HistoricalSuspensions, id) {
+				action = "backend-rollback-historical-suspension"
+			}
+			if _, err := b.command(ctx, minecraftNetworkHelper, action, id); err != nil {
 				return err
 			}
 		}
@@ -673,12 +704,41 @@ func networkRollbackDurable(ctx context.Context, b *instanceRuntimeBackend, j mi
 	if err := b.clearPending(filepath.Join(b.networkDirectory(), "pending.json")); err != nil {
 		return err
 	}
-	if !j.Before.Config.Enabled {
-		if err := networkClearRemovedFailures(ctx, b); err != nil {
-			return instanceRuntimeFailure("Minecraft Network configuration was restored, but stale Network service failure state could not be cleared: " + err.Error())
+	var cleanupErr error
+	for _, id := range networkStandaloneBackends(j, false) {
+		if networkContains(restarting, id) {
+			continue
+		}
+		if _, err := b.command(ctx, minecraftNetworkHelper, "backend-finalize", id); err != nil {
+			cleanupErr = instanceRuntimeFailure("Minecraft Network configuration was restored, but standalone recovery evidence could not be finalized. Retry the server's normal Start.")
 		}
 	}
-	return nil
+	if !j.Before.Config.Enabled {
+		if err := networkClearRemovedFailures(ctx, b); err != nil {
+			return errors.Join(cleanupErr, instanceRuntimeFailure("Minecraft Network configuration was restored, but stale Network service failure state could not be cleared: "+err.Error()))
+		}
+	}
+	return cleanupErr
+}
+
+func networkStandaloneBackends(j minecraftNetworkJournal, after bool) []string {
+	var ids []string
+	for _, file := range j.Files {
+		if filepath.Base(file.Path) != "config.json" {
+			continue
+		}
+		data := file.Before
+		if after {
+			data = file.After
+		}
+		var record instanceRuntimeRecord
+		id := filepath.Base(filepath.Dir(file.Path))
+		if instanceIDPattern.MatchString(id) && instanceDecode(data, &record) == nil && record.Runtime.ID == id && !record.NetworkMember &&
+			(record.Runtime.Software == "fabric" || record.Runtime.Software == "neoforge") {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // Only call after committing or restoring a disabled Network configuration.
@@ -710,8 +770,12 @@ func networkClearRemovedFailures(ctx context.Context, b *instanceRuntimeBackend)
 	return nil
 }
 
+func networkEnrolled(c minecraftNetworkConfig, id string) bool {
+	return c.Enabled && networkContains(c.Members, id)
+}
+
 func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal) error {
-	if j.Schema != 1 || j.Before.Schema != 1 || j.After.Schema != 1 || networkValidateConfig(j.Before.Config) != nil || networkValidateConfig(j.After.Config) != nil || len(j.Files) > 90 {
+	if j.Schema != 1 || j.Before.Schema != 1 || j.After.Schema != 1 || networkValidateConfig(j.Before.Config) != nil || networkValidateConfig(j.After.Config) != nil || len(j.Files) > 180 {
 		return errInstanceRecovery
 	}
 	seen := map[string]bool{}
@@ -723,6 +787,11 @@ func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal
 			}
 		}
 		for _, id := range append(append([]string{}, j.Before.Config.Members...), j.After.Config.Members...) {
+			for _, name := range []string{"crossplay-" + id + ".network", "crossplay-" + id + ".container", translationSlice(id)} {
+				if f.Path == b.companionPath(name) && networkEnrolled(j.Before.Config, id) != networkEnrolled(j.After.Config, id) {
+					allowed = networkTranslationEvidence(b, j, id, f)
+				}
+			}
 			_, env, q := b.paths(id)
 			if f.Path == env || f.Path == q || f.Path == filepath.Join(b.root, id, "config.json") {
 				allowed = true
@@ -732,6 +801,15 @@ func networkValidateJournal(b *instanceRuntimeBackend, j minecraftNetworkJournal
 			return errInstanceRecovery
 		}
 		seen[f.Path] = true
+	}
+	historical := map[string]bool{}
+	for _, id := range j.HistoricalSuspensions {
+		if !instanceIDPattern.MatchString(id) || historical[id] || !seen[filepath.Join(b.root, id, "config.json")] ||
+			!j.Before.Config.Enabled || !j.After.Config.Enabled ||
+			!networkEnrolled(j.Before.Config, id) || !networkEnrolled(j.After.Config, id) {
+			return errInstanceRecovery
+		}
+		historical[id] = true
 	}
 	for _, c := range j.Changes {
 		if !instanceFirewallZonePattern.MatchString(c.Rule.Zone) || c.Rule.Port < 1024 || c.Rule.Port > 65535 || (c.Rule.protocol() != "tcp" && c.Rule.protocol() != "udp") {
@@ -867,7 +945,7 @@ func networkQuadlets(n minecraftNetworkState) map[string][]byte {
 	guard := "\n[Service]\nExecStartPre=" + minecraftNetworkHelper + " check\nRestart=always\nRestartSec=10\nTimeoutStartSec=900\nTimeoutStopSec=240\n[Install]\nWantedBy=multi-user.target\n"
 	return map[string][]byte{
 		minecraftNetworkName + ".network": []byte("[Network]\nNetworkName=" + minecraftNetworkName + "\nDriver=bridge\n"),
-		"justvoxel-velocity.container":    []byte(unit + "Image=docker.io/itzg/mc-proxy:java25\nContainerName=justvoxel-velocity\nNetworkAlias=justvoxel-velocity\nEnvironment=TYPE=VELOCITY\nEnvironment=MEMORY=" + fmt.Sprint(minecraftNetworkProxyMemoryMiB) + "m\nEnvironment=ENABLE_RCON=false\nEnvironment=SKIP_CHOWN_DATA=true\nVolume=" + minecraftNetworkRoot + "/velocity:/server:Z\n" + fmt.Sprintf("PublishPort=%d:25565/tcp\nPublishPort=%d:19132/tcp\nPublishPort=%d:19132/udp\n", n.Config.JavaPort, n.Config.BedrockPort, n.Config.BedrockPort) + "LogDriver=journald\n" + strings.Replace(guard, " check\n", " start-velocity\n", 1)),
+		"justvoxel-velocity.container":    []byte(unit + "Image=docker.io/itzg/mc-proxy:java25\nContainerName=justvoxel-velocity\nNetworkAlias=justvoxel-velocity\nEnvironment=TYPE=VELOCITY\nEnvironmentFile=" + minecraftNetworkRoot + "/velocity.env\nEnvironment=MEMORY=" + fmt.Sprint(minecraftNetworkProxyMemoryMiB) + "m\nEnvironment=ENABLE_RCON=false\nEnvironment=SKIP_CHOWN_DATA=true\nVolume=" + minecraftNetworkRoot + "/velocity:/server:Z\n" + fmt.Sprintf("PublishPort=%d:25565/tcp\nPublishPort=%d:19132/tcp\nPublishPort=%d:19132/udp\n", n.Config.JavaPort, n.Config.BedrockPort, n.Config.BedrockPort) + "LogDriver=journald\n" + strings.Replace(guard, " check\n", " start-velocity\n", 1)),
 	}
 }
 func networkPublishWhitelist(ctx context.Context, b *instanceRuntimeBackend, before, after minecraftNetworkState) error {
@@ -959,4 +1037,80 @@ func networkStopInfrastructure(ctx context.Context, b *instanceRuntimeBackend) e
 		}
 	}
 	return nil
+}
+
+func (r instanceRuntimeRecord) validSuspension() bool {
+	if r.SuspendedTranslation == "" {
+		return true
+	}
+	c := r.Runtime
+	if !r.NetworkMember || c.Translation != "" {
+		return false
+	}
+	c.Translation = r.SuspendedTranslation
+	return c.validTranslation()
+}
+
+func (r *instanceRuntimeRecord) setNetworkMembership(member bool) error {
+	if !r.validSuspension() || !r.Runtime.validTranslation() || r.NetworkMember && r.Runtime.Translation != "" {
+		return errInstanceRecovery
+	}
+	if member != r.NetworkMember {
+		r.Runtime.Translation, r.SuspendedTranslation = r.SuspendedTranslation, r.Runtime.Translation
+		r.NetworkMember = member
+	}
+	return nil
+}
+
+func networkTranslationFiles(b *instanceRuntimeBackend, j *minecraftNetworkJournal, old, target minecraftInstanceRuntimeConfig) error {
+	before, after := translationUnits(old), translationUnits(target)
+	units := before
+	if units == nil {
+		units = after
+	}
+	for name := range units {
+		if err := networkJournalFile(b, j, b.companionPath(name), after[name]); err != nil {
+			return err
+		}
+		if len(j.Files) == 0 || j.Files[len(j.Files)-1].Path != b.companionPath(name) {
+			return errInstanceRecovery
+		}
+		f := j.Files[len(j.Files)-1]
+		if f.Existed != (before[name] != nil) || !bytes.Equal(f.Before, before[name]) {
+			return errInstanceRecovery
+		}
+	}
+	return nil
+}
+
+// Recovery may only write deterministic companions of the journaled standalone record.
+func networkTranslationEvidence(b *instanceRuntimeBackend, j minecraftNetworkJournal, id string, f minecraftNetworkFile) bool {
+	for _, entry := range j.Files {
+		if entry.Path != filepath.Join(b.root, id, "config.json") {
+			continue
+		}
+		var old, target instanceRuntimeRecord
+		if instanceDecode(entry.Before, &old) != nil || instanceDecode(entry.After, &target) != nil ||
+			old.Runtime.ID != id || target.Runtime.ID != id || old.NetworkMember != networkEnrolled(j.Before.Config, id) ||
+			target.NetworkMember != networkEnrolled(j.After.Config, id) {
+			return false
+		}
+		prior := old.Runtime
+		if old.setNetworkMembership(target.NetworkMember) != nil || old.Runtime != target.Runtime || old.SuspendedTranslation != target.SuspendedTranslation {
+			return false
+		}
+		name := filepath.Base(f.Path)
+		a, z := translationUnits(prior)[name], translationUnits(target.Runtime)[name]
+		return (a != nil || z != nil) && f.Existed == (a != nil) && bytes.Equal(a, f.Before) && bytes.Equal(z, f.After)
+	}
+	return false
+}
+
+func networkRestoresGateway(j minecraftNetworkJournal) bool {
+	for _, f := range j.Files {
+		if f.After != nil && strings.HasSuffix(f.Path, ".slice") {
+			return true
+		}
+	}
+	return false
 }

@@ -4,7 +4,8 @@ set -euo pipefail
 [[ ( $# == 3 && ( $1 == copy-compatibility || $1 == match-compatibility ) ) ||
    ( ( $# == 5 && ( $1 == verify || $1 == rollback-verify || $1 == retire-verify || $1 == retire-check || $1 == retire-remove || $1 == retire-absent ) ||
        $# == 6 && $1 == retire-recover ||
-       $# == 7 && ( $1 == reuse || $1 == record ) ) && ( $2 == fabric || $2 == neoforge ) ) ]] || exit 1
+       $# == 8 && ( $1 == native-verify || $1 == native-live-verify ) ||
+       $# == 7 && ( $1 == verify || $1 == reuse || $1 == record || $1 == network-read || $1 == native-record || $1 == metadata || $1 == retain-api || $1 == reduce ) ) && ( $2 == fabric || $2 == neoforge ) ) ]] || exit 1
 exec python3 - "$@" <<'PY'
 import errno, grp, hashlib, json, os, re, stat, subprocess, sys, zipfile
 from contextlib import contextmanager
@@ -13,11 +14,14 @@ from contextlib import contextmanager
 # deletion and retirement paths need no additional persistent file.
 compatibility_attribute = 'user.justvoxel.crossplay-compatibility'
 
-def read_compatibility(fd, st):
-    if (st.st_uid, st.st_gid, st.st_mode, st.st_nlink) != (0, 0, stat.S_IFREG | 0o600, 1):
-        return None
+metadata_attribute = 'user.justvoxel.crossplay-metadata'
+# JSON whitespace preserves the schema 1 field set and makes lost import
+# metadata detectable even when a copy drops every xattr.
+import_prefix = b'\n\t'
+
+def read_attribute(fd, name):
     try:
-        return os.getxattr(fd, compatibility_attribute)
+        return os.getxattr(fd, name)
     except OSError as error:
         if error.errno in (errno.ENODATA, errno.EOPNOTSUPP):
             return None
@@ -25,19 +29,24 @@ def read_compatibility(fd, st):
 
 def transfer_compatibility(mode, source, target):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    names = (compatibility_attribute, metadata_attribute)
     with os.fdopen(os.open(source, flags), 'rb') as stream:
-        attribute = read_compatibility(stream.fileno(), os.fstat(stream.fileno()))
-    # Old staging and disable receipts have no accompanying attribute.
-    if attribute is None:
+        imported = stream.read(len(import_prefix)) == import_prefix
+        attributes = [read_attribute(stream.fileno(), name) for name in names]
+    if imported and any(value is None for value in attributes):
+        return False
+    if not any(value is not None for value in attributes):
         return True
     with os.fdopen(os.open(target, flags), 'rb') as stream:
         fd = stream.fileno()
         st = os.fstat(fd)
         if mode == 'match-compatibility':
-            return read_compatibility(fd, st) == attribute
+            return all(value is None or read_attribute(fd, name) == value for name, value in zip(names, attributes))
         if (st.st_uid, st.st_gid, st.st_mode, st.st_nlink) != (0, 0, stat.S_IFREG | 0o600, 1):
             raise ValueError('Unsafe ownership evidence')
-        os.setxattr(fd, compatibility_attribute, attribute, os.XATTR_CREATE)
+        for name, value in zip(names, attributes):
+            if value is not None:
+                os.setxattr(fd, name, value, os.XATTR_CREATE)
     return True
 
 if len(sys.argv) == 4:
@@ -49,14 +58,24 @@ if len(sys.argv) == 4:
 
 mode, platform, data, evidence, staging = sys.argv[1:6]
 expected_receipt = sys.argv[6] if len(sys.argv) == 7 else ''
-runtime = sys.argv[6:8] if len(sys.argv) == 8 else []
+runtime = sys.argv[6:8] if len(sys.argv) >= 8 else []
 instance = os.path.basename(os.path.dirname(evidence))
+native_verify = mode in ('native-verify', 'native-live-verify')
+live_verify = mode == 'native-live-verify'
+live_evidence = evidence
+if mode == 'rollback-verify':
+    instance = os.path.basename(os.path.dirname(staging))
+if native_verify:
+    evidence = os.path.join(staging, 'mod-ownership.json')
+    mode = 'reuse'
 names = {'Geyser-Fabric.jar':'geyser-fabric', 'floodgate-fabric.jar':'floodgate'} if platform == 'fabric' else {'Geyser-NeoForge.jar':'geyser_neoforge', 'floodgate-neoforge.jar':'floodgate'}
 if platform == 'fabric': names['fabric-api.jar'] = 'fabric-api'
 projects = {name: 'geyser' if identity.startswith('geyser') else identity for name, identity in names.items()}
+translated_names = {name for name in names if projects[name] != 'geyser'}
 root = os.path.join(data, 'mods')
 rolling_back = mode == 'rollback-verify'
 retiring = mode.startswith('retire-') or rolling_back
+network = mode == 'network-read'
 legacy = False
 evidence_stat = None
 
@@ -72,7 +91,7 @@ def open_mod(path):
     with os.fdopen(fd, 'rb') as stream:
         opened = os.fstat(fd)
         if evidence_identity(opened) != evidence_identity(st) or (
-                (retiring or mode in ('reuse', 'record')) and opened.st_nlink != 1):
+                (retiring or network or mode in ('reuse', 'record', 'native-record')) and opened.st_nlink != 1):
             raise ValueError('Unsafe mod artifact')
         yield stream
         if evidence_identity(os.lstat(path)) != evidence_identity(opened):
@@ -102,14 +121,25 @@ def compatibility_record(raw):
     return json.dumps({'instance':instance, 'game':runtime[0], 'loader':runtime[1],
                        'receipt_sha256':hashlib.sha256(raw).hexdigest()}, sort_keys=True).encode()
 
-def stage_receipt(hashes):
+def import_marker(index):
+    # Encode the reviewed index as JSON whitespace, binding it to the receipt
+    # digest without requiring older readers to understand a new JSON field.
+    return import_prefix + format(int(index, 16), '0256b').translate(str.maketrans('01', ' \t')).encode() + b'\n'
+
+def stage_receipt(hashes, *, bind=True, **metadata):
     check_staging()
     raw = json.dumps({'schema':1, 'platform':platform, 'artifacts':hashes}).encode()
+    if 'import_index' in metadata:
+        raw = import_marker(metadata['import_index']) + raw
     fd = os.open(os.path.join(staging, 'mod-ownership.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'wb') as stream:
         os.fchown(fd, 0, 0)
         os.fchmod(fd, 0o600)
-        os.setxattr(fd, compatibility_attribute, compatibility_record(raw), os.XATTR_CREATE)
+        if bind:
+            os.setxattr(fd, compatibility_attribute, compatibility_record(raw), os.XATTR_CREATE)
+        if metadata:
+            metadata['binding'] = json.loads(compatibility_record(raw))
+            os.setxattr(fd, metadata_attribute, json.dumps(metadata, sort_keys=True).encode(), os.XATTR_CREATE)
         stream.write(raw)
         stream.flush()
         os.fsync(fd)
@@ -126,15 +156,51 @@ def was_absent(project):
     return (stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and marker.st_nlink == 1 and marker.st_size == 0
             and (permissions in (0o600, 0o640, 0o644) or permissions == 0o660 and marker.st_gid == info.st_gid))
 
+def reviewed_import():
+    path = os.path.join(staging, 'crossplay-import.json')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        if (st.st_uid, st.st_gid, st.st_mode, st.st_nlink) != (0, 0, stat.S_IFREG | 0o600, 1) or st.st_size > 65536:
+            raise ValueError('Unsafe ownership evidence')
+        imported = json.loads(stream.read(65537), object_pairs_hook=unique_object)
+    if (imported['platform'] != platform or [imported['game'], imported['loader']] != runtime
+            or not re.fullmatch('[a-f0-9]{64}', imported['index']) or not isinstance(imported['publishers'], dict)):
+        raise ValueError('Invalid ownership evidence')
+    hashes = imported['artifacts']
+    if 'translation' in imported:
+        if (not re.fullmatch('[a-f0-9]{64}', imported['translation']) or not isinstance(hashes,dict)
+                or set(hashes)!=translated_names):
+            raise ValueError('Invalid translation evidence')
+        return imported
+    if not isinstance(hashes, dict) or set(hashes) not in (set(), set(names), {'fabric-api.jar'} if platform == 'fabric' else set()):
+        raise ValueError('Invalid ownership evidence')
+    return imported
+
 try:
-    if runtime and (not valid_runtime(*runtime) or not re.fullmatch(r'jv-[a-z0-9]{6,12}', instance)):
+    if runtime and mode not in ('verify', 'retain-api', 'reduce') and (
+            not valid_runtime(*runtime) or not re.fullmatch(r'jv-[a-z0-9]{6,12}', instance)):
         raise ValueError('Invalid ownership evidence')
     if os.path.lexists(root) and (os.path.islink(root) or not os.path.isdir(root)):
         raise ValueError('Unsafe mods root')
-    if mode == 'record':
+    if native_verify or mode == 'native-record':
         check_staging()
-        hashes = {}
+        imported = reviewed_import()
+    if mode == 'native-record':
+        if os.path.dirname(data) != staging or os.path.basename(data) != 'staged-server':
+            raise ValueError('Invalid ownership evidence')
+        hashes = imported['artifacts']
+        if any(digest(os.path.join(root, name)) != expected for name, expected in hashes.items()):
+            raise ValueError('Installed mod hash mismatch')
+        if hashes:
+            stage_receipt(hashes, import_index=imported['index'], releases=imported['publishers'])
+    elif mode == 'record':
+        check_staging()
+        hashes, releases = {}, {}
         for name, project in projects.items():
+            if project == 'geyser' and os.getenv('JV_TRANSLATED') == 'yes':
+                if os.path.lexists(os.path.join(root, name)):
+                    raise ValueError('Unowned or modified canonical mod')
+                continue
             with open(os.path.join(staging, project + '.json')) as stream:
                 prepared = json.load(stream)
             if (prepared.get('project') != project or
@@ -145,11 +211,18 @@ try:
             if digest(os.path.join(root, name)) != expected:
                 raise ValueError('Installed mod hash mismatch')
             hashes[name] = expected
-        stage_receipt(hashes)
+            if project == 'geyser' and 'version' in prepared and 'build' in prepared:
+                releases[project] = {'publisher':'geyser','version':prepared['version'],'build':prepared['build']}
+            if project == 'floodgate' and 'version_id' in prepared:
+                releases[project] = {'publisher':'modrinth','version_id':prepared['version_id']}
+            if project == 'fabric-api' and 'version' in prepared:
+                releases[project] = {'publisher':'modrinth','version_id':prepared['version']}
+        stage_receipt(hashes, **({'releases':releases} if releases else {}))
     else:
         old = {}
         schema = None
         compatibility = None
+        metadata = {}
         if os.path.lexists(evidence):
             if mode == 'retire-absent':
                 raise ValueError('Invalid ownership evidence')
@@ -158,28 +231,50 @@ try:
                 raise ValueError('Unsafe ownership evidence')
             if not retiring and st.st_gid != 0 and st.st_gid != grp.getgrnam('justvoxel-web').gr_gid:
                 raise ValueError('Unsafe ownership evidence')
-            if retiring or mode == 'reuse':
-                if mode in ('retire-check', 'retire-remove', 'retire-recover') and st.st_gid != 0:
-                    legacy = st.st_gid == grp.getgrnam('justvoxel-web').gr_gid
-                if (retiring and st.st_gid != 0 and not legacy) or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1:
+            if (network or mode in ('retire-check', 'retire-remove', 'retire-recover')) and st.st_gid != 0:
+                legacy = st.st_gid == grp.getgrnam('justvoxel-web').gr_gid
+            if ((retiring or network) and st.st_gid != 0 and not legacy) or (
+                    (retiring or network or mode == 'reuse') and (stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1)):
+                raise ValueError('Unsafe ownership evidence')
+            fd = os.open(evidence, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                if os.fstat(fd) != st:
                     raise ValueError('Unsafe ownership evidence')
-                fd = os.open(evidence, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd) as stream:
-                    opened = os.fstat(fd)
-                    if opened != st:
-                        raise ValueError('Unsafe ownership evidence')
-                    raw = stream.buffer.read(65537)
-                    if len(raw) > 65536:
-                        raise ValueError('Unsafe ownership evidence')
-                    manifest = json.loads(raw, object_pairs_hook=unique_object)
-                    if mode == 'reuse' and manifest.get('schema') == 1:
-                        compatibility = read_compatibility(fd, opened)
-                    evidence_stat = evidence_identity(os.fstat(fd))
-                    if evidence_stat != evidence_identity(st):
-                        raise ValueError('Unsafe ownership evidence')
-            else:
-                with open(evidence) as stream:
-                    manifest = json.load(stream, object_pairs_hook=unique_object)
+                raw = stream.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError('Unsafe ownership evidence')
+                manifest = json.loads(raw, object_pairs_hook=unique_object)
+                compatibility = read_attribute(fd, compatibility_attribute)
+                extra = read_attribute(fd, metadata_attribute)
+                evidence_stat = evidence_identity(os.fstat(fd))
+                if evidence_stat != evidence_identity(st):
+                    raise ValueError('Unsafe ownership evidence')
+            imported_receipt = raw.startswith(import_prefix)
+            if extra is not None:
+                try:
+                    metadata = json.loads(extra, object_pairs_hook=unique_object)
+                    binding = metadata['binding']
+                    if (set(metadata) - {'binding', 'import_index', 'releases'}
+                            or not isinstance(metadata.get('releases', {}), dict)
+                            or set(binding) != {'instance', 'game', 'loader', 'receipt_sha256'}
+                            or binding['instance'] != instance
+                            or binding['receipt_sha256'] != hashlib.sha256(raw).hexdigest()
+                            or not valid_runtime(binding['game'], binding['loader'])
+                            or compatibility != json.dumps(binding, sort_keys=True).encode()):
+                        raise ValueError('Invalid ownership evidence')
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    if imported_receipt:
+                        raise ValueError('Invalid ownership evidence') from None
+                    metadata = {}
+            if imported_receipt != ('import_index' in metadata):
+                raise ValueError('Invalid ownership evidence')
+            if imported_receipt and (
+                    (st.st_uid, st.st_gid, st.st_mode, st.st_nlink) != (0, 0, stat.S_IFREG | 0o600, 1)
+                    or not isinstance(metadata['import_index'], str)
+                    or not re.fullmatch('[a-f0-9]{64}', metadata['import_index'])
+                    or not raw.startswith(import_marker(metadata['import_index']))
+                    or (runtime and mode not in ('verify', 'reuse') and metadata['binding'] != json.loads(compatibility_record(raw)))):
+                raise ValueError('Invalid ownership evidence')
             schema = manifest.get('schema')
             old = manifest.get('artifacts')
             fields = {'schema', 'platform', 'artifacts'}
@@ -188,15 +283,77 @@ try:
                 raise ValueError('Invalid ownership evidence')
             if schema == 1:
                 allowed = (set(), set(names), {'fabric-api.jar'} if platform == 'fabric' else set())
+                if compatibility is not None and metadata.get('binding'):
+                    allowed += (translated_names,)
                 if set(manifest) != fields or set(old) not in allowed:
                     raise ValueError('Invalid ownership evidence')
             elif (schema != 2 or set(manifest) != fields | {'game', 'loader'} or set(old) != set(names) or
                     st.st_gid != 0 or not valid_runtime(manifest['game'], manifest['loader'])):
                 raise ValueError('Invalid ownership evidence')
+        if native_verify:
+            expected_bedrock = sys.argv[8]
+            if (expected_bedrock not in ('true', 'false') or (set(old) in (set(names),translated_names)) != (expected_bedrock == 'true')):
+                raise ValueError('Invalid ownership evidence')
+            st = os.lstat(data)
+            identity = str(st.st_dev) + ':' + str(st.st_ino)
+            with os.fdopen(os.open(os.path.join(staging, 'evidence.json'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                snapshot = os.fstat(stream.fileno())
+                if ((snapshot.st_uid, snapshot.st_gid, snapshot.st_mode, snapshot.st_nlink)
+                        != (0, 0, stat.S_IFREG | 0o600, 1) or snapshot.st_size > 65536):
+                    raise ValueError('Unsafe ownership evidence')
+                evidence_record = json.loads(stream.read(65537), object_pairs_hook=unique_object)
+            if (not stat.S_ISDIR(st.st_mode) or identity != evidence_record['staged_inode']
+                    or instance != evidence_record['instance_id'] or staging != evidence_record['transaction']
+                    or data != (evidence_record['data_path'] if live_verify else os.path.join(staging, 'staged-server'))):
+                raise ValueError('Invalid ownership evidence')
+            if old != imported['artifacts'] or (
+                    old and (metadata.get('import_index') != imported['index']
+                             or metadata.get('releases') != imported['publishers'])) or (
+                    not old and schema is not None):
+                raise ValueError('Invalid ownership evidence')
+            if live_verify:
+                if old:
+                    with os.fdopen(os.open(live_evidence, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as live:
+                        live_stat = os.fstat(live.fileno())
+                        if ((live_stat.st_uid, live_stat.st_gid, live_stat.st_mode, live_stat.st_nlink)
+                                != (0, 0, stat.S_IFREG | 0o600, 1) or live.read(65537) != raw
+                                or read_attribute(live.fileno(), compatibility_attribute) != compatibility
+                                or read_attribute(live.fileno(), metadata_attribute) != extra):
+                            raise ValueError('Invalid ownership evidence')
+                elif os.path.lexists(live_evidence):
+                    raise ValueError('Invalid ownership evidence')
+        if mode == 'metadata':
+            if 'import_index' not in metadata:
+                raise ValueError('Invalid ownership evidence')
+            print(hashlib.sha256(raw).hexdigest())
+            sys.exit(0)
+        if network:
+            if schema is None:
+                raise ValueError('Invalid ownership evidence')
+            if ((schema == 2 and [manifest['game'], manifest['loader']] != runtime)
+                    or (compatibility is not None and compatibility != compatibility_record(raw))):
+                raise ValueError('Invalid ownership evidence')
+            for name, expected in old.items():
+                active = os.path.join(root, name)
+                parked = os.path.join(data, '.justvoxel-network-standalone-' + name + '.bin')
+                if name == 'fabric-api.jar':
+                    paths = [active]
+                else:
+                    paths = [path for path in (active, parked) if os.path.lexists(path)]
+                if len(paths) != 1 or digest(paths[0]) != expected:
+                    raise ValueError('Unowned or modified canonical mod')
+            if evidence_identity(os.lstat(evidence)) != evidence_stat:
+                raise ValueError('Unsafe ownership evidence')
+            print(json.dumps({'receipt':hashlib.sha256(raw).hexdigest(),
+                              'compatibility':hashlib.sha256(compatibility).hexdigest() if compatibility is not None else None,
+                              'artifacts':old, **({'releases':metadata['releases']} if 'releases' in metadata else {})}))
+            sys.exit(0)
         if retiring and mode != 'retire-absent':
             # Retirement needs actual evidence, including every recorded jar.
             # Java-only Fabric can retain API alone; do not infer ownership.
             permitted = [set(names)]
+            if schema == 1 and compatibility is not None and metadata.get('binding'):
+                permitted.append({name for name in names if projects[name] != 'geyser'})
             if staging == 'false' or rolling_back:
                 permitted.append(set())
                 if platform == 'fabric':
@@ -211,6 +368,9 @@ try:
                     raise ValueError('Unowned or modified canonical mod')
         for name in names:
             path = os.path.join(root, name)
+            if native_verify and not old and name == 'fabric-api.jar':
+                # A disabled standalone server can have its own Fabric API.
+                continue
             if os.path.lexists(path) and (name not in old or not re.fullmatch('[a-f0-9]{64}', old[name]) or digest(path) != old[name]):
                 raise ValueError('Unowned or modified canonical mod')
         # Refuse alternate copies of managed mod identities, including Fabric API.
@@ -231,8 +391,31 @@ try:
                         import tomllib
                         conflict = any(m.get('modId') in names.values() for m in tomllib.loads(text).get('mods', []))
                     if conflict: raise ValueError('Duplicate managed mod identity')
+        if mode == 'retain-api':
+            if 'import_index' in metadata and set(old) == {'fabric-api.jar'}:
+                if not os.path.lexists(os.path.join(root, 'fabric-api.jar')):
+                    raise ValueError('Unowned or modified canonical mod')
+                sys.exit(0)
+            sys.exit(2)
+        if mode == 'reduce':
+            kept = {name: value for name, value in old.items() if name == 'fabric-api.jar' and os.path.lexists(os.path.join(root, name))}
+            if 'import_index' in metadata and kept:
+                stage_receipt(kept, import_index=metadata['import_index'],
+                              releases={key: hint for key, hint in metadata.get('releases', {}).items() if key == 'fabric-api'})
+            else:
+                stage_receipt(kept, bind=False)
+            sys.exit(0)
+        if native_verify and 'translation' in imported:
+            if not all(os.path.lexists(os.path.join(root,name)) for name in old):
+                raise ValueError('Missing translated backend')
+            subprocess.check_call(['/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py',
+                                   'verify-release', imported['translation'], platform, *runtime, json.dumps(old)])
+            print(imported["translation"])
+            sys.exit(0)
+        if native_verify and not old:
+            sys.exit(0)
         if mode == 'reuse':
-            if set(old) != set(names) or not all(os.path.lexists(os.path.join(root, name)) for name in names):
+            if (set(old) != set(names) and not (native_verify and set(old) == {'fabric-api.jar'})) or not all(os.path.lexists(os.path.join(root, name)) for name in old):
                 print('Managed cross-play: a complete locally owned artifact set is unavailable.', file=sys.stderr)
                 sys.exit(2)
             if schema == 2 and [manifest['game'], manifest['loader']] != runtime:
@@ -242,9 +425,9 @@ try:
                 print('Managed cross-play: local compatibility evidence does not match the instance, runtime or ownership receipt.', file=sys.stderr)
                 sys.exit(2)
             legacy_receipt = schema == 1 and compatibility is None
-            artifacts = {project:(name, old[name]) for name, project in projects.items()}
+            artifacts = {projects[name]:(name, expected) for name, expected in old.items()}
             result = subprocess.run(['/usr/libexec/justvoxel/mjust/managed-crossplay-mods', platform, *runtime, root,
-                                     'legacy' if legacy_receipt else 'local', json.dumps(artifacts)]).returncode
+                                     'native-local' if native_verify else 'legacy' if legacy_receipt else 'local', json.dumps(artifacts)]).returncode
             if result == 2:
                 sys.exit(2)
             if result != 0:

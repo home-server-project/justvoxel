@@ -93,8 +93,8 @@ func TestSystemWorkspaceLogsAreAdministratorOnlyAndDownloadText(t *testing.T) {
 
 	download := httptest.NewRecorder()
 	app.Handler().ServeHTTP(download, authenticatedAdminRequest(http.MethodGet, "http://example/api/system/workspace/logs/migration/"+id+"?download=1", ""))
-	if download.Code != http.StatusOK || !strings.Contains(download.Header().Get("Content-Disposition"), "attachment") {
-		t.Fatalf("log download = %d", download.Code)
+	if download.Code != http.StatusOK || !strings.Contains(download.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(download.Header().Get("Content-Disposition"), "justvoxel-migration-"+id+".txt") {
+		t.Fatalf("log download = %d disposition=%q", download.Code, download.Header().Get("Content-Disposition"))
 	}
 	invalid := httptest.NewRecorder()
 	app.Handler().ServeHTTP(invalid, authenticatedAdminRequest(http.MethodGet, "http://example/api/system/workspace/logs/operation/invalid", ""))
@@ -149,8 +149,8 @@ func TestSystemWorkspaceFailedUnitsSeparateLiveCollectionAndDownload(t *testing.
 		if rr.Code != 200 || !strings.Contains(rr.Body.String(), unit) || rr.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rr.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("journal: %d %s", rr.Code, rr.Body.String())
 		}
-		if suffix != "" && !strings.Contains(rr.Header().Get("Content-Disposition"), "attachment") {
-			t.Fatal("missing download")
+		if suffix != "" && (!strings.Contains(rr.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(rr.Header().Get("Content-Disposition"), "justvoxel-failed-unit.txt")) {
+			t.Fatalf("missing or unexpected download disposition: %q", rr.Header().Get("Content-Disposition"))
 		}
 	}
 	client.units = []api.FailedUnit{}
@@ -211,7 +211,7 @@ func TestPluginsLogsReadAndDownloadExactAgentContent(t *testing.T) {
 		if rr.Code != 200 || rr.Body.String() != "backend rejected <unsafe>\nrollback succeeded\n" {
 			t.Fatal("Agent log changed", rr.Code, rr.Body.String())
 		}
-		if query != "" && !strings.Contains(rr.Header().Get("Content-Disposition"), "justvoxel-plugins-"+id+".log") {
+		if query != "" && !strings.Contains(rr.Header().Get("Content-Disposition"), "justvoxel-plugins-"+id+".txt") {
 			t.Fatal("wrong download filename")
 		}
 	}

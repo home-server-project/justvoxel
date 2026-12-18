@@ -11,6 +11,9 @@ require_root() { :; }
 require_config() { :; }
 JV_MAINTENANCE_LOCK="${DATA_PATH}/lock"
 fixture_ownership() { [[ ${OWNERSHIP_FAIL:-no} != yes ]]; }
+fixture_proxy() {
+    [[ $# == 2 && $1 == ready && $2 == "${JV_INSTANCE_ID}" && ${PROXY_READY:-no} == yes ]]
+}
 systemctl() { [[ ${ACTIVE:-yes} == yes ]]; }
 wait_for_rcon() {
     [[ ${ACTIVE:-yes} == yes ]] || return 2
@@ -111,6 +114,8 @@ STUB
 sed -e "s|^source /usr/libexec/justvoxel/mjust/common.sh$|source ${fixture_dir}/common.sh|" \
     -e "s|^    source /usr/libexec/justvoxel/mjust/instance-context.sh$|    source ${fixture_dir}/instance-context.sh|" \
     -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-mod-ownership|fixture_ownership|g" \
+    -e "s|/usr/libexec/justvoxel/mjust/managed-crossplay-proxy.py|fixture_proxy|g" \
+    -e "s|/etc/justvoxel/instances|${fixture_dir}/instances|g" \
     "${repo_root}/mjust/libexec/verify-minecraft-stack" > "${fixture_dir}/verify"
 bash "${fixture_dir}/verify" 26.2
 VERSION_RESPONSE='This server is running Paper (MC: 26.2)' bash "${fixture_dir}/verify" 26.2
@@ -590,4 +595,25 @@ for member in true false; do
     )
     [[ $(sha256sum "${fixture_dir}/instances/jv-aaaaaa/config.json") == "${before}" ]]
 done
+jq '.runtime.omit_viaversion = true | .runtime.bedrock_enabled = false' \
+    "${fixture_dir}/instances/jv-aaaaaa/config.json" > "${fixture_dir}/instances/jv-aaaaaa/config.json.tmp"
+mv "${fixture_dir}/instances/jv-aaaaaa/config.json.tmp" "${fixture_dir}/instances/jv-aaaaaa/config.json"
+(
+    export JV_INSTANCE_ID=jv-aaaaaa JV_INSTANCE_CONTAINER=minecraft-jv-aaaaaa JV_INSTANCE_UNIT=minecraft-jv-aaaaaa.service JV_NETWORK_MEMBER=no
+    export BEDROCK_ENABLED=no MINECRAFT_SERVER_TYPE=paper PLUGIN_RESPONSE='Plugins (0):'
+    bash "${fixture_dir}/verify" 26.2
+    if BEDROCK_ENABLED=yes bash "${fixture_dir}/verify" 26.2; then
+        echo 'Cross-play enabled accepted missing ViaVersion' >&2; exit 1
+    fi
+)
+jq 'del(.runtime.omit_viaversion)' \
+    "${fixture_dir}/instances/jv-aaaaaa/config.json" > "${fixture_dir}/instances/jv-aaaaaa/config.json.tmp"
+mv "${fixture_dir}/instances/jv-aaaaaa/config.json.tmp" "${fixture_dir}/instances/jv-aaaaaa/config.json"
+(
+    export JV_INSTANCE_ID=jv-aaaaaa JV_INSTANCE_CONTAINER=minecraft-jv-aaaaaa JV_INSTANCE_UNIT=minecraft-jv-aaaaaa.service JV_NETWORK_MEMBER=no
+    export BEDROCK_ENABLED=no MINECRAFT_SERVER_TYPE=paper PLUGIN_RESPONSE='Plugins (0):'
+    if bash "${fixture_dir}/verify" 26.2; then
+        echo 'Missing omit_viaversion flag accepted missing ViaVersion' >&2; exit 1
+    fi
+)
 echo 'Minecraft stack readiness regression checks passed.'

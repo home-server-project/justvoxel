@@ -68,7 +68,7 @@ func (f *fakePluginsWorkspaceAPI) AdminPluginInventory(ctx context.Context, sess
 	f.selectedSeen = api.MinecraftMaintenanceInstance(ctx)
 	f.inventoryCalls++
 	f.updates = updates
-	return api.PluginInventory{Server: api.PluginServerContext{ServerSoftware: "Paper", Supported: true, MinecraftVersion: "1.21.8"}, Plugins: []api.InstalledPlugin{{Filename: "manual.jar", Management: "manual", UpdateStatus: "Update status unknown - manually managed"}, {Filename: "verified.jar", Management: "plugins", ProjectID: "project123", VersionID: "release123", UpdateStatus: "Managed by Plugins; update and removal are not available yet"}, {Filename: "floodgate-spigot.jar", Management: "justvoxel", IconProjectID: "bWrNNfkb"}}}, nil
+	return api.PluginInventory{Server: api.PluginServerContext{ServerSoftware: "Paper", Supported: true, MinecraftVersion: "1.21.8"}, Plugins: []api.InstalledPlugin{{Filename: "manual.jar", Management: "manual", UpdateStatus: "Update status unknown"}, {Filename: "verified.jar", Management: "plugins", ProjectID: "project123", VersionID: "release123", UpdateStatus: "Managed by Plugins; update and removal are not available yet"}, {Filename: "floodgate-spigot.jar", Management: "justvoxel", IconProjectID: "bWrNNfkb"}}}, nil
 }
 func (f *fakePluginsWorkspaceAPI) AdminPluginDiscover(_ context.Context, session string, query url.Values) (api.PluginCatalog, error) {
 	if session != "session-token" {
@@ -173,7 +173,7 @@ func TestPluginsWorkspaceUsesExistingWindowAndSafeRendering(t *testing.T) {
 			t.Fatalf("authoritative Plugins server context missing: %s", want)
 		}
 	}
-	for _, want := range []string{"setupWorkspaceWindow(pluginsDialog", `document.body.classList.contains("role-administrator")`, `node.textContent = value`, `/api/plugins/workspace/`, "Manual / unmanaged", "JustVoxel managed"} {
+	for _, want := range []string{"setupWorkspaceWindow(pluginsDialog", `document.body.classList.contains("role-administrator")`, `node.textContent = value`, `/api/plugins/workspace/`, "Unmanaged", "JustVoxel managed"} {
 		if !strings.Contains(pluginScript, want) {
 			t.Fatalf("behavior missing %s", want)
 		}
@@ -227,7 +227,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		}
 	}
 	inventory := behavior[installed:end]
-	for _, want := range []string{`const name = plugin.name || plugin.filename;`, `addInfo(card, name, () => {`, `overlayHeader(name, "", [[plugin.version || "Version unknown", "plugins-badge-version"], management, [plugin.management === "plugins" && "Installed", "plugins-badge-installed"], [stateLabel, stateClass], [attention && "Needs attention", "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth")`, `plugin.update_status?.startsWith("Update available")`, `"Needs attention"`, `"plugins-inventory-status"`, `"JustVoxel managed"`, `"Managed by Plugins"`, `"Manual / unmanaged"`} {
+	for _, want := range []string{`const name = plugin.name || plugin.filename;`, `addInfo(card, name, () => {`, `overlayHeader(name, "", [[plugin.version || "Version unknown", "plugins-badge-version"], management, [plugin.management === "plugins" && "Installed", "plugins-badge-installed"], [stateLabel, stateClass], [attention && "Needs attention", "plugins-badge-attention"]], projectID, plugin.management === "plugins" ? installedStatus() : null, undefined, plugin.source || "Modrinth")`, `plugin.update_status?.startsWith("Update available")`, `"Needs attention"`, `"plugins-inventory-status"`, `"JustVoxel managed"`, `"Managed by Plugins"`, `"Unmanaged"`} {
 		if !strings.Contains(inventory, want) {
 			t.Fatalf("Installed/Updates presentation missing %s", want)
 		}
@@ -238,7 +238,7 @@ func TestPluginsWorkspaceCompactInfoPresentation(t *testing.T) {
 		}
 	}
 	style := string(css)
-	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `grid-template-columns:minmax(0,1fr)`, `@container(min-width:580px){.plugins-results{grid-template-columns:repeat(2,minmax(0,1fr))}}`, `@container(min-width:860px){.plugins-results{grid-template-columns:repeat(3,minmax(0,1fr))}}`, `@container(min-width:1140px){.plugins-results{grid-template-columns:repeat(4,minmax(0,1fr))}}`, `@container(min-width:1420px){.plugins-results{grid-template-columns:repeat(5,minmax(0,1fr))}}`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `max-width:1800px`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.jv-popup .jv-popup-actions {`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
+	for _, want := range []string{`.plugins-workspace-body{container-type:inline-size;`, `-webkit-line-clamp:2`, `.plugins-workspace-dialog [hidden]{display:none!important}`, `.plugins-result-card.is-selected`, `.plugins-icon-tile{display:grid;place-items:center;flex:none;width:40px;height:40px`, `.jv-popup .jv-popup-actions {`, `word-break:normal`, `.plugins-version-list{display:flex;flex-wrap:wrap;`, `.plugins-info-rows{display:flex;flex-wrap:wrap;gap:.12rem 1rem;`} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("compact workspace styling missing %s", want)
 		}
@@ -463,7 +463,7 @@ func TestPluginsInstallReviewProgressAndOwnershipRendering(t *testing.T) {
 		`pluginRequest("install/plan"`, `plan.project_name`, `overlaySection("Compatibility")`, `plan.artifacts`, `plan.installation_location`,
 		`if (plan.confirmation_required)`, `plan.players`, `confirm_players: String(plan.confirmation_required === true)`,
 		`plan_fingerprint: plan.plan_fingerprint`, `operation.stage`, `operation.status`, `operation?id=`,
-		`"View in Installed"`, `"Done"`, `"Managed by Plugins"`, `"JustVoxel managed"`, `"Manual / unmanaged"`,
+		`"View in Installed"`, `"Done"`, `"Managed by Plugins"`, `"JustVoxel managed"`, `"Unmanaged"`,
 		`interactiveCard(card, project.title, () => reviewRejection`, `addInfo(card, name, () => {`, `"Administrator attention required"`,
 	} {
 		if !strings.Contains(script, want) {
@@ -474,6 +474,43 @@ func TestPluginsInstallReviewProgressAndOwnershipRendering(t *testing.T) {
 		if strings.Contains(script, unsafe) {
 			t.Fatalf("unsafe or fake behavior: %s", unsafe)
 		}
+	}
+}
+
+func TestInstalledOwnershipTranslations(t *testing.T) {
+	labels := map[string]string{
+		"ui.9c83434eb959": "JustVoxel managed",
+		"ui.272e549bca6c": "Managed by Plugins",
+		"ui.c5e24354b2e8": "Unmanaged",
+	}
+	for key, want := range labels {
+		if got := translate("en", key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	for _, locale := range supportedLocales {
+		t.Run(locale, func(t *testing.T) {
+			seen := map[string]bool{}
+			for key := range labels {
+				label := catalogs[locale][key]
+				if strings.TrimSpace(label) == "" || strings.Contains(label, "/") || seen[label] {
+					t.Errorf("invalid ownership category %s = %q", key, label)
+				}
+				seen[label] = true
+			}
+			for _, key := range []string{
+				"ui.c5e24354b2e8",
+				"plugins.ownership.runtime",
+				"plugins.ownership.unverified",
+				"plugins.ownership.conflict",
+				"plugins.ownership.missing_artifact",
+			} {
+				value := catalogs[locale][key]
+				if strings.TrimSpace(value) == "" || (locale != "en" && value == catalogs["en"][key]) {
+					t.Errorf("missing localized ownership copy for %s", key)
+				}
+			}
+		})
 	}
 }
 
@@ -995,7 +1032,7 @@ func TestPluginsWorkspaceToolbarCapacityAndPagination(t *testing.T) {
 			t.Fatal("approved layout rule missing", want)
 		}
 	}
-	for _, selector := range []string{".plugins-search", ".plugins-results", ".plugins-pagination"} {
+	for _, selector := range []string{".plugins-search", ".plugins-pagination"} {
 		start := strings.Index(css, selector+"{")
 		if start < 0 {
 			t.Fatal("plugin lane missing", selector)
@@ -1011,9 +1048,23 @@ func TestPluginsWorkspaceToolbarCapacityAndPagination(t *testing.T) {
 				t.Fatal("plugin lane reserves unwanted gutter or padding", selector, forbidden)
 			}
 		}
-		if selector == ".plugins-results" && !strings.Contains(rule, "overflow:auto") {
-			t.Fatal("plugin results scrolling missing")
+	}
+	gridStart := strings.Index(css, ".plugins-results{")
+	if gridStart < 0 {
+		t.Fatal("plugin results rule missing")
+	}
+	gridEnd := strings.IndexByte(css[gridStart:], '}')
+	if gridEnd < 0 {
+		t.Fatal("plugin results rule is missing its closing brace")
+	}
+	grid := css[gridStart : gridStart+gridEnd+1]
+	for _, want := range []string{"width:100%;", "grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr));", "overflow:auto", "scrollbar-gutter:stable"} {
+		if !strings.Contains(grid, want) {
+			t.Fatal("shared responsive plugin grid rule missing", want)
 		}
+	}
+	if strings.Contains(grid, "max-width:") || strings.Contains(css, "{.plugins-results{grid-template-columns:") {
+		t.Fatal("plugin grid retains a width or column cap")
 	}
 	for _, forbidden := range []string{`plugins-review-layout`, `plugins-review-primary`, `plugins-review-secondary`, `plugins-card-actions`, `min-height:230px`} {
 		if strings.Contains(css, forbidden) {
@@ -2101,6 +2152,7 @@ func TestPluginsDiscoverSourceControlsAndReadOnlyCards(t *testing.T) {
 	program := `
 const assert = require("node:assert/strict");
 const imageRequests = [];
+const jvS = value => value;
 let acceptedServer={content_kind:"plugins"};const contentSingular=()=>"plugin";
 class Node {
  constructor(tag) { this.tag=tag; this.children=[]; this.events={}; this.attrs={}; this.dataset={}; this.className=""; this.textContent=""; this.classList={add:(c)=>{this.className+=" "+c},remove:()=>{},toggle:()=>{}}; }
@@ -2158,25 +2210,76 @@ for (const source of ["Modrinth","Hangar"]) {
  }
 }
 // Inventory uses the same header slot only for Plugins ownership.
+const ownershipLabels={plugins:"Managed by Plugins",manual:"Unmanaged",justvoxel:"JustVoxel managed"};
+const ownershipBadges=(root)=>flatten(root).filter(n=>n.className.includes("plugins-badge") && Object.values(ownershipLabels).includes(n.textContent)).map(n=>n.textContent);
 for(const management of ["plugins","manual","justvoxel"]) for(const state of ["enabled","disabled","attention"]) {
  const plugin={name:"Inventory",filename:"inventory.jar",version:"2",management,state,update_status:state==="attention"?"Attention: changed JAR":"",metadata_status:"Metadata read"};
  const card=renderInstalled(plugin);results.append(card);card.events.click();
  const nodes=flatten(panelBody),status=nodes.find(n=>n.className.includes("plugins-overlay-installed"));
+ assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+ assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
  assert.equal(Boolean(status),management==="plugins");
  if(status){assert.equal(status.tag,"span");assert.equal(status.textContent,"Installed");assert.deepEqual(status.events,{});assert.equal(status.attrs.role,undefined);assert(status.className.includes("plugins-badge-installed"));}
  assert(nodes.some(n=>n.textContent==="2" && n.className.includes("plugins-badge-version")));
+ assert.equal(card.children.find(n=>n.className.includes("plugins-inventory-status")).textContent,state==="attention"?"Needs attention":"Descriptor available");
  assert(!nodes.some(n=>n.tag==="button" && n.textContent==="Install"));
+ if(management==="justvoxel") assert(nodes.some(n=>n.textContent==="Generic Install is unavailable for this component."));
 }
 // Mods receive Remove only from verified Plugins ownership.
 acceptedServer={content_kind:"mods"};
 for(const management of ["plugins","manual","justvoxel"]) for(const state of ["installed","attention"]) {
- const card=renderInstalled({name:"Mod",filename:"mod.jar",version:"1",management,state,update_status:state==="attention"?"Attention: changed mod":""});
+ const identity=management==="plugins"?{source:"Modrinth",project_id:"P7dR8mSH",version_id:"fabricrelease"}:{};
+ const card=renderInstalled({name:"Fabric API",filename:"mod.jar",version:"1",management,state,metadata_status:"Loader descriptor verified",update_status:state==="attention"?"Attention: changed mod":"",...identity});
  results.append(card);card.events.click();
  const nodes=flatten(panelBody), buttons=panelFooter.children.filter(n=>n.tag==="button" && ["Enable","Disable","Remove"].includes(n.textContent));
+ const status=card.children.find(n=>n.className.includes("plugins-inventory-status"));
+ assert.equal(status.textContent,state==="attention"?"Needs attention":"Descriptor available");
+ assert.equal(status.className.includes("is-attention"),state==="attention");
+ assert.equal(card.children.find(n=>n.tag==="h3").textContent,"Fabric API");
+ assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+ assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
  assert.deepEqual(buttons.map(n=>n.textContent),management==="plugins" && state==="installed"?["Remove"]:[]);
+ if(management==="justvoxel") {
+  assert(nodes.some(n=>n.textContent==="Maintained by JustVoxel."));
+  assert(!nodes.some(n=>n.textContent==="Lifecycle actions are not available yet."));
+ }
  if(management==="plugins" && state==="installed") {
   assert(nodes.some(n=>n.textContent==="Managed by Plugins"));
   assert(!nodes.some(n=>n.textContent==="Lifecycle actions are not available yet."));
+  assert(nodes.some(n=>n.textContent==="P7dR8mSH"));
+  assert(nodes.some(n=>n.textContent==="fabricrelease"));
+  const iconURL=new URL(imageRequests.at(-1),"https://appliance.example");
+  assert.equal(iconURL.searchParams.get("project_id"),"P7dR8mSH");
+  assert.equal(iconURL.searchParams.get("source"),"Modrinth");
+ }
+}
+const conflict="Attention: JustVoxel and Plugins mod ownership evidence conflicts";
+const conflicted=renderInstalled({filename:"fabric-api.jar",management:"manual",state:"attention",update_status:conflict});
+results.append(conflicted);conflicted.events.click();
+assert.deepEqual(ownershipBadges(conflicted),["Unmanaged"]);
+assert(flatten(panelBody).some(n=>n.textContent===conflict));
+assert.deepEqual(panelFooter.children.filter(n=>n.tag==="button").map(n=>n.textContent),["Close"]);
+const noDescriptor=renderInstalled({filename:"manual.jar",management:"manual",metadata_status:"Matching loader descriptor unavailable"});
+assert.equal(noDescriptor.children.find(n=>n.className.includes("plugins-inventory-status")).textContent,"Metadata unavailable");
+for (const software of ["Paper","Purpur","Pufferfish","Leaf","Spigot"]) {
+ acceptedServer={content_kind:"plugins",server_software:software};
+ for (const [filename, management, icon_project_id] of [
+  ["Geyser-Spigot.jar","justvoxel","wKkoqHrH"],
+  ["floodgate-spigot.jar","justvoxel","bWrNNfkb"],
+  ["ViaVersion.jar","justvoxel","P1OZGk5p"],
+  ["ViaBackwards.jar","manual",undefined],
+ ]) {
+  const card=renderInstalled({filename, management, icon_project_id, metadata_status:"Metadata read"});
+  const before=imageRequests.length;
+  results.append(card);card.events.click();
+  assert.deepEqual(ownershipBadges(card),[ownershipLabels[management]]);
+  assert.deepEqual(ownershipBadges(panelBody),[ownershipLabels[management]]);
+  assert.deepEqual(panelFooter.children.filter(n=>n.tag==="button").map(n=>n.textContent),["Close"]);
+  if (icon_project_id) {
+   assert.equal(new URL(imageRequests.at(-1),"https://appliance.example").searchParams.get("project_id"),icon_project_id);
+  } else {
+   assert.equal(imageRequests.length,before);
+  }
  }
 }
 acceptedServer={content_kind:"plugins"};
@@ -2333,7 +2436,10 @@ const eventNode=()=>({setAttribute(){},events:{},addEventListener(event,fn){this
 const pageLabel={};let totalPages=1,pageLimit=8,capacityTimer=null,searchTimer=null,loads=0,resumes=0,closes=0,options;
 let wantedCapacity=8;const discoverCapacity=()=>wantedCapacity;
 const controls=["compatible_only","release_only","modrinth","hangar"].map(name=>({...eventNode(),name}));
-const form={...eventNode(),elements:{q:eventNode(),modrinth:eventNode(),hangar:eventNode(),curseforge:eventNode()},querySelectorAll:()=>controls};
+const batchButtonNode=eventNode();
+const form={...eventNode(),elements:{q:eventNode(),modrinth:eventNode(),hangar:eventNode(),curseforge:eventNode()},
+ querySelector(selector){assert.equal(selector,"[data-plugins-batch]");return batchButtonNode},
+ querySelectorAll:()=>controls};
 const previous=eventNode(),next=eventNode(),pluginsOpen=eventNode(),refresh=eventNode(),close=eventNode();
 const tabs=[{...eventNode(),dataset:{pluginsTab:"discover"},setAttribute:()=>{}},{...eventNode(),dataset:{pluginsTab:"installed"},setAttribute:()=>{}}];
 const selectorSlot={};let selectionRefreshes=0,curseForgeRefreshes=0;
@@ -2341,7 +2447,7 @@ const pluginsDialog={open:true,querySelector:s=>s==="[data-server-selector-slot]
 const systemWorkspaceDialog=new EventTarget(), window=new EventTarget();
 const resumePluginDiagnostic=()=>{};
 globalThis.justVoxelServerSelection=(slot,refresh)=>{assert.equal(slot,selectorSlot);assert.equal(refresh,true);selectionRefreshes++;return Promise.resolve()};
-const state={},results={replaceChildren(){}},pagination={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
+const state={},results={replaceChildren(){},querySelectorAll(selector){assert.equal(selector,".has-batch-selection");return []}},pagination={};const document={body:{classList:{contains:()=>true}},querySelector:()=>null};
 const curseForgeKey={value:"unsaved-private-key"};
 let curseForgeRevision=0, installController=null, operationIdentity=null;
 const refreshCurseForgeStatus=()=>{curseForgeRefreshes++;return false},dismissCurseForgeNotice=()=>{},curseForgeSwitch={},syncCurseForgeInfo=()=>{};
@@ -2378,6 +2484,12 @@ previous.events.click();assert.deepEqual(cursor,firstCursor());assert.equal(page
 }
 
 func TestPluginsDiscoverLayoutAndLoadingInBrowser(t *testing.T) {
+	markup, program := pluginsWorkspaceBrowserFixture(t, pluginsDiscoverBrowserMocks, pluginsDiscoverBrowserChecks)
+	runWorkspaceBrowser(t, "3840,2160", markup, program)
+}
+
+func pluginsWorkspaceBrowserFixture(t *testing.T, mocks, checks string) (string, string) {
+	t.Helper()
 	source, err := assets.ReadFile("static/app.js")
 	if err != nil {
 		t.Fatal(err)
@@ -2387,11 +2499,11 @@ func TestPluginsDiscoverLayoutAndLoadingInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialog := pluginScriptSection(t, string(header), `  <dialog class="workspace-window plugins-workspace-dialog"`, `  <dialog class="workspace-window version-workspace-dialog"`)
-	program := pluginsDiscoverBrowserMocks +
+	program := mocks +
 		pluginScriptSection(t, string(source), "const workspaceWindows =", "const liveConsoleRefreshDelay =") +
 		pluginScriptSection(t, string(source), "// Plugin workspace.", "const minecraftServersDialog =") +
-		pluginsDiscoverBrowserChecks
-	runWorkspaceBrowser(t, "3840,2160", `<button type="button" data-plugins-open>Plugins</button>`+dialog, program)
+		checks
+	return `<button type="button" data-plugins-open>Plugins</button>` + dialog, program
 }
 
 const pluginsDiscoverBrowserMocks = `
@@ -2431,6 +2543,17 @@ globalThis.fetch = async (value, options) => {
   switch (url.pathname) {
     case "/api/plugins/workspace/operation": return jsonResponse({operation:null});
     case "/api/plugins/workspace/installed": return jsonResponse({server, plugins:[]});
+    case "/api/plugins/workspace/install/plan":
+      assert(options.method === "POST" && options.body.get("project_id") === "fixture-0" &&
+        options.body.get("source") === "Hangar" && options.body.get("version_id") === "1.0",
+        "batch selection did not request the selected project version");
+      return jsonResponse({server, source:"Hangar", project_id:"fixture-0", version_id:"1.0",
+        project_name:"Fixture result", version_number:"1.0", install_available:true,
+        artifacts:[{requested:true, satisfied:false}]});
+    case "/api/plugins/workspace/batch-install/review":
+      return jsonResponse({review_id:"12345678-1234-4123-8123-123456789abc",
+        items:JSON.parse(options.body.get("selections")).map(item => ({...item, outcome:"ready"})),
+        confirmation_required:true, online:1, players:["Alex"]});
     case "/api/plugins/workspace/curseforge-api":
       if (options.method === "PUT") return new Promise(resolve => { finishCurseForgeSave = () => resolve(jsonResponse({configured:true})); });
       configurationReads++;
@@ -2455,7 +2578,9 @@ globalThis.fetch = async (value, options) => {
       assert(count <= limit, "mock returned more items than requested");
       const projects = Array.from({length:count}, (_, i) => ({
         source:providers.hangar ? "Hangar" : "Modrinth", title:title + ":" + (position.modrinth_offset + i),
-        description:"Fixture result", version:{version_number:"1.0"},
+        project_id:"fixture-" + (position.modrinth_offset + i), install_available:true, compatible:true,
+        description:"Fixture result", version:{id:"1.0", version_number:"1.0",
+          dependencies:[{dependency_type:"optional"}]},
       }));
       resolve(jsonResponse({...payload, projects, next_cursor:next, total:960}));
     };
@@ -2471,6 +2596,8 @@ workspaceCheck(async () => {
   const find = name => dialog.querySelector("[data-plugins-" + name + "]");
   const body = find("body"), form = find("search"), results = find("results"), state = find("state");
   const footer = find("pagination"), prev = find("previous"), next = find("next"), label = find("page");
+  const batch = find("batch"), overlay = dialog.querySelector("#plugins-overlay");
+  const filters = [...form.querySelectorAll(".plugins-filter")];
   const launcher = document.querySelector("[data-plugins-open]");
   let stage, expectedCursor;
   let resizeDeliveries = 0, observedBody = "none";
@@ -2577,6 +2704,45 @@ workspaceCheck(async () => {
     form.elements[name].dispatchEvent(new Event("change"));
   };
   const tab = name => dialog.querySelector('[data-plugins-tab="' + name + '"]').click();
+  const boundsOf = elements => elements.map(element => {
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return [x, y, width, height];
+  });
+  const assertBounds = (elements, expected, message) => {
+    assert(boundsOf(elements).every((rect, i) => rect.every((value, j) =>
+      Math.abs(value - expected[i][j]) < 1)), message);
+  };
+  const actions = () => [...overlay.querySelector(".jv-popup-actions").children];
+  const setBatchMode = key => {
+    batch.click();
+    assert(overlay.open, "Batch did not open its queue");
+    const action = actions().find(button => button.textContent === jvT(key));
+    assert(action && !action.disabled, "Batch selection action is unavailable");
+    action.click();
+    assert(!overlay.open, "Batch selection action did not return to Discover");
+  };
+  const batchCount = count => jvT("plugins.batch.button", {count});
+  const isMarked = card => card?.querySelector(".plugins-batch-mark")?.getClientRects().length > 0;
+  const batchCardContent = card => [card, ...card.querySelectorAll(
+    ".plugins-card-heading, .plugins-icon-tile, .plugins-card-description, .plugins-card-badges, .plugins-badge, .plugins-card-meta")];
+  const assertSelectionGeometry = (card, control) => {
+    const heading = card.querySelector("h3"), bounds = card.getBoundingClientRect();
+    const title = heading.getBoundingClientRect(), rect = control.getBoundingClientRect();
+    const style = getComputedStyle(control);
+    const edge = parseFloat(getComputedStyle(card).paddingRight) + parseFloat(getComputedStyle(card).borderRightWidth);
+    assert(style.position === "absolute" && style.minWidth === "28px" && style.minHeight === "16px" &&
+      rect.width === 28 && rect.height === 16, "Batch control lost its compact absolute geometry");
+    assert(Math.abs(bounds.right - rect.right - edge) < 1 && Math.abs(rect.left - title.right - 8) < 1 &&
+      Math.abs(rect.top + rect.height / 2 - title.top - title.height / 2) < 1,
+      "Batch control is not aligned to the top-right title row");
+    assert(getComputedStyle(heading).textOverflow === "ellipsis" && getComputedStyle(heading).whiteSpace === "nowrap" &&
+      heading.scrollWidth > heading.clientWidth, "Long project name did not truncate beside the Batch control");
+    for (const element of [heading, ...card.querySelectorAll(".plugins-icon-tile, .plugins-card-description, .plugins-badge, .plugins-card-meta")]) {
+      const item = element.getBoundingClientRect();
+      assert(rect.right <= item.left || rect.left >= item.right || rect.bottom <= item.top || rect.top >= item.bottom,
+        "Batch control overlaps " + element.className);
+    }
+  };
 
   at("Initial workspace open");
   size(550, 460);
@@ -2595,7 +2761,46 @@ workspaceCheck(async () => {
   assert(state.getBoundingClientRect().height === 0, "loading notification still occupies space after completion");
   await clean();
 
+  at("Small workspace batch selection");
+  const batchRect = batch.getBoundingClientRect(), searchRect = form.elements.q.getBoundingClientRect();
+  assert(batchRect.width > 0 && batchRect.height > 0 && batchRect.left >= searchRect.right - 1 &&
+    batchRect.right <= form.getBoundingClientRect().right + 1 &&
+    batchRect.top < searchRect.bottom && batchRect.bottom > searchRect.top &&
+    filters.every(filter => filter.getBoundingClientRect().top >= batchRect.bottom - 1),
+    "Batch is outside the narrow search row");
+  assert(batch.contains(document.elementFromPoint(batchRect.x + batchRect.width / 2, batchRect.y + batchRect.height / 2)),
+    "Batch is covered in the narrow workspace");
+  batch.focus();
+  assert(document.activeElement === batch && batch.textContent === batchCount(0), "Batch is not accessible at 550x460");
   const smallCard = results.firstElementChild;
+  const smallTitle = smallCard.querySelector("h3");
+  smallTitle.textContent = "Long Discover project name ".repeat(12);
+  const cardContent = batchCardContent(smallCard);
+  const unselectedBounds = boundsOf(cardContent);
+  assert(Math.abs(unselectedBounds[0][3] - 144) < 1, "Discover card height changed");
+  setBatchMode("plugins.batch.select_projects");
+  const check = smallCard.querySelector(".plugins-batch-check");
+  assert(check.getClientRects().length && !check.disabled, "Batch checkbox is unavailable");
+  assertSelectionGeometry(smallCard, check);
+  assertBounds(cardContent, unselectedBounds, "Batch checkbox moved card content");
+  check.focus();
+  assert(document.activeElement === check, "Batch checkbox cannot receive focus");
+  for (const key of ["Enter", " "]) {
+    assert(check.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true})) && !overlay.open,
+      "Keyboard input on the switch was intercepted by the project card");
+  }
+  // Synthetic key events do not generate the native checkbox activation click.
+  check.dispatchEvent(new KeyboardEvent("keyup", {key:" ", bubbles:true, cancelable:true}));
+  check.click();
+  assert(!overlay.open, "Activation of the focused switch opened project details");
+  await until(() => check.checked && !check.disabled && batch.textContent === batchCount(1), "Batch selection was not counted");
+  setBatchMode("plugins.batch.stop_selecting");
+  assert(isMarked(smallCard) && batch.textContent === batchCount(1), "Batch selection marker or count disappeared");
+  assertSelectionGeometry(smallCard, smallCard.querySelector(".plugins-batch-mark"));
+  assertBounds(cardContent, unselectedBounds, "Batch marker moved card content");
+  assert(results.lastElementChild.getBoundingClientRect().bottom <= results.getBoundingClientRect().bottom + 1,
+    "Batch selection clipped the last row");
+
   await resize("FHD resize / intermediate size", 1720, 900, cursorStart);
   await resize("FHD resize", 1850, 970, cursorStart);
   const fhdRequest = await take("FHD resize", cursorStart);
@@ -2603,6 +2808,51 @@ workspaceCheck(async () => {
   assert(fhd.cols >= 5 && fhd.rows >= 4 && fhd.width > 1800, "FHD workspace did not use its available area");
   assert(results.firstElementChild === smallCard, "resize cleared the accepted page before its replacement arrived");
   await finishPage("FHD resize", fhdRequest, cursorStart, fhd.capacity);
+  const releaseRect = filters.at(-1).getBoundingClientRect(), desktopBatch = batch.getBoundingClientRect();
+  assert(desktopBatch.left >= releaseRect.right - 1 && desktopBatch.top < releaseRect.bottom &&
+    desktopBatch.bottom > releaseRect.top, "Desktop Batch is not beside the filters");
+  const desktopElements = [form.elements.q, ...filters, results, results.firstElementChild, footer];
+  const desktopBounds = boundsOf(desktopElements);
+  batch.hidden = true;
+  assertBounds(desktopElements, desktopBounds, "Desktop geometry changed with Batch present");
+  batch.hidden = false;
+  at("Desktop batch queue and confirmation");
+  const desktopCard = results.firstElementChild, desktopTitle = desktopCard.querySelector("h3");
+  desktopTitle.textContent = "Long Discover project name ".repeat(12);
+  const desktopContent = batchCardContent(desktopCard), desktopContentBounds = boundsOf(desktopContent);
+  assertSelectionGeometry(desktopCard, desktopCard.querySelector(".plugins-batch-mark"));
+  const secondTitle = results.children[1].querySelector("h3");
+  const originalTitleBounds = boundsOf([secondTitle]);
+  batch.click();
+  const [clear, select, browse, review] = actions();
+  assert(actions().length === 4 && select.textContent === jvT("plugins.batch.select_projects") &&
+    getComputedStyle(select).backgroundColor === getComputedStyle(review).backgroundColor &&
+    getComputedStyle(select).backgroundColor !== getComputedStyle(browse).backgroundColor,
+    "Select projects did not use the primary button style in the queue footer");
+  const actionBounds = actions().map(action => action.getBoundingClientRect());
+  const footerBounds = clear.parentElement.getBoundingClientRect();
+  assert(actionBounds.every(rect => Math.abs(rect.top - actionBounds[0].top) < 1) &&
+    Math.abs(actionBounds[0].left - footerBounds.left) < 1 &&
+    Math.abs(actionBounds.at(-1).right - footerBounds.right) < 1, "Queue actions do not fit on one row with Clear all on the left");
+  select.click();
+  assertSelectionGeometry(desktopCard, desktopCard.querySelector(".plugins-batch-check"));
+  setBatchMode("plugins.batch.stop_selecting");
+  assertBounds([secondTitle], originalTitleBounds, "Ending selection did not restore the unselected title layout");
+  assertBounds(desktopContent, desktopContentBounds, "Batch controls moved desktop card content");
+  assert(geometry().capacity === fhd.capacity && count() === fhd.capacity, "Batch controls changed desktop pagination");
+  batch.click();
+  actions().at(-1).click();
+  await until(() => overlay.querySelectorAll(".plugins-batch-confirm").length === 2, "Batch review did not show both confirmations");
+  for (const confirmation of overlay.querySelectorAll(".plugins-batch-confirm")) {
+    const [copy, input] = confirmation.children;
+    const copyBounds = copy.getBoundingClientRect(), switchBounds = input.getBoundingClientRect();
+    assert(copy.tagName === "SPAN" && input.labels[0] === confirmation &&
+      Math.abs(switchBounds.left - copyBounds.right - 8) < 1 &&
+      Math.abs(switchBounds.top + switchBounds.height / 2 - copyBounds.top - copyBounds.height / 2) < 1,
+      "Batch confirmation switch is not centered immediately after its label text");
+  }
+  actions()[0].click();
+  actions().at(-2).click();
   await clean();
   await resize("FHD resize within the same capacity", 1851, 970);
   assert(geometry().capacity === fhd.capacity, "fixture resize crossed a capacity boundary");
@@ -2627,11 +2877,22 @@ workspaceCheck(async () => {
   equalPosition(nextPage, pageTwo);
   await finishPage("Next logical page", nextPage, pageTwo, large.capacity);
   assert(label.textContent.startsWith("Page 2 of ") && !prev.disabled, "Next did not move one logical page");
+  assert(batch.textContent === batchCount(1) && ![...results.children].some(isMarked), "Next lost or transferred the Batch selection");
   prev.click();
   const previousPage = await take("Previous logical page", cursorStart);
   equalPosition(previousPage, cursorStart);
   await finishPage("Previous logical page", previousPage, cursorStart, large.capacity);
   assert(prev.disabled && label.textContent.startsWith("Page 1 of "), "Previous did not revisit the logical page start");
+  assert(batch.textContent === batchCount(1) && isMarked(results.firstElementChild), "Previous lost the Batch selection");
+
+  form.elements.q.value = "batch search";
+  form.elements.q.dispatchEvent(new Event("input"));
+  const batchSearch = await take("Search with a Batch selection", cursorStart);
+  assert(batchSearch.query.get("q") === "batch search" && count() === 0 && batch.textContent === batchCount(1),
+    "Search did not keep the Batch count while loading");
+  batchSearch.reply(1);
+  await until(() => count() === 1 && state.textContent === "", "Batch search results did not settle");
+  assert(isMarked(results.firstElementChild) && batch.textContent === batchCount(1), "Search lost the Batch selection");
 
   const oldCard = results.firstElementChild;
   refresh();

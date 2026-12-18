@@ -80,6 +80,7 @@
       </fieldset>
       {{end}}
       </div>
+      <div class="setup-name-status-row"><div class="memory-status danger setup-name-error{{if not .NameError}} is-empty{{end}}"{{if .NameError}} role="alert"{{else}} aria-hidden="true"{{end}}>{{if .NameError}}{{ts .NameError}}{{else}}&nbsp;{{end}}</div></div>
       <div class="setup-form-grid">
         <input type="hidden" name="motd_automatic" value="{{.Server.MOTDAutomatic}}" data-setup-motd-automatic>
         {{template "setup-instance-name" .}}
@@ -333,6 +334,7 @@
 <div class="setup-simple-actions"><button class="secondary" type="submit" name="direction" value="back" formnovalidate>{{t "ui.76900f1bfd16"}}</button><button type="submit" data-simple-next {{if eq .Minecraft.ServerType ""}}disabled{{end}}>{{t "ui.1ff57a29d7c9"}}</button></div>
 {{else}}
 <div class="setup-simple-content">
+<div class="memory-status danger setup-name-error{{if not .NameError}} is-empty{{end}}"{{if .NameError}} role="alert"{{else}} aria-hidden="true"{{end}}>{{if .NameError}}{{ts .NameError}}{{else}}&nbsp;{{end}}</div>
 {{template "setup-instance-name" .}}
 <label class="setup-field">{{t "ui.ede76ceab6f1"}}<select name="game_mode" required><option value="survival" {{if eq .Minecraft.GameMode "survival"}}selected{{end}}>{{t "ui.8302496de0ac"}}</option><option value="creative" {{if eq .Minecraft.GameMode "creative"}}selected{{end}}>{{t "ui.2c7e63313045"}}</option><option value="adventure" {{if eq .Minecraft.GameMode "adventure"}}selected{{end}}>{{t "ui.9a3c16424750"}}</option>{{if ne .Minecraft.ServerType "bedrock"}}<option value="spectator" {{if eq .Minecraft.GameMode "spectator"}}selected{{end}}>{{t "ui.5ccda7f08fd1"}}</option>{{end}}</select></label>
 </div>

@@ -210,6 +210,9 @@ func TestMinecraftNetworkImmutableRoutingAndOnePrivateMount(t *testing.T) {
 	if count != 1 || len(networkQuadlets(n)) != 2 {
 		t.Fatal("expected one infrastructure mount and only Velocity plus network", count)
 	}
+	if !strings.Contains(string(networkQuadlets(n)["justvoxel-velocity.container"]), "EnvironmentFile="+minecraftNetworkRoot+"/velocity.env\n") {
+		t.Fatal("Velocity Quadlet must consume the baked velocity.env release selector")
+	}
 	public, err := json.Marshal(n.Config)
 	if err != nil {
 		t.Fatal(err)
@@ -721,6 +724,53 @@ func TestMinecraftNetworkInterruptedPublicationRetainsUsableRecovery(t *testing.
 		t.Fatal("recovery did not restore optional standalone mode", err)
 	}
 }
+
+func TestMinecraftNetworkRecoveryUsesHistoricalSuspensionRollback(t *testing.T) {
+	f, c := networkTransactionFixture(t)
+	b := f.backend
+	ctx := context.Background()
+	id := c.Members[0]
+	r, err := b.readRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Runtime.Software, r.Runtime.Version = "fabric", "1.20.6"
+	r.Runtime.LoaderVersion, r.Runtime.VersionPolicy, r.Runtime.ImageTag = "0.16.14", "pinned", "java21"
+	r.Runtime.BedrockEnabled = false
+	if err := b.writeJSON(filepath.Join(b.root, id, "config.json"), r, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkApply(ctx, b, c); err != nil {
+		t.Fatal(err)
+	}
+	original := b.command
+	rollbackCalls := 0
+	b.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if command == minecraftNetworkHelper && len(args) >= 2 && args[1] == id {
+			switch args[0] {
+			case "backend-preflight":
+				return []byte("historical-suspension\n"), nil
+			case "backend-rollback-historical-suspension":
+				rollbackCalls++
+			case "backend-rollback":
+				t.Error("historical member used the ordinary rollback path")
+			}
+		}
+		return original(ctx, command, args...)
+	}
+	f.failReload = 2
+	if err := networkApply(ctx, b, c); err == nil || networkPending(b) == nil || rollbackCalls != 1 {
+		t.Fatalf("interrupted Apply did not retain historical recovery: %v, calls %d", err, rollbackCalls)
+	}
+	if err := networkRecover(ctx, b); err != nil || rollbackCalls != 2 || networkPending(b) != nil {
+		t.Fatalf("retry did not complete historical recovery: %v, calls %d", err, rollbackCalls)
+	}
+	restored, err := b.readRecord(id)
+	if err != nil || !restored.NetworkMember {
+		t.Fatalf("historical membership was not restored: %v", err)
+	}
+}
+
 func TestMinecraftNetworkPublicStatusOmitsSecrets(t *testing.T) {
 	f, c := networkTransactionFixture(t)
 	if err := networkApply(context.Background(), f.backend, c); err != nil {

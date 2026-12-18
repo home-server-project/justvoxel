@@ -11,8 +11,15 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/home-server-project/justvoxel-webui/internal/api"
+)
+
+var (
+	selectedRestartWaitTimeout = 60 * time.Second
+	selectedRestartWaitPoll    = 250 * time.Millisecond
+	selectedRestartWaitGrace   = 2 * time.Second
 )
 
 type selectedMinecraftAPI interface {
@@ -291,8 +298,7 @@ func (a *App) selectedMinecraftWorkspace(w http.ResponseWriter, r *http.Request,
 			a.writeMinecraftWorkspaceAPIError(w, startErr, ui(w, "ui.b035da86f445"))
 			return true
 		}
-		state, err = client.MinecraftInstanceStatus(r.Context(), session, selected.ID)
-		if !started.OK || err != nil || state.ID != selected.ID || state.State != "running" {
+		if !started.OK || !waitSelectedSettingsRunning(r.Context(), client, session, selected.ID) {
 			writeMinecraftWorkspaceError(w, 409, ui(w, "ui.e04e61e4bded"))
 			return true
 		}
@@ -303,6 +309,38 @@ func (a *App) selectedMinecraftWorkspace(w http.ResponseWriter, r *http.Request,
 	}
 	writeMinecraftWorkspaceJSON(w, 200, plan)
 	return true
+}
+
+func waitSelectedSettingsRunning(ctx context.Context, client selectedMinecraftAPI, session, id string) bool {
+	waitCtx, cancel := context.WithTimeout(ctx, selectedRestartWaitTimeout)
+	defer cancel()
+	graceUntil := time.Now().Add(selectedRestartWaitGrace)
+	sawStarting := false
+	for {
+		state, err := client.MinecraftInstanceStatus(waitCtx, session, id)
+		if err != nil || state.ID != id {
+			return false
+		}
+		switch state.State {
+		case "running":
+			return true
+		case "starting", "transitioning":
+			sawStarting = true
+		case "stopped":
+			if sawStarting || !time.Now().Before(graceUntil) {
+				return false
+			}
+		default:
+			return false
+		}
+		timer := time.NewTimer(selectedRestartWaitPoll)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
 }
 func selectedSettingsOverlay(r *http.Request, current api.InstanceRuntimeSettings) (api.InstanceRuntimeSettings, error) {
 	// This parser already limits sections and validates user-friendly safe fields.

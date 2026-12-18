@@ -802,7 +802,7 @@ function openSetupMemory({total = 23962, running = 16384, boot = 4096, installed
   }, window: {location: {hash: ''}}});
   vm.runInContext(read('webui/internal/server/static/settings.js'), context);
   return {
-    after: fields['start-after-setup'], boot: fields['start-on-boot'], status: fields['memory-status'],
+    fields, after: fields['start-after-setup'], boot: fields['start-on-boot'], status: fields['memory-status'],
     installed: fields['installed-memory-status'], bootHeadroom: fields['start-boot-headroom'], history,
     afterPreference: fields['start-after-preference'],
     changeLimit(value) {
@@ -1014,4 +1014,125 @@ test('Return to Review and Retry recovery keep native navigation in the wizard',
   assert.deepEqual(flow.reviewLink.events, {});
   assert.deepEqual(flow.recoverForm.events, {});
   assert.deepEqual(flow.calls, []);
+});
+
+test('Advanced Memory accepts GiB and retains preferences through incomplete edits', () => {
+  const memory = openSetupMemory({limit: '2'});
+  const heap = memory.fields['java-memory'];
+  const limit = memory.fields['container-memory'];
+  heap.value = '1';
+  heap.events.input();
+  assert.equal(heap.value, '1');
+  heap.events.change();
+  assert.equal(heap.value, '1G');
+  for (const text of ['', '0', '-2', '2.', '1.5G', '2GB']) {
+    memory.changeLimit(text);
+    assert.equal(memory.fields['start-after-warning'].hidden, true);
+    assert.equal(memory.fields['start-boot-warning'].hidden, true);
+    assert.equal(memory.afterPreference.value, 'on');
+    assert.match(memory.status.textContent, /6144M/);
+  }
+  for (const [raw, expected] of [['2','2G'], ['2g','2G'], ['1536m','1536M'], ['6','6G']]) {
+    memory.changeLimit(raw);
+    assert.equal(limit.value, raw);
+    limit.events.change();
+    assert.equal(limit.value, expected);
+    assert.equal(memory.after.checked, true);
+  }
+  memory.changeLimit('8');
+  assert.equal(memory.fields['start-after-warning'].hidden, false);
+  memory.changeLimit('2');
+  assert.equal(memory.after.checked, true);
+});
+
+test('Cross-play preview preserves pinned selection on Back and gates Next on current verification', async () => {
+  const source = read('webui/internal/server/static/settings.js');
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const node = () => ({
+    events: {}, dataset: {}, children: [],
+    addEventListener(name, handler) { this.events[name] = handler; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+  });
+  for (const navigation of ['initial', 'Back']) {
+    const policy = Object.assign(node(), {value: 'pinned'});
+    const version = Object.assign(node(), {value: '26.3'});
+    const toggle = Object.assign(node(), {checked: true});
+    const preview = node(), next = node(), form = node();
+    form.dataset.serverType = 'neoforge';
+    form.querySelector = selector => selector.includes('bedrock') ? toggle : next;
+    policy.closest = () => form;
+    const fields = {'version-policy':policy, 'minecraft-version':version,
+      'specific-version-field':node(), 'setup-version-preview':preview};
+    const calls = [];
+    const fetch = (url, {signal}) => new Promise(resolve => calls.push({url, signal,
+      finish: status => resolve({ok:true, json:async () => status})}));
+    vm.runInNewContext(source, {window:{location:{hash:''}}, fetch, URLSearchParams,
+      AbortController, clearTimeout, setTimeout, document:{
+        getElementById:id => fields[id], createElement:node,
+        querySelector:() => null, querySelectorAll:() => [],
+      }});
+    const status = {selected_candidate:version.value, managed_crossplay_available:true};
+    assert.match(calls[0].url, /bedrock_enabled=off/);
+    calls[0].finish(status);
+    await tick();
+    assert.equal(preview.children[0].children[1].textContent, version.value, navigation);
+    assert.equal(next.disabled, true);
+    assert.equal(toggle.checked, true);
+    toggle.events.change();
+    assert.equal(calls.length, 2);
+    toggle.checked = false;
+    toggle.events.change();
+    assert.equal(calls[1].signal.aborted, true);
+    calls[2].finish(status);
+    calls[1].finish({...status, crossplay_enabled:true});
+    await tick();
+    assert.equal(toggle.checked, false);
+    assert.equal(next.disabled, false);
+    toggle.checked = true;
+    toggle.events.change();
+    calls[3].finish(status);
+    await tick();
+    calls[4].finish({...status, crossplay_enabled:true, crossplay_compatible:true});
+    await tick();
+    assert.equal(next.disabled, false);
+    assert.equal(version.value, '26.3');
+  }
+});
+
+test('Minecraft Settings Memory normalizes raw numbers and unit case consistently with Setup Wizard', () => {
+  const nativeStart = app.indexOf('  const initNativeMemoryControls =');
+  const native = app.slice(nativeStart, app.indexOf('  const buildSettingsForm =', nativeStart));
+  const node = (value = '') => {
+    const classes = new Set();
+    return {
+      value,
+      events: {},
+      classList: { remove: (...names) => names.forEach(n => classes.delete(n)), add: n => classes.add(n), toggle() {} },
+      addEventListener(name, fn) { this.events[name] = fn; },
+    };
+  };
+  const game = node('1');
+  const max = node('2');
+  const status = node('');
+  const root = {
+    dataset: {},
+    querySelectorAll: () => [],
+    querySelector: selector => ({ '[name="java_memory"]': game, '[name="container_memory"]': max, '[data-minecraft-memory-status]': status })[selector] || null,
+  };
+  vm.runInContext(native + '\ninitNativeMemoryControls(root, { system_memory_mib: 32768 });', vm.createContext({
+    Number, String, Math, Array, Boolean, root,
+    formatRemainingMemory: mib => `${mib} MiB`,
+  }));
+  assert.doesNotMatch(status.textContent, /Enter memory as a size/);
+  for (const [raw, want] of [['1', '1G'], ['2', '2G'], ['6', '6G'], ['1G', '1G'], ['2g', '2G'], ['1024M', '1024M'], ['1536m', '1536M']]) {
+    max.value = raw;
+    max.events.input();
+    assert.doesNotMatch(status.textContent, /Enter memory as a size/, raw);
+    max.events.change();
+    assert.equal(max.value, want, raw);
+  }
+  max.value = '0';
+  max.events.input();
+  assert.match(status.textContent, /Enter memory as a size/);
 });

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
@@ -106,6 +107,40 @@ func TestMinecraftWorkspaceMemoryReviewIsReadOnlyAndTargetsInstance(t *testing.T
 	w := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", "csrf=csrf-token&tab=memory&java_memory=6G&container_memory=8G")
 	if w.Code != 200 || len(f.writes) != 0 || !strings.Contains(w.Body.String(), `"review":`) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestMinecraftWorkspaceMemoryNormalizesRawNumbersAndUnits(t *testing.T) {
+	for _, tc := range []struct {
+		rawJava      string
+		rawContainer string
+		wantJava     string
+		wantCont     string
+	}{
+		{"1", "2", "1G", "2G"},
+		{"6", "8", "6G", "8G"},
+		{"2g", "4g", "2G", "4G"},
+		{"1024M", "1536m", "1024M", "1536M"},
+	} {
+		t.Run(tc.rawJava+"/"+tc.rawContainer, func(t *testing.T) {
+			app, f := phase7App(t)
+			body := "csrf=csrf-token&tab=memory&java_memory=" + url.QueryEscape(tc.rawJava) + "&container_memory=" + url.QueryEscape(tc.rawContainer)
+			plan := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", body)
+			var review struct {
+				Review string `json:"review"`
+			}
+			if plan.Code != http.StatusOK || json.Unmarshal(plan.Body.Bytes(), &review) != nil || review.Review == "" {
+				t.Fatalf("plan failed: %d %s", plan.Code, plan.Body.String())
+			}
+			apply := phase7Request(app, "POST", "/api/minecraft/workspace/settings/apply?server=jv-family1", body+"&review="+review.Review)
+			if apply.Code != http.StatusOK {
+				t.Fatalf("apply failed: %d %s", apply.Code, apply.Body.String())
+			}
+			got := f.runtimes["jv-family1"]
+			if got.JavaMemory != tc.wantJava || got.ContainerMemory != tc.wantCont {
+				t.Fatalf("got %s/%s, want %s/%s", got.JavaMemory, got.ContainerMemory, tc.wantJava, tc.wantCont)
+			}
+		})
 	}
 }
 
@@ -443,6 +478,11 @@ workspaceCheck(async () => {
 
 func runWorkspaceBrowser(t *testing.T, size, markup, program string) {
 	t.Helper()
+	runWorkspaceBrowserWithViewport(t, size, markup, program, false)
+}
+
+func runWorkspaceBrowserWithViewport(t *testing.T, size, markup, program string, exactViewport bool) {
+	t.Helper()
 	browser := ""
 	if configured, explicit := os.LookupEnv("JUSTVOXEL_TEST_BROWSER"); explicit {
 		path, err := exec.LookPath(configured)
@@ -513,8 +553,14 @@ const workspaceCheck = async checks => {
 	results := make(chan workspaceResult, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/":
+		case "/", "/workspace-test-frame":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if exactViewport && r.URL.Path == "/" {
+				// Chromium can clamp small window widths and reserve height for its browser UI.
+				width, height, _ := strings.Cut(size, ",")
+				_, _ = io.WriteString(w, `<!doctype html><body style="margin:0"><iframe style="display:block;border:0" width="`+width+`" height="`+height+`" src="/workspace-test-frame"></iframe>`)
+				return
+			}
 			_, _ = io.WriteString(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/harness.js"></script><link rel="stylesheet" href="/static/app.css"><script src="/language.js"></script><script src="/static/i18n.js"></script></head><body class="role-administrator">`+
 				markup+`<script src="/fixture.js"></script></body></html>`)
 		case "/harness.js":

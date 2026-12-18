@@ -109,6 +109,9 @@ expected_quadlet="$(jq -er '.quadlet_sha256' "${config}")" || fail
 actual_env="$(sha256sum -- "${env}")" || fail
 actual_quadlet="$(sha256sum -- "${quadlet}")" || fail
 [[ ${actual_env%% *} == "${expected_env}" && ${actual_quadlet%% *} == "${expected_quadlet}" ]] || fail
+if jq -e '.runtime.translation_sha256 != null' "${config}" >/dev/null; then
+    /usr/libexec/justvoxel/management-agent translation-verify "${id}" || fail
+fi
 # Only the direct ExecStartPre invocation may repair a deployed environment.
 # Operation-bound starts must retain the configuration their permits verified.
 if [[ ${SYSTEMD_EXEC_PID:-} == "$$" && ${operation_start} == no ]] &&

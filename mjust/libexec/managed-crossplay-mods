@@ -1,26 +1,45 @@
 #!/usr/bin/bash
 # Fixed official publishers only. All preparation stays outside live server data.
 set -euo pipefail
-[[ ( $# == 4 || ( $# == 5 && $5 == status ) || ( $# == 6 && ( $5 == local || $5 == legacy ) ) ) &&
+[[ ( $# == 4 || ( $# == 5 && ( $5 == status || $5 == preview || $5 == audit || $5 == candidate ) ) || ( $# == 6 && ( $5 == local || $5 == legacy || $5 == native-local ) ) ||
+     ( $# == 7 && $5 == native-publisher ) ) &&
    ( $1 == fabric || $1 == neoforge ) && $2 =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ &&
    $3 =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ && -d $4 && ! -L $4 ]] || exit 1
 deadline=150s
-[[ ${5:-} != status ]] || deadline=50s
-exec timeout "${deadline}" python3 - "$@" <<'PY'
-import errno, hashlib, json, os, re, socket, stat, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
-import tomllib
+case ${5:-} in status|preview) deadline=50s ;; esac
+# Use the same Java image selection as the appliance runtime.
+java_image="$(source "${BASH_SOURCE[0]%/*}/common.sh" && setup_java_image "$2")" 2>/dev/null || java_image=''
+export JV_CROSSPLAY_JAVA="${JV_CROSSPLAY_JAVA:-${java_image#java}}"
+export JV_BLOB_DIRECTORY=''
+if [[ ${BASH_SOURCE[0]} == /usr/libexec/justvoxel/mjust/managed-crossplay-mods ]]; then
+    export JV_BLOB_DIRECTORY=/var/lib/justvoxel-crossplay/blobs
+fi
+exec timeout --foreground "${deadline}" python3 - "$@" <<'PY'
+import errno, hashlib, io, json, os, re, socket, stat, struct, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import tomllib, signal, http.client, fcntl
+from pathlib import Path
+from collections import Counter
 platform, game, loader, staging = sys.argv[1:5]
-status_only = len(sys.argv) == 6
+status_only = len(sys.argv) == 6 and sys.argv[5] in ('status', 'audit')
+java_version = os.getenv('JV_CROSSPLAY_JAVA', '')
 MAX_JAR = 64 * 1024 * 1024
 VERSION_URL = 'https://raw.githubusercontent.com/GeyserMC/GeyserWebsite/refs/heads/master/src/data/versions.json'
 BASE = 'https://download.geysermc.org/v2/projects/'
 FABRIC_API = 'P7dR8mSH'
 FLOODGATE_MOD = 'bWrNNfkb'
+GEYSER_MOD = 'wKkoqHrH'
+GEYSER_VERSION = r'[0-9]+(?:\.[0-9]+)*(?:-SNAPSHOT)?'
 
 class TransientPublisherError(Exception):
     pass
 
 class VerificationError(ValueError):
+    pass
+
+class Unsupported(VerificationError):
+    pass
+
+class IncompleteSearch(VerificationError):
     pass
 
 def transient_transport(error):
@@ -32,23 +51,134 @@ def transient_transport(error):
     return isinstance(cause, (TimeoutError, ConnectionResetError, ConnectionRefusedError)) or (
         isinstance(cause, OSError) and cause.errno in {errno.EPIPE, errno.EHOSTUNREACH, errno.ENETUNREACH})
 
+# Each attempt reads at most MAX_JAR or the smaller metadata limit.
+requests_left, jars_left = 24, 8
+audit = sys.argv[5:] == ['audit']
+
+short_request = sys.argv[5:] in (['preview'], ['status'])
+request_end = time.monotonic() + (48 if short_request else 148)
+component_end = request_end
+candidate_end = None
+reserved_components = 0
+
+def trace(message):
+    if audit:
+        print(message, flush=True)
+
+def expired(signum, frame):
+    # Avoid OSError, which socket connection code can catch and retry.
+    raise TransientPublisherError('publisher response deadline exceeded')
+
+def download(request, limit, end):
+    # This helper runs on the main thread of a dedicated Linux process.
+    # Socket inactivity timeouts alone cannot interrupt a trickling body.
+    started = time.monotonic()
+    remaining = end - started
+    if remaining <= 0:
+        raise TimeoutError
+    data = bytearray()
+    kind = 'download' if limit == MAX_JAR else 'metadata'
+    trace(f'{kind} start')
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        with urllib.request.urlopen(request, timeout=min(remaining, 8 if status_only else 15)) as response:
+            if urllib.parse.urlsplit(response.url).scheme != 'https':
+                raise ValueError('HTTPS required')
+            while True:
+                chunk = response.read1(min(65536, limit + 1 - len(data)))
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise ValueError('Publisher response exceeds limit')
+                if time.monotonic() >= end:
+                    raise TimeoutError
+                if not chunk:
+                    break
+            if response.length is not None and response.length > 0:
+                raise TransientPublisherError('truncated response')
+        return bytes(data)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        trace(f'{kind} elapsed={time.monotonic()-started:.2f}s bytes={len(data)}')
+
+# Only disposable copies live here. Never prune release or instance directories.
+blob_root = Path(os.environ['JV_BLOB_DIRECTORY']) if os.getenv('JV_BLOB_DIRECTORY') else None
+
+def artifact_bytes(url, expected):
+    global jars_left
+    algorithm = 'sha256' if len(expected) == 64 else 'sha512'
+    def valid(data):
+        return hashlib.new(algorithm, data).hexdigest() == expected
+
+    if jars_left <= reserved_components or time.monotonic() >= component_end:
+        raise IncompleteSearch("publisher search budget exhausted")
+    if blob_root is None or not blob_root.exists():
+        return fetch(url, MAX_JAR)
+    info = blob_root.lstat()
+    if (blob_root.resolve() != blob_root or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise VerificationError('unsafe artifact cache')
+    path = blob_root / expected
+    try:
+        entry = path.lstat()
+        if (stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
+                and entry.st_uid == info.st_uid and entry.st_size <= MAX_JAR):
+            data = path.read_bytes()
+            if valid(data):
+                jars_left -= 1
+                return data
+    except FileNotFoundError:
+        pass
+    data = fetch(url, MAX_JAR)
+    if valid(data):
+        with (blob_root / 'publish.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            entries = sorted((item for item in blob_root.iterdir()
+                              if re.fullmatch('[a-f0-9]{64}|[a-f0-9]{128}', item.name)),
+                             key=lambda item: item.lstat().st_mtime)
+            for old in entries[:-15]:
+                old.unlink()
+            copy = blob_root / 'pending'
+            copy.unlink(missing_ok=True)
+            with copy.open('xb') as stream:
+                stream.write(data)
+            copy.replace(path)
+    return data
+
+
 def fetch(url, limit):
+    global requests_left, jars_left
     request = urllib.request.Request(url, headers={'User-Agent': 'JustVoxel managed cross-play'})
     attempts = 2 if os.getenv('retry_exact_release_transport') == '1' else 1
+    # A retry must not spend the last attempt available for an older build.
+    if candidate_end is not None and (jars_left <= reserved_components + 2
+                                      or requests_left <= 2 * reserved_components + 4):
+        attempts = 1
     for attempt in range(attempts):
+        now = time.monotonic()
+        if (requests_left <= 2 * reserved_components or (limit == MAX_JAR and jars_left <= reserved_components)
+                or now >= component_end):
+            raise IncompleteSearch('publisher search budget exhausted')
+        if candidate_end is not None and now >= candidate_end:
+            raise TransientPublisherError('candidate deadline exceeded')
+        requests_left -= 1
+        if limit == MAX_JAR:
+            jars_left -= 1
         try:
-            with urllib.request.urlopen(request, timeout=8 if status_only else 15) as response:
-                if urllib.parse.urlsplit(response.url).scheme != 'https':
-                    raise ValueError('HTTPS required')
-                data = response.read(limit + 1)
-            if len(data) > limit:
-                raise ValueError('Publisher response exceeds limit')
-            return data
-        except OSError as error:
-            if attempts == 1 or not transient_transport(error):
+            end = candidate_end or component_end
+            if limit != MAX_JAR:
+                end = min(end, now + (4 if short_request else 12))
+            return download(request, limit, end)
+        except (OSError, http.client.IncompleteRead) as error:
+            missing = candidate_end is not None and isinstance(error, urllib.error.HTTPError) and error.code == 404
+            if not (missing or transient_transport(error) or isinstance(error, http.client.IncompleteRead)):
                 raise
-            if attempt + 1 == attempts:
-                raise TransientPublisherError from None
+            if missing or attempt + 1 == attempts or time.monotonic() + 1 >= end:
+                reason = f'HTTP {error.code}' if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+                if missing:
+                    raise Unsupported(reason) from None
+                raise TransientPublisherError(reason) from None
             time.sleep(1)
 
 def invalid_json(_):
@@ -67,41 +197,52 @@ def metadata(url):
     except (ValueError, RecursionError):
         raise VerificationError('publisher metadata malformed') from None
 
+VERSION_NUMBER = r'[0-9]+(?:\.[0-9]+){0,3}(?:-(?:alpha|beta|rc)(?:[.-][0-9]+)?)?'
+
+
 def numeric(value):
-    match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?', value)
+    match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?(?:\+[A-Za-z0-9.-]+)?', value)
     if not match:
         raise ValueError('Unrecognized dependency version')
     parts = tuple(map(int, match[1].split('.')))
     return parts + (0,) * (4 - len(parts)) + ({None:0, 'alpha':-3, 'beta':-2, 'rc':-1}[match[2]], int(match[3] or 0))
 
-def accepts(rule, value):
-    # Conservative subset of upstream dependency syntax; never guess unknown ranges.
-    if isinstance(rule, list):
-        return any(accepts(item, value) for item in rule)
-    if not isinstance(rule, str) or len(rule) > 128:
-        return False
-    if rule == value or rule == '=' + value:
-        return True
-    if rule == '~' + value:
-        return True
-    # Fabric's trailing '-' includes every prerelease of this major.minor
-    # series. Keep this narrow; other tilde ranges still fail closed.
-    match = re.fullmatch(r'~([0-9]+)\.([0-9]+)-', rule)
-    if match:
-        return numeric(value)[:2] == (int(match[1]), int(match[2]))
-    if re.fullmatch(r'\[[0-9.]+\]', rule):
-        return rule == '[' + value + ']'
-    match = re.fullmatch(r'\[([0-9.]+(?:-(?:alpha|beta|rc)(?:[.-][0-9]+)?)?),([0-9.]+(?:-(?:alpha|beta|rc)(?:[.-][0-9]+)?)?)?\)', rule)
-    if match:
-        return numeric(match[1]) <= numeric(value) and (not match[2] or numeric(value) < numeric(match[2]))
-    if re.fullmatch(r'(?:>=|>|<=|<|=)?[0-9.]+(?: (?:>=|>|<=|<|=)?[0-9.]+)*', rule):
-        for clause in rule.split():
-            match = re.fullmatch(r'(>=|>|<=|<|=)?([0-9.]+)', clause)
-            a, b = numeric(value), numeric(match[2])
-            if not {None:a == b, '=':a == b, '>=':a >= b, '>':a > b, '<=':a <= b, '<':a < b}[match[1]]:
-                return False
-        return True
+def accepts(rule, value, *, strict=False):
+    if isinstance(rule, list) and rule:
+        return any(accepts(item, value, strict=strict) for item in rule)
+    if isinstance(rule, str) and 0 < len(rule) <= 128:
+        if rule in (value, '=' + value) or (rule == '*' and platform == 'fabric'):
+            return True
+        # Fabric's trailing '-' admits prereleases of the given major.minor.
+        match = re.fullmatch(r'~([0-9]+)\.([0-9]+)-', rule)
+        if match:
+            return numeric(value)[:2] == (int(match[1]), int(match[2]))
+        match = re.fullmatch(rf'~({VERSION_NUMBER})', rule)
+        if match:
+            minimum = numeric(match[1])
+            return numeric(value) >= minimum and numeric(value)[:2] == minimum[:2]
+        match = re.fullmatch(rf'\[({VERSION_NUMBER})\]', rule)
+        if match:
+            return numeric(value) == numeric(match[1])
+        match = re.fullmatch(rf'(\[|\()({VERSION_NUMBER})?, *({VERSION_NUMBER})?(\]|\))', rule)
+        if match and (match[2] or match[3]):
+            lower, upper = match[2], match[3]
+            selected = numeric(value)
+            return ((not lower or selected > numeric(lower) or match[1] == '[' and selected == numeric(lower))
+                    and (not upper or selected < numeric(upper) or match[4] == ']' and selected == numeric(upper)))
+        clauses = [re.fullmatch(rf'(>=|>|<=|<|=)?({VERSION_NUMBER})', part) for part in rule.split()]
+        if clauses and all(clauses):
+            selected = numeric(value)
+            for clause in clauses:
+                bound = numeric(clause[2])
+                if not {None:selected == bound, '=':selected == bound, '>=':selected >= bound,
+                        '>':selected > bound, '<=':selected <= bound, '<':selected < bound}[clause[1]]:
+                    return False
+            return True
+    if strict:
+        raise VerificationError('dependency constraint could not be verified')
     return False
+
 
 def descriptor(path, name):
     with zipfile.ZipFile(path) as jar:
@@ -118,7 +259,7 @@ def verify_mod(path, project):
         deps = desc.get('depends', {})
         if not isinstance(deps, dict) or set(deps) - {'minecraft', 'fabricloader', 'fabric-api', 'java'}:
             raise ValueError('Unrecognized required mod dependency')
-        if 'java' in deps and not accepts(deps['java'], '25.0' if game.startswith('26.') else '21.0'):
+        if 'java' in deps and (not java_version or not accepts(deps['java'], java_version, strict=True)):
             raise VerificationError('Java compatibility not proven')
         if project != 'fabric-api' and deps.get('fabric-api', '*') != '*':
             raise ValueError('Fabric API dependency version not proven')
@@ -131,15 +272,28 @@ def verify_mod(path, project):
         if managed_ids != [identity]:
             raise ValueError('Mod identity mismatch')
         deps = desc.get('dependencies', {}).get(identity, [])
+        native = len(sys.argv) >= 7 and sys.argv[5].startswith('native-')
+        if native and desc.get('modLoader') != 'javafml':
+            raise ValueError('Unexpected NeoForge mod language')
+        if native or len(sys.argv) < 7:
+            for entry in deps:
+                name = entry.get('modId')
+                required = entry.get('type') == 'required' or entry.get('mandatory') is True
+                if required and name not in ('minecraft','neoforge'):
+                    raise VerificationError('required mod dependency cannot be proven')
+                if entry.get('type') == 'incompatible' and name in ('minecraft','neoforge','geyser_neoforge','floodgate'):
+                    raise VerificationError('conflicting mod dependency')
         rules = []
         for dependency in ('minecraft', 'neoforge'):
             matches = [dep for dep in deps if dep.get('modId') == dependency]
             rules.append(matches[0].get('versionRange') if len(matches) == 1 else None)
         game_rule, loader_rule = rules
-    if not accepts(game_rule, game):
-        raise VerificationError('game compatibility not proven')
-    if not accepts(loader_rule, loader):
-        raise VerificationError('loader compatibility not proven')
+    if audit:
+        print(f'{project}: Minecraft {game_rule!r} against {game}, loader {loader_rule!r} against {loader}', flush=True)
+    if not accepts(game_rule, game, strict=True):
+        raise Unsupported('game compatibility not proven')
+    if not accepts(loader_rule, loader, strict=True):
+        raise Unsupported('loader compatibility not proven')
     return game_rule, loader_rule
 
 def exact_dependency(rule, version):
@@ -156,7 +310,8 @@ def verify_installed(artifacts, legacy):
     components = {'geyser': 'Geyser', 'floodgate': 'Floodgate'}
     if platform == 'fabric':
         components['fabric-api'] = 'Fabric API'
-    if set(artifacts) != set(components):
+    native = sys.argv[5].startswith('native-')
+    if set(artifacts) != set(components) and not (native and platform == 'fabric' and set(artifacts) == {'fabric-api'}):
         return 1
     root = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -191,31 +346,101 @@ def verify_installed(artifacts, legacy):
         return 2
     return 0
 
-def prepare_floodgate():
-    query = urllib.parse.urlencode({'loaders':json.dumps([platform]), 'game_versions':json.dumps([game]), 'include_changelog':'false'})
-    versions = metadata('https://api.modrinth.com/v2/project/' + FLOODGATE_MOD + '/version?' + query)
+
+def native_publishers(artifacts, hints):
+    """Resolve only exact hashes. Missing metadata leaves imported provenance."""
+    result = {}
+    for project, (name, digest) in artifacts.items():
+        try:
+            if project == 'geyser':
+                hint = hints.get(project,{})
+                version, build = hint.get('version'), hint.get('build')
+                if (not isinstance(version,str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*(?:-SNAPSHOT)?',version)
+                        or type(build) is not int or not 0 < build < 2**31):
+                    continue
+                release = metadata(f'{BASE}geyser/versions/{version}/builds/{build}')
+                if (release.get('project_id'),release.get('version'),release.get('build')) == ('geyser',version,build):
+                    if release.get('downloads',{}).get(platform,{}).get('sha256') == digest:
+                        result[project] = {'publisher':'geyser','version':version,'build':build}
+            else:
+                with open(os.path.join(staging,name),'rb') as stream:
+                    sha512 = hashlib.file_digest(stream,'sha512').hexdigest()
+                release = metadata(f'https://api.modrinth.com/v2/version_file/{sha512}?algorithm=sha512')
+                project_id = FABRIC_API if project == 'fabric-api' else FLOODGATE_MOD
+                version_id = release.get('id','')
+                if (release.get('project_id') == project_id and game in release.get('game_versions',[])
+                        and platform in release.get('loaders',[]) and re.fullmatch(r'[A-Za-z0-9]{1,64}',version_id)
+                        and sum(entry.get('hashes',{}).get('sha512') == sha512 for entry in release.get('files',[])) == 1):
+                    result[project] = {'publisher':'modrinth','project_id':project_id,'version_id':version_id}
+        except (OSError,ValueError,TypeError,AttributeError,TransientPublisherError):
+            continue
+    return result
+
+def publisher_releases(project, name, *, changelog=True):
+    query = {'loaders':json.dumps([platform]), 'game_versions':json.dumps([game])}
+    if not changelog:
+        query['include_changelog'] = 'false'
+    versions = metadata(f'https://api.modrinth.com/v2/project/{project}/version?' + urllib.parse.urlencode(query))
     if not isinstance(versions, list) or len(versions) > 1000:
-        raise ValueError('Invalid Floodgate release metadata')
+        raise ValueError(f'Invalid {name} release metadata')
+    allowed = ('release', 'beta') if project == GEYSER_MOD else ('release',)
+    if audit:
+        counts = Counter(v.get('version_type') for v in versions if isinstance(v, dict))
+        print(f'{name}: raw candidates={len(versions)}, classifications={dict(counts)}', flush=True)
     releases = []
     for release in versions:
-        if not isinstance(release, dict):
-            raise ValueError('Invalid Floodgate release metadata')
-        if (release.get('project_id') != FLOODGATE_MOD or release.get('version_type') != 'release'
-                or release.get('status', 'listed') != 'listed'
-                or not isinstance(release.get('game_versions'), list) or not all(isinstance(v, str) for v in release['game_versions'])
-                or game not in release['game_versions']
-                or not isinstance(release.get('loaders'), list) or not all(isinstance(v, str) for v in release['loaders'])
-                or platform not in release['loaders']):
+        if (not isinstance(release, dict) or release.get('project_id') != project
+                or not isinstance(release.get('version_type'), str)
+                or not isinstance(release.get('status', 'listed'), str)
+                or not isinstance(release.get('game_versions'), list)
+                or not all(isinstance(v, str) for v in release['game_versions'])
+                or not isinstance(release.get('loaders'), list)
+                or not all(isinstance(v, str) for v in release['loaders'])):
+            raise ValueError(f'Invalid {name} release metadata')
+        if (release.get('version_type') not in allowed or release.get('status', 'listed') != 'listed'
+                or game not in release['game_versions'] or platform not in release['loaders']):
             continue
         identity, version = release.get('id'), release.get('version_number')
         if (not isinstance(release.get('date_published'), str)
                 or not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9]{1,64}', identity)
                 or not isinstance(version, str) or not 1 <= len(version) <= 128 or not version.strip()):
-            raise ValueError('Invalid Floodgate release identity')
+            raise ValueError(f'Invalid {name} release identity')
         releases.append(release)
-    if not releases:
-        raise VerificationError('game compatibility not proven')
-    release = sorted(releases, key=lambda v:(v['date_published'], v['id']), reverse=True)[0]
+    return sorted(releases, key=lambda v:(v['date_published'], v['id']), reverse=True)
+
+
+def save_artifact(project, data, evidence):
+    with open(os.path.join(staging, project + '.jar'), 'xb') as stream:
+        stream.write(data)
+    with open(os.path.join(staging, project + '.json'), 'x') as stream:
+        json.dump(evidence, stream)
+
+
+def search(releases, check, unsupported):
+    global candidate_end
+    for index, release in enumerate(releases):
+        now = time.monotonic()
+        if now >= component_end or jars_left <= reserved_components:
+            raise IncompleteSearch('publisher search budget exhausted')
+        # Leave another attempt when there is an older release to examine.
+        share = 2 if index + 1 < len(releases) else 1
+        candidate_end = now + min(15 if short_request else 45, (component_end - now) / share)
+        trace(f"Candidate {release['id']} {release['version_number']!r} budget={candidate_end-now:.2f}s")
+        try:
+            check(release)
+            return
+        except Unsupported as error:
+            trace(f'Rejected {release["id"]}, fallback reason={error}')
+        finally:
+            candidate_end = None
+    raise Unsupported(unsupported)
+
+def prepare_floodgate():
+    search(publisher_releases(FLOODGATE_MOD, 'Floodgate', changelog=False), prepare_floodgate_release,
+           'no compatible Floodgate release for the selected Minecraft version and loader')
+
+
+def prepare_floodgate_release(release):
     files = release.get('files')
     if not isinstance(files, list) or not files or len(files) > 1000 or not all(isinstance(f, dict) for f in files):
         raise ValueError('Invalid Floodgate files')
@@ -244,52 +469,217 @@ def prepare_floodgate():
     digest = hashes.get('sha512') if isinstance(hashes, dict) else None
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{128}', digest):
         raise VerificationError('artifact checksum unavailable')
-    data = fetch(address, MAX_JAR)
+    data = artifact_bytes(address, digest)
     if hashlib.sha512(data).hexdigest() != digest:
+        trace('checksum failed')
         raise VerificationError('artifact checksum verification failed')
-    path = os.path.join(staging, 'floodgate.jar')
-    with open(path, 'xb') as stream:
-        stream.write(data)
-    verify_mod(path, 'floodgate')
-    with open(os.path.join(staging, 'floodgate.json'), 'x') as stream:
-        json.dump({'project':'floodgate', 'publisher':'modrinth', 'project_id':FLOODGATE_MOD,
-                   'version':release['version_number'], 'version_id':release['id'],
-                   'sha256':hashlib.sha256(data).hexdigest(), 'sha512':digest,
-                   'platform':platform, 'game':game, 'loader':loader}, stream)
+    trace('checksum verified')
+    rules = verify_mod(io.BytesIO(data), 'floodgate')
+    save_artifact('floodgate', data, {'project':'floodgate', 'publisher':'modrinth', 'project_id':FLOODGATE_MOD,
+                  'version':release['version_number'], 'version_id':release['id'],
+                  'sha256':hashlib.sha256(data).hexdigest(), 'sha512':digest,
+                  'platform':platform, 'game':game, 'loader':loader, 'url':address,
+                  'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
+
+
+def official_geyser_build(release, expected, target=None):
+    target = target or platform
+    version, build = release.get('version'), release.get('build')
+    if (release.get('project_id') != 'geyser' or release.get('channel') != 'default'
+            or not isinstance(version, str) or not re.fullmatch(GEYSER_VERSION, version)
+            or type(build) is not int or not 0 < build < 2**31 or (version, build) != expected):
+        raise ValueError('Invalid official build identity')
+    artifact = release.get('downloads', {}).get(target, {})
+    digest = artifact.get('sha256', '')
+    if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
+        raise VerificationError('artifact checksum unavailable')
+    url = f'{BASE}geyser/versions/{version}/builds/{build}/downloads/{target}'
+    data = artifact_bytes(url, digest)
+    if hashlib.sha256(data).hexdigest() != digest:
+        trace('checksum failed')
+        raise VerificationError('artifact checksum verification failed')
+    trace('checksum verified')
+    return data, digest, url
+
+
+def bedrock_protocols(data):
+    # Read the codec registrations in GameProtocol.<clinit> without loading
+    # publisher code. Codec classes encode their protocol number in their name.
+    name = 'org/geysermc/geyser/network/bedrock/GameProtocol'
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = [entry for entry in archive.infolist() if entry.filename == name + '.class']
+        if not entries:
+            raise VerificationError('Geyser protocol class absent')
+        if len(entries) != 1:
+            raise VerificationError('duplicate Geyser protocol class')
+        if entries[0].file_size > 65536:
+            raise VerificationError('oversized Geyser protocol class')
+        try:
+            return registered_protocols(io.BytesIO(archive.read(entries[0])), name.encode())
+        except (IndexError, KeyError, TypeError, ValueError, struct.error, zipfile.BadZipFile) as error:
+            raise VerificationError('unparseable Geyser protocol class') from error
+
+
+def registered_protocols(stream, name):
+    def read(size):
+        if size > 65536:
+            raise VerificationError('invalid protocol class length')
+        value = stream.read(size)
+        if len(value) != size:
+            raise VerificationError('Geyser protocol class truncated')
+        return value
+
+    def integer(size):
+        return int.from_bytes(read(size), 'big')
+
+    if integer(4) != 0xcafebabe:
+        raise VerificationError('Geyser protocol class invalid')
+    integer(4)
+    count = integer(2)
+    pool = [None]
+    widths = {3:4, 4:4, 5:8, 6:8, 7:2, 8:2, 9:4, 10:4, 11:4,
+              12:4, 15:3, 16:2, 17:4, 18:4, 19:2, 20:2}
+    while len(pool) < count:
+        tag = integer(1)
+        if tag == 1:
+            value = read(integer(2))
+        else:
+            value = read(widths[tag])
+        pool.append(value)
+        if tag in (5, 6):
+            pool.append(None)
+
+    def reference(index):
+        owner, signature = struct.unpack('>HH', pool[index])
+        member, signature_type = struct.unpack('>HH', pool[signature])
+        return pool[int.from_bytes(pool[owner], 'big')], pool[member], pool[signature_type]
+
+    def attributes():
+        for _ in range(integer(2)):
+            attribute = pool[integer(2)]
+            yield attribute, read(integer(4))
+
+    integer(2)
+    if pool[int.from_bytes(pool[integer(2)], 'big')] != name:
+        raise VerificationError('unexpected protocol class identity')
+    integer(2)
+    read(2 * integer(2))
+    for _ in range(integer(2)):
+        integer(6)
+        list(attributes())
+    code = None
+    for _ in range(integer(2)):
+        integer(2)
+        method = pool[integer(2)]
+        integer(2)
+        for attribute, body in attributes():
+            if method == b'<clinit>' and attribute == b'Code':
+                length = int.from_bytes(body[4:8], 'big')
+                if not length or len(body) < 12 + length:
+                    raise VerificationError('Geyser protocol initializer truncated')
+                if code is not None:
+                    raise VerificationError('duplicate protocol initializer')
+                code = body[8:8 + length]
+    list(attributes())
+    if stream.read(1) or code is None:
+        raise VerificationError('invalid Geyser protocol class structure')
+
+    # Walk JVM instructions so operands cannot be mistaken for registrations.
+    # Only straight-line initialization can prove unconditional registrations.
+    one = {0x10, 0x12, 0xbc} | set(range(0x15,0x1a)) | set(range(0x36,0x3b))
+    two = {0x11, 0x13, 0x14, 0x84, 0xbb, 0xbd, 0xc0, 0xc1} | set(range(0xb2,0xb9))
+    widths = {**dict.fromkeys(one,1), **dict.fromkeys(two,2), 0xb9:4, 0xba:4, 0xc5:3}
+    label_ops = set(range(0x03, 0x09)) | {0x10, 0x11, 0x12, 0x13, 0xbd, 0x59, 0x53}
+    protocols, codec = set(), None
+    offset = 0
+    while offset < len(code):
+        op = code[offset]
+        if (0x99 <= op <= 0xb0 or op in (0xbf, 0xc4) or op >= 0xc6
+                or (op == 0xb1 and offset != len(code) - 1)):
+            raise VerificationError('Geyser protocol initializer format unsupported')
+        # Both loaders pass a CODEC followed by a String[] of version labels.
+        # Reject intervening operations that could discard or replace that codec.
+        if codec is not None and op != 0xb8 and op not in label_ops:
+            raise VerificationError('ambiguous Geyser protocol registration')
+        if op in (0xb2, 0xb8):
+            owner, member, signature = reference(int.from_bytes(code[offset+1:offset+3], 'big'))
+            if op == 0xb2 and member == b'CODEC' and signature.endswith(b'/BedrockCodec;'):
+                # Fabric shades Cloudburst. NeoForge references the nested library.
+                match = re.fullmatch(rb'(.+/codec)/v([0-9]+)/Bedrock_v\2(?:_[A-Za-z0-9]+)?', owner)
+                if not match or signature != b'L' + match[1] + b'/BedrockCodec;':
+                    raise VerificationError('unknown Geyser codec')
+                codec = int(match[2]), signature
+            if op == 0xb8 and (codec or (owner == name and member == b'register')):
+                if (not codec or owner != name or member != b'register'
+                        or signature != b'(' + codec[1] + b'[Ljava/lang/String;)V'):
+                    raise VerificationError('unknown Geyser registration')
+                protocols.add(codec[0])
+                codec = None
+        offset += 1 + widths.get(op, 0)
+    if offset != len(code) or code[-1] != 0xb1 or not protocols or codec is not None:
+        raise VerificationError('Geyser Bedrock protocols could not be verified')
+    return sorted(protocols)
+
 
 def prepare_geyser():
-    # The current platform artifact AND publisher's current game release must agree.
-    if metadata(VERSION_URL).get('java', {}).get('supported') != game:
-        raise VerificationError('game compatibility not proven')
-    project = 'geyser'
-    release = metadata(BASE + project + '/versions/latest/builds/latest')
-    version, build = release.get('version'), release.get('build')
-    if release.get('project_id') != project or release.get('channel') != 'default' or not isinstance(version, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*(?:-SNAPSHOT)?', version) or type(build) is not int or build <= 0:
-        raise ValueError('Invalid official build identity')
-    artifact = release.get('downloads', {}).get(platform, {})
-    digest = artifact.get('sha256', '')
-    if not re.fullmatch(r'[a-f0-9]{64}', digest):
-        raise VerificationError('artifact checksum unavailable')
-    data = fetch(BASE + project + '/versions/' + version + '/builds/' + str(build) + '/downloads/' + platform, MAX_JAR)
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise VerificationError('artifact checksum verification failed')
-    path = os.path.join(staging, project + '.jar')
-    with open(path, 'xb') as stream:
-        stream.write(data)
-    verify_mod(path, project)
-    with open(os.path.join(staging, project + '.json'), 'x') as stream:
-        json.dump({'project':project, 'version':version, 'build':build, 'sha256':digest, 'platform':platform, 'game':game, 'loader':loader}, stream)
+    releases = publisher_releases(GEYSER_MOD, 'Geyser', changelog=False)
+    if not releases:
+        raise Unsupported('no publisher release for the selected Minecraft version and loader')
+    advertised = metadata(VERSION_URL).get('bedrock', {}).get('latest', {})
+    current = advertised.get('id')
+    client = advertised.get('name')
+    if type(current) is not int or current <= 0 or not isinstance(client, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}', client):
+        raise VerificationError('current Bedrock protocol unavailable')
+    if audit:
+        print(f'Publisher Bedrock {client} protocol={current}', flush=True)
+    label = 'Fabric' if platform == 'fabric' else 'NeoForge'
+
+    # Modrinth may list the same official build with and without a loader prefix.
+    unique = {}
+    for release in releases:
+        key = re.sub(f'^(?i:Geyser-{label}-)', '', release['version_number'])
+        unique.setdefault(key, release)
+
+    def check(release):
+        number = release['version_number']
+        match = re.fullmatch(f'(?i:Geyser-{label}-)?({GEYSER_VERSION})-b([1-9][0-9]{{0,9}})', number)
+        if not match or int(match[2]) >= 2**31:
+            raise VerificationError('Geyser release has no official build identity')
+        version, build = match[1], int(match[2])
+        build_url = f'{BASE}geyser/versions/{version}/builds/{build}'
+        trace(f'Retrieving official metadata for Geyser {version} build {build}')
+        data, digest, url = official_geyser_build(metadata(build_url), (version, build))
+        trace(f'Official Geyser {version} build {build} SHA256={digest}')
+        try:
+            rules = verify_mod(io.BytesIO(data), 'geyser')
+        except Unsupported as error:
+            if status_only:
+                print(f'Geyser {version} build {build} ({digest}): {error}.', file=sys.stderr)
+            raise
+        protocols = bedrock_protocols(data)
+        trace(f'Verified JAR protocols={protocols} current_supported={current in protocols}')
+        if current not in protocols:
+            if status_only:
+                print(f'Geyser {version} build {build} ({digest}): Minecraft dependency {rules[0]!r}, '
+                      f'loader dependency {rules[1]!r}, Bedrock protocols {protocols}; '
+                      f'current Bedrock {client} requires {current}. {url}', file=sys.stderr)
+            raise Unsupported('build lacks current Bedrock support')
+        save_artifact('geyser', data, {'project':'geyser', 'version':version, 'build':build,
+                      'sha256':digest, 'platform':platform, 'game':game, 'loader':loader,
+                      'catalog_version_id':release['id'], 'build_metadata':build_url, 'url':url,
+                      'minecraft_dependency':rules[0], 'loader_dependency':rules[1],
+                      'bedrock_protocols':protocols, 'current_bedrock_protocol':current,
+                      'current_bedrock_version':client})
+
+    search(list(unique.values()), check, 'no compatible build supports the selected Minecraft version, loader and current Bedrock protocol')
 
 
 def prepare_fabric_api():
-    query = urllib.parse.urlencode({'loaders':json.dumps(['fabric']), 'game_versions':json.dumps([game])})
-    versions = metadata('https://api.modrinth.com/v2/project/' + FABRIC_API + '/version?' + query)
-    if not isinstance(versions, list) or len(versions) > 1000:
-        raise ValueError('Invalid Fabric API release metadata')
-    releases = [v for v in versions if v.get('project_id') == FABRIC_API and v.get('version_type') == 'release' and game in v.get('game_versions', []) and 'fabric' in v.get('loaders', []) and isinstance(v.get('date_published'), str)]
-    if not releases:
-        raise VerificationError('game compatibility not proven')
-    release = sorted(releases, key=lambda v:(v['date_published'], v['id']), reverse=True)[0]
+    search(publisher_releases(FABRIC_API, 'Fabric API'), prepare_fabric_api_release,
+           'no compatible Fabric API release for the selected Minecraft version and loader')
+
+
+def prepare_fabric_api_release(release):
     files = release.get('files', [])
     primary = [f for f in files if f.get('primary') is True]
     if len(primary) != 1:
@@ -302,48 +692,148 @@ def prepare_fabric_api():
     digest = artifact.get('hashes', {}).get('sha512', '')
     if not re.fullmatch(r'[a-f0-9]{128}', digest):
         raise VerificationError('artifact checksum unavailable')
-    data = fetch(artifact['url'], MAX_JAR)
+    data = artifact_bytes(artifact['url'], digest)
     if hashlib.sha512(data).hexdigest() != digest:
+        trace('checksum failed')
         raise VerificationError('artifact checksum verification failed')
-    path = os.path.join(staging, 'fabric-api.jar')
-    with open(path, 'xb') as stream:
-        stream.write(data)
-    verify_mod(path, 'fabric-api')
-    with open(os.path.join(staging, 'fabric-api.json'), 'x') as stream:
-        json.dump({'project':'fabric-api', 'version':release['id'], 'sha256':hashlib.sha256(data).hexdigest(), 'sha512':digest, 'game':game, 'loader':loader}, stream)
+    trace('checksum verified')
+    rules = verify_mod(io.BytesIO(data), 'fabric-api')
+    save_artifact('fabric-api', data, {'project':'fabric-api', 'version':release['id'],
+                  'release_version':release['version_number'], 'sha256':hashlib.sha256(data).hexdigest(),
+                  'sha512':digest, 'game':game, 'loader':loader, 'url':artifact['url'],
+                  'minecraft_dependency':rules[0], 'loader_dependency':rules[1]})
+
+
+def prepare_proxy_candidate():
+    release = metadata('https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest')
+    tag = release.get('tag_name')
+    if (not isinstance(tag, str) or not re.fullmatch(r'v?[0-9]+(?:[.][0-9]+)+', tag)
+            or release.get('draft') is not False or release.get('prerelease') is not False):
+        raise VerificationError('invalid ViaProxy release')
+    filename = 'ViaProxy-' + tag.removeprefix('v') + '.jar'
+    asset, = [item for item in release['assets'] if item['name'] == filename]
+    url = 'https://github.com/ViaVersion/ViaProxy/releases/download/' + tag + '/' + filename
+    digest = asset.get('digest')
+    if (asset.get('browser_download_url') != url or not isinstance(digest, str)
+            or not re.fullmatch('sha256:[a-f0-9]{64}', digest)):
+        raise VerificationError('ViaProxy identity or checksum unavailable')
+    data = artifact_bytes(url, digest[7:])
+    if hashlib.sha256(data).hexdigest() != digest[7:]:
+        raise VerificationError('ViaProxy checksum verification failed')
+    manifest = descriptor(io.BytesIO(data), 'META-INF/MANIFEST.MF')
+    if not re.search(r'(?m)^Main-Class: net[.]raphimc[.]viaproxy[.][A-Za-z0-9_.]+\r?$', manifest):
+        raise VerificationError('unexpected ViaProxy entry point')
+    save_artifact('viaproxy', data, {'project':'viaproxy', 'version':tag, 'url':url,
+                  'sha256':digest[7:], 'game':game, 'loader':loader, 'platform':platform})
+
+    release = metadata(BASE + 'geyser/versions/latest/builds/latest')
+    if release['downloads']['viaproxy']['name'] != 'Geyser-ViaProxy.jar':
+        raise VerificationError('unexpected Geyser plugin')
+    identity = release['version'], release['build']
+    data, digest, url = official_geyser_build(release, identity, 'viaproxy')
+    current = metadata(VERSION_URL)['bedrock']['latest']['id']
+    protocols = bedrock_protocols(data)
+    if type(current) is not int or current <= 0 or current not in protocols:
+        raise VerificationError('current Bedrock support not proven')
+    save_artifact('geyser-viaproxy', data, {'project':'geyser-viaproxy', 'version':identity[0],
+                  'build':identity[1], 'url':url, 'sha256':digest, 'bedrock_protocols':protocols,
+                  'current_bedrock_protocol':current, 'game':game, 'loader':loader, 'platform':platform})
+
+
+def prepare_candidate():
+    # Private empty staging only. A proxy candidate still requires isolated
+    # CLI capability and generated configuration checks before activation.
+    global component_end, reserved_components, jars_left
+    if os.listdir(staging):
+        raise VerificationError('candidate staging is not empty')
+    reserved_components = 2 + (2 if platform == 'fabric' else 1)
+    component_end = min(request_end, time.monotonic() + 30)
+    available = jars_left
+    jars_left = min(available, reserved_components + 2)
+    initial = jars_left
+    try:
+        prepare_geyser()
+        mode = 'native'
+    except (Unsupported, IncompleteSearch):
+        mode = 'proxy-candidate'
+    finally:
+        jars_left += available - initial
+    reserved_components = int(platform == 'fabric')
+    component_end = request_end - 25 * reserved_components
+    if mode == 'proxy-candidate':
+        reserved_components += 1
+        component_end -= 25
+        prepare_proxy_candidate()
+        reserved_components -= 1
+        component_end += 25
+    prepare_floodgate()
+    if platform == 'fabric':
+        reserved_components = 0
+        component_end = request_end
+        prepare_fabric_api()
+    return mode
 
 
 def prepare():
+    global reserved_components, component_end
     components = [('Geyser', prepare_geyser), ('Floodgate', prepare_floodgate)]
     if platform == 'fabric':
         components.append(('Fabric API', prepare_fabric_api))
-    failed = False
-    for name, component in components:
+    failure = None
+    for index, (name, component) in enumerate(components):
+        reserved_components = len(components) - index - 1
+        component_end = request_end - reserved_components * (9 if short_request else 25)
         try:
             component()
         except Exception as error:
+            if audit:
+                print(f'{name} diagnostic: {type(error).__name__}: {error}', file=sys.stderr)
             if isinstance(error, VerificationError):
                 reason = str(error)
             elif isinstance(error, (TransientPublisherError, urllib.error.URLError, TimeoutError)) or transient_transport(error):
                 reason = 'publisher temporarily unavailable'
             else:
                 reason = 'publisher release or artifact could not be verified'
-            print('ERROR: Managed cross-play ' + name + ': ' + reason + '.', file=sys.stderr)
-            if not status_only:
+            if not audit or not isinstance(error, (Unsupported, IncompleteSearch)):
+                print('ERROR: Managed cross-play ' + name + ': ' + reason + '.', file=sys.stderr)
+            if not status_only or audit:
                 raise
             # Keep verified metadata from other components for read-only status.
-            failed = True
-    if failed:
-        raise ValueError('One or more managed artifacts could not be verified')
+            if failure is None or isinstance(failure, Unsupported):
+                failure = error
+    if failure is not None:
+        raise failure
 
-if len(sys.argv) == 7:
+if len(sys.argv) in (7,8):
     try:
-        sys.exit(verify_installed(json.loads(sys.argv[6]), sys.argv[5] == 'legacy'))
+        artifacts = json.loads(sys.argv[6])
+        status = verify_installed(artifacts, sys.argv[5] == 'legacy')
+        if status == 0 and sys.argv[5] == 'native-publisher':
+            print(json.dumps(native_publishers(artifacts,json.loads(sys.argv[7]))))
+        sys.exit(status)
     except Exception:
         sys.exit(1)
 
+if sys.argv[5:] == ['candidate']:
+    try:
+        print(prepare_candidate())
+    except Unsupported:
+        sys.exit(8)
+    except TransientPublisherError:
+        sys.exit(10)
+    except Exception:
+        sys.exit(1)
+    sys.exit(0)
+
 try:
     prepare()
+    if len(sys.argv) == 6 and sys.argv[5] == 'preview':
+        with open(os.path.join(staging, 'geyser.json')) as stream:
+            print(json.load(stream)['game'])
+except IncompleteSearch:
+    sys.exit(9)
+except Unsupported:
+    sys.exit(8)
 except TransientPublisherError:
     sys.exit(10)
 except Exception:

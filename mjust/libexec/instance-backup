@@ -45,6 +45,10 @@ if [[ ${action} != inventory && ${action} != matrix-absent ]]; then
     [[ ${#fields[@]} == 8 && ${fields[0]} == "${id}" ]] || fail
     /usr/libexec/justvoxel/mjust/instance-runtime-prerequisites validate "${fields[@]}" >/dev/null 2>&1 || fail
 fi
+if [[ ( ${action} == preflight || ${action} == create || ${action} == create-version-update ) ]] &&
+    jq -e '.network_member and (.runtime.software == "fabric" or .runtime.software == "neoforge")' "/etc/justvoxel/instances/${id}/config.json" >/dev/null; then
+    /usr/libexec/justvoxel/mjust/minecraft-network-runtime backend-suspension-check "${id}" >/dev/null || fail
+fi
 python3 - "${action}" "${id}" "${3:-}" <<'PY'
 import ctypes, datetime, errno, gzip, hashlib, json, os, re, secrets, stat, sys, tarfile, unicodedata
 
@@ -464,6 +468,14 @@ try:
                             def safe_member(member):
                                 if not (member.isfile() or member.isdir()) or member.islnk() or member.issym():
                                     raise ValueError('source changed or unsupported entry')
+                                # A private archive binds its data to the standalone release.
+                                # Restore still requires independent local ownership and hashes.
+                                if member.name=='data':
+                                    release = record.get('suspended_translation_sha256') or record['runtime'].get('translation_sha256')
+                                    if release:
+                                        if not sha_pattern.fullmatch(release):
+                                            raise ValueError('translation binding')
+                                        member.pax_headers['JUSTVOXEL.translation.sha256'] = release
                                 return member
                             archive.add(source,arcname='data',filter=safe_member)
                         stream.flush()

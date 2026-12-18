@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -367,5 +370,164 @@ func TestPufferfishRuntimeIdentity(t *testing.T) {
 	req, err := setupRuntimeRequestForOperation(op, plan.Normalized)
 	if err != nil || req.Minecraft.PufferfishBuild != 39 {
 		t.Fatal("transaction lost the reviewed build", err)
+	}
+}
+
+func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
+	renderEnv := func(t *testing.T, backend *instanceRuntimeBackend, prev instanceRuntimeRecord, c minecraftInstanceRuntimeConfig) (instanceRuntimeRecord, string) {
+		t.Helper()
+		store, ctx, _ := instanceRuntimeFixture(t)
+		rec := instanceRuntimeRecord{SchemaVersion: 1, Runtime: c}
+		if err := backend.selectTranslation(context.Background(), prev, &rec); err != nil {
+			t.Fatalf("selectTranslation failed: %v", err)
+		}
+		files, err := store.renderInstanceRuntimes(ctx, []minecraftInstanceRuntimeConfig{rec.Runtime})
+		if err != nil {
+			t.Fatalf("renderInstanceRuntimes failed: %v", err)
+		}
+		return rec, string(files[0].Environment)
+	}
+	_, _, baseConfigs := instanceRuntimeFixture(t)
+
+	t.Run("old-release-keeps-both", func(t *testing.T) {
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(_ context.Context, slug, version string) (bool, error) {
+				if version != "26.3" {
+					t.Fatalf("unexpected version %q", version)
+				}
+				return true, nil
+			},
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled = "spigot", "", "26.3", "pinned", "java25-jdk", false
+		_, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
+		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion,paper:viabackwards\n") {
+			t.Fatalf("expected both Modrinth projects, got:\n%s", env)
+		}
+	})
+
+	t.Run("spigot-missing-viabackwards", func(t *testing.T) {
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(_ context.Context, slug, _ string) (bool, error) {
+				return slug == "viaversion", nil
+			},
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled = "spigot", "", "26.4.1", "pinned", "java25-jdk", false
+		rec, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
+		if !rec.Runtime.OmitViaBackwards || rec.Runtime.OmitViaVersion {
+			t.Fatalf("unexpected flags: %+v", rec.Runtime)
+		}
+		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion\n") {
+			t.Fatalf("expected only paper:viaversion, got:\n%s", env)
+		}
+	})
+
+	t.Run("both-unavailable-no-bedrock-omits-line", func(t *testing.T) {
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(context.Context, string, string) (bool, error) { return false, nil },
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled = "paper", "", "26.4.1", "pinned", "java25", false
+		rec, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
+		if !rec.Runtime.OmitViaBackwards || !rec.Runtime.OmitViaVersion {
+			t.Fatalf("expected both omitted: %+v", rec.Runtime)
+		}
+		if strings.Contains(env, "MODRINTH_PROJECTS=") {
+			t.Fatalf("expected MODRINTH_PROJECTS to be omitted, got:\n%s", env)
+		}
+	})
+
+	t.Run("bedrock-enabled-retains-viaversion", func(t *testing.T) {
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(context.Context, string, string) (bool, error) { return false, nil },
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled, c.BedrockPort = "paper", "", "26.4.1", "pinned", "java25", true, 19132
+		rec, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
+		if !rec.Runtime.OmitViaBackwards || rec.Runtime.OmitViaVersion {
+			t.Fatalf("expected only viabackwards omitted with bedrock enabled: %+v", rec.Runtime)
+		}
+		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion\n") {
+			t.Fatalf("expected paper:viaversion retained, got:\n%s", env)
+		}
+	})
+
+	t.Run("lookup-error-fails-open", func(t *testing.T) {
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(context.Context, string, string) (bool, error) {
+				return true, errors.New("upstream unavailable")
+			},
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled = "spigot", "", "26.4.1", "pinned", "java25-jdk", false
+		_, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
+		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion,paper:viabackwards\n") {
+			t.Fatalf("expected fail-open defaults, got:\n%s", env)
+		}
+	})
+
+	t.Run("unchanged-committed-record-skips-lookup", func(t *testing.T) {
+		lookups := 0
+		backend := &instanceRuntimeBackend{
+			modrinthPaperProjectAvailable: func(context.Context, string, string) (bool, error) {
+				lookups++
+				return true, nil
+			},
+		}
+		c := baseConfigs[0]
+		c.Software, c.LoaderVersion, c.Version, c.VersionPolicy, c.ImageTag, c.BedrockEnabled = "spigot", "", "26.4.1", "pinned", "java25-jdk", false
+		c.OmitViaBackwards = true
+		prev := instanceRuntimeRecord{SchemaVersion: 1, EnvironmentSHA256: strings.Repeat("a", 64), Runtime: c}
+		nextC := c
+		nextC.MaxPlayers = 15
+		rec, _ := renderEnv(t, backend, prev, nextC)
+		if lookups != 0 || !rec.Runtime.OmitViaBackwards || rec.Runtime.OmitViaVersion {
+			t.Fatalf("lookups=%d flags=%+v", lookups, rec.Runtime)
+		}
+	})
+}
+
+func TestModrinthPaperProjectHasRelease(t *testing.T) {
+	oldClient := pluginCatalogClient
+	defer func() { pluginCatalogClient = oldClient }()
+
+	var responseBody string
+	var responseErr error
+	pluginCatalogClient = &http.Client{Transport: pluginTestTransport(func(r *http.Request) (*http.Response, error) {
+		if responseErr != nil {
+			return nil, responseErr
+		}
+		if r.URL.Path != "/v2/project/viabackwards/version" ||
+			r.URL.Query().Get("game_versions") != `["26.4.1"]` ||
+			r.URL.Query().Get("loaders") != `["paper"]` {
+			t.Fatalf("unexpected Modrinth query: %s", r.URL.String())
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(responseBody)),
+		}, nil
+	})}
+
+	responseBody = `[{"version_type":"release","files":[{"url":"https://cdn.modrinth.com/data/a/versions/b/ViaBackwards.jar"}]}]`
+	if avail, err := modrinthPaperProjectHasRelease(context.Background(), "viabackwards", "26.4.1"); err != nil || !avail {
+		t.Fatalf("expected available release, got avail=%v err=%v", avail, err)
+	}
+
+	responseBody = `[]`
+	if avail, err := modrinthPaperProjectHasRelease(context.Background(), "viabackwards", "26.4.1"); err != nil || avail {
+		t.Fatalf("expected unavailable for empty array, got avail=%v err=%v", avail, err)
+	}
+
+	responseBody = `[{"version_type":"beta","files":[{"url":"https://cdn.modrinth.com/data/a/versions/b/ViaBackwards.jar"}]}]`
+	if avail, err := modrinthPaperProjectHasRelease(context.Background(), "viabackwards", "26.4.1"); err != nil || avail {
+		t.Fatalf("expected unavailable for beta-only release, got avail=%v err=%v", avail, err)
+	}
+
+	responseBody = ""
+	responseErr = errors.New("network offline")
+	if avail, err := modrinthPaperProjectHasRelease(context.Background(), "viabackwards", "26.4.1"); err == nil || !avail {
+		t.Fatalf("expected fail-open on transport error, got avail=%v err=%v", avail, err)
 	}
 }

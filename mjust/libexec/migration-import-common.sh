@@ -157,6 +157,7 @@ on_exit() {
     # Staging created before live activation is disposable. Preserve transaction
     # evidence only after a rollback attempt or a critical/live-state failure.
     if [[ ${preactivation_outcome} != needs_attention && ${live_modified} != yes && ${rollback_attempted} != yes && -n ${transaction:-} && -d ${transaction} ]]; then
+        if [[ ${native_mod_crossplay:-false} == true ]]; then jv_migration_clear_recovery "${transaction}" || true; fi
         rm -rf -- "${transaction}" || true
         transaction=''
     fi

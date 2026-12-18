@@ -142,8 +142,35 @@ _a53_recovery_fail() {
     _a53_json false false storage_rollback failed needs_attention 'Storage recovery could not be completed safely; recovery evidence was preserved.'
 }
 
+_a53_instance_runtime_rolled_back() {
+    local evidence="${A53_SETUP_INSTANCE_ROOT}/setup-${A53_OPERATION_ID}.json" journal json
+    if [[ -e ${evidence} || -L ${evidence} ]]; then
+        [[ -f ${evidence} && ! -L ${evidence} && -r ${evidence} ]] || return 1
+        json="$(_a53_read_foreign_record "${evidence}")" || return 1
+        jq -e --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" '
+            (.schema == 1 or .schema == 2) and
+            .request.instance_only == true and
+            .request.operation_id == $op and
+            .request.plan_fingerprint == $fp and
+            .rolled_back == true and
+            (.schema == 1 or .publication == null or .publication.stage == "rolled_back")
+        ' <<< "${json}" >/dev/null 2>&1
+        return $?
+    fi
+    # If setup failed before instance runtime evidence was created, accept only
+    # the matching operation journal already verified into storage_recovery.
+    journal="${A53_TRANSACTION_ROOT%/*}/logs/operations/${A53_OPERATION_ID}.json"
+    [[ -f ${journal} && ! -L ${journal} && -r ${journal} ]] || return 1
+    json="$(_a53_read_foreign_record "${journal}")" || return 1
+    jq -e --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" '
+        .operation_id == $op and .operation_type == "setup" and
+        .plan_fingerprint == $fp and .instance_setup == true and
+        .state == "rolling_back" and .stage == "storage_recovery"
+    ' <<< "${json}" >/dev/null 2>&1
+}
+
 a53_recover_action() {
-    local request
+    local request instance_rolled_back=false
     request="$(cat)"
     if ! jq -e 'type == "object" and (keys | sort) == ["operation_id","plan_fingerprint","schema_version"] and .schema_version == "v1" and (.operation_id|type == "string") and (.plan_fingerprint|type == "string")' >/dev/null 2>&1 <<< "${request}"; then
         _a53_json false false storage_rollback failed needs_attention 'Setup storage recovery request is invalid.'
@@ -156,7 +183,10 @@ a53_recover_action() {
         return 0
     fi
     _a53_evidence_from_manifest
-    if ! jq -e '
+    if _a53_instance_runtime_rolled_back; then
+        instance_rolled_back=true
+    fi
+    if ! jq -e --argjson instance_rolled_back "${instance_rolled_back}" '
         (.schema_version == "v1" or .schema_version == "v2") and
         (.fstab_existed|type == "boolean") and (.fstab_changed|type == "boolean") and
         (.credentials_existed|type == "boolean") and (.credentials_changed|type == "boolean") and
@@ -164,7 +194,7 @@ a53_recover_action() {
         all(.mounts_by_transaction[]; (.mountpoint|type == "string") and (.source|type == "string") and (.uuid|type == "string")) and
         ((.rollback.state == "failed" and .rollback.result == "needs_attention") or
          (.rollback.state == "running" and (.rollback.result == "recovery_in_progress" or .rollback.result == "rollback_in_progress")) or
-         (.runtime_rollback_verified == true and .rollback.state == "not_started") or
+         ((.runtime_rollback_verified == true or $instance_rolled_back) and .rollback.state == "not_started") or
          (.phase == "storage_rolled_back" and .rollback.state == "succeeded" and .rollback.result == "rolled_back"))
     ' "${A53_MANIFEST}" >/dev/null 2>&1; then
         _a53_recovery_fail

@@ -647,7 +647,7 @@ func (f *addServerTestAPI) AdminSetupPlan(_ context.Context, _ string, r api.Adm
 				return r.Minecraft.Version
 			}
 			return "1.21.8"
-		}(), BedrockTCPPort: r.Minecraft.BedrockTCPPort, BedrockUDPStart: r.Minecraft.BedrockUDPStart, BedrockUDPEnd: r.Minecraft.BedrockUDPEnd, RequestedVersionPolicy: r.Minecraft.VersionPolicy},
+		}(), BedrockTCPPort: r.Minecraft.BedrockTCPPort, BedrockUDPStart: r.Minecraft.BedrockUDPStart, BedrockUDPEnd: r.Minecraft.BedrockUDPEnd, PreferredVersionPolicy: r.Minecraft.PreferredVersionPolicy, RequestedVersionPolicy: r.Minecraft.VersionPolicy},
 		Storage: api.AdminSetupPlanStorage{Type: r.Storage.Type, Path: r.Storage.Path, Device: r.Storage.Device, MountPoint: r.Storage.MountPoint},
 		Backups: api.AdminSetupPlanBackups{Type: r.Backups.Type, Path: r.Backups.Path, Device: r.Backups.Device, MountPoint: r.Backups.MountPoint, Source: r.Backups.Source, Automatic: r.Backups.Automatic, DailyTime: r.Backups.DailyTime, Keep: r.Backups.Keep},
 	}}, nil

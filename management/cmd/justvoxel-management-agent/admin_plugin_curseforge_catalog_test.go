@@ -21,7 +21,12 @@ import (
 
 func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixture, pluginServerContext) {
 	t.Helper()
-	f := newPluginInstallFixtureFor(t, loader, "1.21.8")
+	return curseForgeCatalogFixtureFor(t, loader, "1.21.8", 20)
+}
+
+func curseForgeCatalogFixtureFor(t *testing.T, loader, gameVersion string, fileID int64) (*pluginInstallFixture, pluginServerContext) {
+	t.Helper()
+	f := newPluginInstallFixtureFor(t, loader, gameVersion)
 	oldDir, oldClient := curseForgeDirectory, curseForgeClient
 	curseForgeDirectory = curseForgeTestDirectory(t)
 	t.Cleanup(func() { curseForgeDirectory = oldDir; curseForgeClient = oldClient })
@@ -37,10 +42,10 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 	c := pluginContentContext(loader)
 	c.InstanceID = "jv-a1b2c3"
 	c.Configured = true
-	c.MinecraftVersion = "1.21.8"
+	c.MinecraftVersion = gameVersion
 	raw := f.jars["root.jar"]
 	class := int64(5)
-	versions := []string{"1.21.8", "Bukkit"}
+	versions := []string{gameVersion, "Bukkit"}
 	if c.ContentKind == "mods" {
 		if err := os.Mkdir(filepath.Join(f.data, "mods"), 0700); err != nil {
 			t.Fatal(err)
@@ -48,10 +53,10 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 		raw = resetModJar(t, loader)
 		class = 6
 		_, name := curseForgeLoader(c)
-		versions = []string{"1.21.8", name, "Server"}
+		versions = []string{gameVersion, name, "Server"}
 	}
 	sum := sha1.Sum(raw)
-	file := curseForgeFile{ID: 20, ModID: 10, Game: 1, Available: true, Filename: "root.jar", DisplayName: "1", Size: int64(len(raw)), URL: "https://edge.forgecdn.net/files/1234/567/root.jar", GameVersions: versions, Release: 1, Status: 4, Published: "2026-01-01T00:00:00Z", Dependencies: []curseForgeDependency{}}
+	file := curseForgeFile{ID: fileID, ModID: 10, Game: 1, Available: true, Filename: "root.jar", DisplayName: "1", Size: int64(len(raw)), URL: "https://edge.forgecdn.net/files/1234/567/root.jar", GameVersions: versions, Release: 1, Status: 4, Published: "2026-01-01T00:00:00Z", Dependencies: []curseForgeDependency{}}
 	file.Hashes = append(file.Hashes, struct {
 		Value string `json:"value"`
 		Algo  int    `json:"algo"`
@@ -77,7 +82,7 @@ func curseForgeCatalogFixture(t *testing.T, loader string) (*pluginInstallFixtur
 			payload = map[string]any{"data": []any{map[string]any{"id": 5, "gameId": 1, "slug": "bukkit-plugins", "isClass": true}, map[string]any{"id": 6, "gameId": 1, "slug": "mc-mods", "isClass": true}}}
 		case "/v1/mods/10":
 			payload = map[string]any{"data": projectJSON}
-		case "/v1/mods/10/files/20":
+		case "/v1/mods/10/files/" + strconv.FormatInt(fileID, 10):
 			payload = map[string]any{"data": file}
 		case "/v1/mods/10/files":
 			payload = map[string]any{"data": []curseForgeFile{file}, "pagination": curseForgePagination{0, 25, 1, 1}}
@@ -496,16 +501,30 @@ func TestCurseForgeSupplierInstallability(t *testing.T) {
 }
 
 func TestCurseForgeFabricRuntimeLoaderIdentityReuse(t *testing.T) {
-	for _, rootProvided := range []bool{false, true} {
-		t.Run(strconv.FormatBool(rootProvided), func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		runtimeVersion    string
+		rootProvided      bool
+		wantCompatibility string
+	}{
+		{name: "exact artifact under a different filename"},
+		{name: "unverified version mismatch", runtimeVersion: "runtime-version", wantCompatibility: modDependencyConflict},
+		{name: "runtime-owned requested root", runtimeVersion: "runtime-version", rootProvided: true, wantCompatibility: runtimeModProvided},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f, c := curseForgeCatalogFixture(t, "fabric")
-			recordRuntimeComponent(t, f, "fabric", "fabric-api.jar", componentModJarVersion(t, "fabric", "fabric-api", "runtime-version"))
+			const runtimeFilename = "fabric-api.jar"
+			depRaw := componentModJar(t, "fabric", "fabric-api")
+			runtimeRaw := depRaw
+			if tc.runtimeVersion != "" {
+				runtimeRaw = componentModJarVersion(t, "fabric", "fabric-api", tc.runtimeVersion)
+			}
+			recordRuntimeComponent(t, f, "fabric", runtimeFilename, runtimeRaw)
 			rootID := "absorbaholic"
-			if rootProvided {
+			if tc.rootProvided {
 				rootID = "fabric-api"
 			}
 			rootRaw := componentModJar(t, "fabric", rootID)
-			depRaw := componentModJar(t, "fabric", "fabric-api")
 			makeFile := func(project, id int64, name string, raw []byte) curseForgeFile {
 				sum := sha1.Sum(raw)
 				file := curseForgeFile{ID: id, ModID: project, Game: 1, Available: true, Filename: name, DisplayName: "1", Size: int64(len(raw)), URL: "https://edge.forgecdn.net/files/1234/567/" + name, GameVersions: []string{"1.21.8", "Fabric"}, Release: 1, Status: 4, Dependencies: []curseForgeDependency{}}
@@ -517,7 +536,7 @@ func TestCurseForgeFabricRuntimeLoaderIdentityReuse(t *testing.T) {
 			}
 			root := makeFile(10, 20, "root.jar", rootRaw)
 			dep := makeFile(11, 21, "dependency.jar", depRaw)
-			if !rootProvided {
+			if !tc.rootProvided {
 				root.Dependencies = []curseForgeDependency{{ModID: 11, Relation: 3}}
 			}
 			base := curseForgeClient.Transport
@@ -546,25 +565,54 @@ func TestCurseForgeFabricRuntimeLoaderIdentityReuse(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 			})
 			plan, err := resolveProviderPluginInstallPlan(context.Background(), c, f.data, "CurseForge", "10", "20")
-			if err != nil {
+			if tc.wantCompatibility == modDependencyConflict {
+				cause := err
+				for cause != nil && cause.Error() != modDependencyConflict {
+					if diagnostic, ok := cause.(*pluginProviderDiagnosticError); ok {
+						cause = diagnostic.underlying
+					} else {
+						cause = errors.Unwrap(cause)
+					}
+				}
+				if cause == nil {
+					t.Fatalf("expected dependency conflict %q, got %v", modDependencyConflict, err)
+				}
+				if plan.InstallAvailable {
+					t.Fatal(plan)
+				}
+			} else if err != nil {
 				t.Fatal(err)
-			}
-			if rootProvided {
-				if plan.InstallAvailable || plan.Compatibility != runtimeModProvided {
+			} else if tc.wantCompatibility != "" {
+				if plan.InstallAvailable || plan.Compatibility != tc.wantCompatibility {
 					t.Fatal(plan)
 				}
 			} else {
 				if !plan.InstallAvailable || len(plan.Artifacts) != 2 {
 					t.Fatal(plan)
 				}
-				for _, a := range plan.Artifacts {
-					if !a.Requested && (a.Satisfied != runtimeModSatisfied || a.ExistingFilename != "fabric-api.jar" || a.ExistingHash == "") {
-						t.Fatal(a)
-					}
+				i := slices.IndexFunc(plan.Artifacts, func(a pluginInstallArtifact) bool {
+					return !a.Requested && a.ProjectID == "11"
+				})
+				if i < 0 {
+					t.Fatal("missing CurseForge dependency", plan.Artifacts)
+				}
+				a := plan.Artifacts[i]
+				sum := sha512.Sum512(depRaw)
+				if a.Satisfied != runtimeModSatisfied || a.ExistingFilename != runtimeFilename || a.ExistingHash != hex.EncodeToString(sum[:]) {
+					t.Fatal(a)
 				}
 			}
 			if f.backup || len(f.commands) != 0 {
 				t.Fatal("read-only review changed runtime")
+			}
+			modsDir := filepath.Join(f.data, "mods")
+			entries, err := os.ReadDir(modsDir)
+			if err != nil || len(entries) != 1 || entries[0].Name() != runtimeFilename {
+				t.Fatal("read-only review changed runtime mod files", entries, err)
+			}
+			current, err := os.ReadFile(filepath.Join(modsDir, runtimeFilename))
+			if err != nil || !bytes.Equal(current, runtimeRaw) {
+				t.Fatal("read-only review changed the runtime mod", err)
 			}
 		})
 	}

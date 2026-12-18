@@ -361,7 +361,7 @@ func setupDraftReadyForReview(draft setupDraft) bool {
 func setupPlanRequestFromDraft(draft setupDraft) (api.AdminSetupPlanRequest, error) {
 	preferred := draft.Minecraft.VersionPolicy
 	if draft.Minecraft.ServerType == "bedrock" {
-		preferred = ""
+		preferred = "recommended"
 	}
 	draft.Minecraft = effectiveSetupMinecraft(draft.Minecraft)
 	maxPlayers, err := strconv.Atoi(draft.Server.MaxPlayers)

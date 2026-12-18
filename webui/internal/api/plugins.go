@@ -231,6 +231,9 @@ func (c *Client) pluginPost(ctx context.Context, session, path string, request, 
 	}
 	client := *c.http
 	client.Timeout = 100 * time.Second
+	if strings.HasSuffix(path, "/plugins/batch-install/review") {
+		client.Timeout = 130 * time.Second
+	}
 	scoped := &Client{http: &client}
 	if err := scoped.do(ctx, http.MethodPost, path, session, request, out); err != nil {
 		return err
@@ -245,6 +248,67 @@ func (c *Client) AdminPluginInstallPlan(ctx context.Context, session string, req
 func (c *Client) AdminPluginInstall(ctx context.Context, session string, request PluginInstallApplyRequest) (PersistentOperationResponse, error) {
 	var out PersistentOperationResponse
 	err := c.pluginPost(ctx, session, "/v1/admin/plugins/install", request, &out)
+	return out, err
+}
+
+const PluginBatchLimit = 10
+
+type PluginBatchSelection struct {
+	PluginInstallRequest
+	Target string `json:"target"`
+}
+
+type PluginBatchReviewRequest struct {
+	Selections []PluginBatchSelection `json:"selections"`
+}
+
+type PluginBatchReview struct {
+	ReviewID string              `json:"review_id"`
+	Server   PluginServerContext `json:"server"`
+	Items    []PluginBatchItem   `json:"items"`
+	PluginBatchPlayerConfirmation
+	SequentialMaintenanceConfirmationRequired bool `json:"sequential_maintenance_confirmation_required"`
+}
+
+type PluginBatchPlayerConfirmation struct {
+	Online               int      `json:"online"`
+	Players              []string `json:"players"`
+	ConfirmationRequired bool     `json:"confirmation_required"`
+}
+
+type PluginBatchApplyRequest struct {
+	ReviewID                     string `json:"review_id"`
+	ConfirmSequentialMaintenance bool   `json:"confirm_sequential_maintenance"`
+	ConfirmPlayers               bool   `json:"confirm_players"`
+}
+
+func (c *Client) AdminPluginBatchReview(ctx context.Context, session string, request PluginBatchReviewRequest) (PluginBatchReview, error) {
+	var out PluginBatchReview
+	err := c.pluginPost(ctx, session, "/v1/admin/plugins/batch-install/review", request, &out)
+	return out, err
+}
+
+func (c *Client) AdminPluginBatchApply(ctx context.Context, session string, request PluginBatchApplyRequest) (PersistentOperationResponse, error) {
+	var out PersistentOperationResponse
+	if !persistentOperationIDPattern.MatchString(request.ReviewID) {
+		return out, errors.New("invalid batch review ID")
+	}
+	err := c.pluginPost(ctx, session, "/v1/admin/plugins/batch-install/apply", request, &out)
+	return out, err
+}
+
+func (c *Client) AdminPluginBatchStatus(ctx context.Context, session, id string) (PersistentOperationResponse, error) {
+	if !persistentOperationIDPattern.MatchString(id) {
+		return PersistentOperationResponse{}, errors.New("invalid batch operation ID")
+	}
+	path, err := selectedMaintenancePath(ctx, "/v1/admin/plugins/batch-install/"+id)
+	if err != nil {
+		return PersistentOperationResponse{}, err
+	}
+	out, err := c.getPersistentOperation(ctx, session, path)
+	if err == nil {
+		err = validateMaintenanceResponse(ctx, &out)
+	}
 	return out, err
 }
 
@@ -533,6 +597,8 @@ func validateMaintenanceResponse(ctx context.Context, out any) error {
 	case *PluginCatalog:
 		id = v.Server.InstanceID
 	case *PluginInstallPlan:
+		id = v.Server.InstanceID
+	case *PluginBatchReview:
 		id = v.Server.InstanceID
 	case *PluginManagePlan:
 		id = v.Server.InstanceID

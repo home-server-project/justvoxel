@@ -187,6 +187,9 @@ func (a *App) selectedVersionReview(w http.ResponseWriter, r *http.Request, sess
 		(status.ServerType == "bedrock" && status.RuntimeUpdateRequired) {
 		changes = append(changes, api.AdminConfigurationChange{Field: "version", Label: "Minecraft", Before: current.Version, After: status.SelectedCandidate})
 	}
+	if current.LoaderVersion != "" && status.LoaderVersion != "" && current.LoaderVersion != status.LoaderVersion {
+		changes = append(changes, api.AdminConfigurationChange{Field: "loader_version", Label: "Loader", Before: current.LoaderVersion, After: status.LoaderVersion})
+	}
 	if current.ImageTag != status.ImageTag {
 		changes = append(changes, api.AdminConfigurationChange{Field: "image_tag", Label: ui(w, "ui.e85847baf044"), Before: current.ImageTag, After: status.ImageTag})
 	}

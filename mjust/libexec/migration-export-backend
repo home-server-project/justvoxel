@@ -142,6 +142,12 @@ else
 fi
 
 # Reinspect after the cold stop so manifest counts match the captured data tree.
+if [[ ${JV_NETWORK_MEMBER} == yes && ( ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ) ]]; then
+    jv_migration_instance_terminally_stopped || {
+        echo 'ERROR: Network member did not finish stopping before export.' >&2
+        exit 1
+    }
+fi
 source_info="$(/usr/libexec/justvoxel/mjust/migration-archive inspect "${DATA_PATH}")"
 source_bytes="$(jq -r '.expandedBytes' <<< "${source_info}")"
 source_members="$(jq -r '.members' <<< "${source_info}")"
@@ -287,7 +293,11 @@ jq -n \
 
 partial="${JV_MIGRATION_DESTINATION}.partial"
 echo "Creating portable migration bundle: ${JV_MIGRATION_DESTINATION}"
-/usr/libexec/justvoxel/mjust/migration-archive create-native "${DATA_PATH}" "${manifest_tmp}" "${partial}"
+archive_args=("${DATA_PATH}" "${manifest_tmp}" "${partial}")
+if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ]]; then
+    archive_args+=("${JV_INSTANCE_ID}")
+fi
+/usr/libexec/justvoxel/mjust/migration-archive create-native "${archive_args[@]}"
 
 echo 'Verifying migration bundle structure and SHA-256 integrity.'
 /usr/libexec/justvoxel/mjust/migration-archive verify-native "${partial}" >/dev/null
