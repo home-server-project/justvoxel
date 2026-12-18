@@ -42,7 +42,7 @@ A54_SMB_CREDENTIALS="${base}/credentials"
 request="$(jq -cn --arg id "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" '{schema_version:"v1",operation_id:$id,plan_fingerprint:$fp}')"
 
 fixture() {
-    rm -rf -- "${A53_TRANSACTION_ROOT}"
+    rm -rf -- "${A53_TRANSACTION_ROOT}" "${A53_SETUP_INSTANCE_ROOT}" "${base}/logs"
     mkdir -p -- "${A53_TRANSACTION_ROOT}/${A53_OPERATION_ID}"
     A53_TX_DIR="${A53_TRANSACTION_ROOT}/${A53_OPERATION_ID}"
     A53_MANIFEST="${A53_TX_DIR}/manifest.json"
@@ -172,6 +172,39 @@ cmp -s -- "${A53_FSTAB}" "${A53_TX_DIR}/fstab.before"
 fixture
 jq '.rollback = {state:"running",result:"rollback_in_progress"} | .runtime_rollback_verified = true' "${A53_MANIFEST}" > "${base}/manifest.updated"
 mv -- "${base}/manifest.updated" "${A53_MANIFEST}"
+assert_result "$(recover)" rolled_back
+
+# InstanceOnly setup recovery writes durable rollback evidence in setup-instance-runtime
+# (or transitions to storage_recovery before instance runtime evidence exists).
+fixture
+mkdir -p -- "${A53_SETUP_INSTANCE_ROOT}" "${base}/logs/operations"
+jq '.rollback = {state:"not_started",result:""}' "${A53_MANIFEST}" > "${base}/manifest.updated"
+mv -- "${base}/manifest.updated" "${A53_MANIFEST}"
+jq -cn --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+    '{operation_id:$op,operation_type:"setup",plan_fingerprint:$fp,instance_setup:true,state:"rolling_back",stage:"storage_recovery"}' \
+    > "${base}/logs/operations/${A53_OPERATION_ID}.json"
+jq -cn --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+    '{schema:2,request:{instance_only:true,operation_id:$op,plan_fingerprint:$fp},rolled_back:false,publication:{stage:"runtime_prepared"}}' \
+    > "${A53_SETUP_INSTANCE_ROOT}/setup-${A53_OPERATION_ID}.json"
+assert_result "$(recover)" needs_attention
+
+fixture
+mkdir -p -- "${A53_SETUP_INSTANCE_ROOT}"
+jq '.rollback = {state:"not_started",result:""}' "${A53_MANIFEST}" > "${base}/manifest.updated"
+mv -- "${base}/manifest.updated" "${A53_MANIFEST}"
+jq -cn --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+    '{schema:2,request:{instance_only:true,operation_id:$op,plan_fingerprint:$fp},rolled_back:true,publication:{stage:"rolled_back"}}' \
+    > "${A53_SETUP_INSTANCE_ROOT}/setup-${A53_OPERATION_ID}.json"
+assert_result "$(recover)" rolled_back
+cmp -s -- "${A53_FSTAB}" "${A53_TX_DIR}/fstab.before"
+
+fixture
+mkdir -p -- "${base}/logs/operations"
+jq '.rollback = {state:"not_started",result:""}' "${A53_MANIFEST}" > "${base}/manifest.updated"
+mv -- "${base}/manifest.updated" "${A53_MANIFEST}"
+jq -cn --arg op "${A53_OPERATION_ID}" --arg fp "${A53_PLAN_FINGERPRINT}" \
+    '{operation_id:$op,operation_type:"setup",plan_fingerprint:$fp,instance_setup:true,state:"rolling_back",stage:"storage_recovery"}' \
+    > "${base}/logs/operations/${A53_OPERATION_ID}.json"
 assert_result "$(recover)" rolled_back
 
 echo 'Setup storage recovery cases passed.'

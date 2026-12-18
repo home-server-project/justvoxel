@@ -917,8 +917,8 @@ func TestProvisionalSetupRollbackStopsAutoRestartAndResetsFailedUnit(t *testing.
 			return base(ctx, cmd, args...)
 		}
 		setupActions(t, r, "rollback")
-		if !resetFailed || f.states[id] != "inactive" {
-			t.Fatal("failed provisional unit was not reset before unload", resetFailed, f.states[id])
+		if !resetFailed || f.states[id] != "" {
+			t.Fatal("failed provisional unit was not reset and unloaded", resetFailed, f.states[id])
 		}
 		for _, p := range []string{dir, env, q, e.Record.Storage.DataPath} {
 			if _, err := os.Lstat(p); !os.IsNotExist(err) {
