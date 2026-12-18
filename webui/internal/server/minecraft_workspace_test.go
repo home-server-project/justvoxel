@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
@@ -106,6 +107,40 @@ func TestMinecraftWorkspaceMemoryReviewIsReadOnlyAndTargetsInstance(t *testing.T
 	w := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", "csrf=csrf-token&tab=memory&java_memory=6G&container_memory=8G")
 	if w.Code != 200 || len(f.writes) != 0 || !strings.Contains(w.Body.String(), `"review":`) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestMinecraftWorkspaceMemoryNormalizesRawNumbersAndUnits(t *testing.T) {
+	for _, tc := range []struct {
+		rawJava      string
+		rawContainer string
+		wantJava     string
+		wantCont     string
+	}{
+		{"1", "2", "1G", "2G"},
+		{"6", "8", "6G", "8G"},
+		{"2g", "4g", "2G", "4G"},
+		{"1024M", "1536m", "1024M", "1536M"},
+	} {
+		t.Run(tc.rawJava+"/"+tc.rawContainer, func(t *testing.T) {
+			app, f := phase7App(t)
+			body := "csrf=csrf-token&tab=memory&java_memory=" + url.QueryEscape(tc.rawJava) + "&container_memory=" + url.QueryEscape(tc.rawContainer)
+			plan := phase7Request(app, "POST", "/api/minecraft/workspace/settings/plan?server=jv-family1", body)
+			var review struct {
+				Review string `json:"review"`
+			}
+			if plan.Code != http.StatusOK || json.Unmarshal(plan.Body.Bytes(), &review) != nil || review.Review == "" {
+				t.Fatalf("plan failed: %d %s", plan.Code, plan.Body.String())
+			}
+			apply := phase7Request(app, "POST", "/api/minecraft/workspace/settings/apply?server=jv-family1", body+"&review="+review.Review)
+			if apply.Code != http.StatusOK {
+				t.Fatalf("apply failed: %d %s", apply.Code, apply.Body.String())
+			}
+			got := f.runtimes["jv-family1"]
+			if got.JavaMemory != tc.wantJava || got.ContainerMemory != tc.wantCont {
+				t.Fatalf("got %s/%s, want %s/%s", got.JavaMemory, got.ContainerMemory, tc.wantJava, tc.wantCont)
+			}
+		})
 	}
 }
 

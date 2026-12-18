@@ -321,3 +321,92 @@ func TestSystemUpdateForceRequiresAdminCSRFAndNoOptions(t *testing.T) {
 		})
 	}
 }
+
+type fakeSystemUpdatesAvailabilityAPI struct {
+	fakeSystemUpdatesAPI
+	instances []api.RegisteredMinecraftInstance
+	runtimes  []string
+	states    map[string]string
+}
+
+func (f *fakeSystemUpdatesAvailabilityAPI) MinecraftInstances(context.Context, string) ([]api.RegisteredMinecraftInstance, error) {
+	return f.instances, nil
+}
+
+func (f *fakeSystemUpdatesAvailabilityAPI) MinecraftInstanceRuntimes(context.Context, string) ([]string, error) {
+	return f.runtimes, nil
+}
+
+func (f *fakeSystemUpdatesAvailabilityAPI) MinecraftInstanceStatus(_ context.Context, _, id string) (api.MinecraftInstanceStatus, error) {
+	return api.MinecraftInstanceStatus{ID: id, State: f.states[id]}, nil
+}
+
+func TestSystemUpdateStatusReportsMinecraftAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		instances      []api.RegisteredMinecraftInstance
+		runtimes       []string
+		states         map[string]string
+		wantConfigured bool
+		wantRunning    bool
+	}{
+		{
+			name:           "unconfigured",
+			wantConfigured: false,
+			wantRunning:    false,
+		},
+		{
+			name:           "configured-stopped",
+			instances:      []api.RegisteredMinecraftInstance{{ID: "jv-family1"}},
+			runtimes:       []string{"jv-family1"},
+			states:         map[string]string{"jv-family1": "stopped"},
+			wantConfigured: true,
+			wantRunning:    false,
+		},
+		{
+			name:           "configured-one-running",
+			instances:      []api.RegisteredMinecraftInstance{{ID: "jv-family1"}, {ID: "jv-kids001"}},
+			runtimes:       []string{"jv-family1", "jv-kids001"},
+			states:         map[string]string{"jv-family1": "stopped", "jv-kids001": "running"},
+			wantConfigured: true,
+			wantRunning:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeSystemUpdatesAvailabilityAPI{
+				fakeSystemUpdatesAPI: fakeSystemUpdatesAPI{status: systemUpdateFixture()},
+				instances:            tc.instances,
+				runtimes:             tc.runtimes,
+				states:               tc.states,
+			}
+			app, err := New(client, Config{ManagementAPI: "v1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tcReq := range []struct {
+				method string
+				path   string
+				body   string
+			}{
+				{http.MethodGet, "http://example/api/system-updates", ""},
+				{http.MethodPost, "http://example/api/system-updates/check", "csrf=token"},
+			} {
+				rr := httptest.NewRecorder()
+				app.Handler().ServeHTTP(rr, authenticatedSystemUpdateRequest(tcReq.method, tcReq.path, tcReq.body))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("%s returned %d: %s", tcReq.path, rr.Code, rr.Body.String())
+				}
+				var payload struct {
+					MinecraftConfigured bool `json:"minecraft_configured"`
+					MinecraftRunning    bool `json:"minecraft_running"`
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.MinecraftConfigured != tc.wantConfigured || payload.MinecraftRunning != tc.wantRunning {
+					t.Fatalf("%s: got configured=%v running=%v, want %v/%v (%s)", tcReq.path, payload.MinecraftConfigured, payload.MinecraftRunning, tc.wantConfigured, tc.wantRunning, rr.Body.String())
+				}
+			}
+		})
+	}
+}

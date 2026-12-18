@@ -1099,3 +1099,40 @@ test('Cross-play preview preserves pinned selection on Back and gates Next on cu
     assert.equal(version.value, '26.3');
   }
 });
+
+test('Minecraft Settings Memory normalizes raw numbers and unit case consistently with Setup Wizard', () => {
+  const nativeStart = app.indexOf('  const initNativeMemoryControls =');
+  const native = app.slice(nativeStart, app.indexOf('  const buildSettingsForm =', nativeStart));
+  const node = (value = '') => {
+    const classes = new Set();
+    return {
+      value,
+      events: {},
+      classList: { remove: (...names) => names.forEach(n => classes.delete(n)), add: n => classes.add(n), toggle() {} },
+      addEventListener(name, fn) { this.events[name] = fn; },
+    };
+  };
+  const game = node('1');
+  const max = node('2');
+  const status = node('');
+  const root = {
+    dataset: {},
+    querySelectorAll: () => [],
+    querySelector: selector => ({ '[name="java_memory"]': game, '[name="container_memory"]': max, '[data-minecraft-memory-status]': status })[selector] || null,
+  };
+  vm.runInContext(native + '\ninitNativeMemoryControls(root, { system_memory_mib: 32768 });', vm.createContext({
+    Number, String, Math, Array, Boolean, root,
+    formatRemainingMemory: mib => `${mib} MiB`,
+  }));
+  assert.doesNotMatch(status.textContent, /Enter memory as a size/);
+  for (const [raw, want] of [['1', '1G'], ['2', '2G'], ['6', '6G'], ['1G', '1G'], ['2g', '2G'], ['1024M', '1024M'], ['1536m', '1536M']]) {
+    max.value = raw;
+    max.events.input();
+    assert.doesNotMatch(status.textContent, /Enter memory as a size/, raw);
+    max.events.change();
+    assert.equal(max.value, want, raw);
+  }
+  max.value = '0';
+  max.events.input();
+  assert.match(status.textContent, /Enter memory as a size/);
+});

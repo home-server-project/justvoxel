@@ -207,8 +207,8 @@ func minecraftWorkspaceConfigurationRequest(r *http.Request, current api.AdminCo
 
 	switch strings.TrimSpace(r.FormValue("tab")) {
 	case "memory":
-		request.JavaMemory = strings.TrimSpace(r.FormValue("java_memory"))
-		request.ContainerMemory = strings.TrimSpace(r.FormValue("container_memory"))
+		request.JavaMemory = normalizeSetupMemory(r.FormValue("java_memory"))
+		request.ContainerMemory = normalizeSetupMemory(r.FormValue("container_memory"))
 		if request.JavaMemory == "" || request.ContainerMemory == "" {
 			return request, errors.New(uiText("ui.981b7337f373"))
 		}
