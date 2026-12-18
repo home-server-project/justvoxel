@@ -180,10 +180,15 @@ def generate(work, game, runtime):
             end = time.monotonic() + 55
             while time.monotonic() < end:
                 state = json.loads(command('podman', 'inspect', cid))[0]['State']
+                if state['Running']:
+                    try:
+                        boundary(runtime, 'minecraft', state['Pid'])
+                    except (FileNotFoundError, ProcessLookupError):
+                        state = json.loads(command('podman', 'inspect', cid))[0]['State']
+                        if state['Running']:
+                            raise
                 output = command('podman', 'logs', '--tail=2000', cid)
                 output = re.sub(r'\x1b\[[0-9;]*m', '', output)
-                if state['Running']:
-                    boundary(runtime, 'minecraft', state['Pid'])
                 if generating and (work/'plugins/Geyser/config.yml').exists() and 'Binding proxy server to' in output:
                     require(state['Running'] and 'Invalid backend version' not in output, 'Rejected target')
                     return output

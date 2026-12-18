@@ -156,6 +156,70 @@ class ProxyConfiguration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 proxy['configure'](root, 'minecraft-jv-abcdef', '99.42')
 
+    def test_generate_short_lived_probe_exit_race(self):
+        import json
+        from unittest.mock import patch
+        cid = 'a' * 64
+        runtime = {'id': 'jv-abcdef', 'container_memory': '2G', 'bedrock_port': 19132}
+        for still_running in (False, True):
+            with self.subTest(still_running=still_running), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory).resolve()
+                run_dir = base/'run'
+                work = base/'work'
+                run_dir.mkdir()
+                (work/'plugins/Geyser').mkdir(parents=True)
+                probe_step = {'cmd': None, 'inspected': 0}
+
+                def fake_command(*args, **kwargs):
+                    if args[:2] == ('podman', 'run'):
+                        probe_step['cmd'] = args
+                        probe_step['inspected'] = 0
+                        (run_dir/(runtime['id'] + '.cid')).write_text(cid)
+                        if args[-1] == 'viaproxy.yml':
+                            via = work/'viaproxy.yml'
+                            if not via.exists():
+                                via.write_text('frontend:\n  bind-address: auto\nbackend:\n  address: auto\n  version: auto\n')
+                            else:
+                                (work/'plugins/Geyser/config.yml').write_text(
+                                    'bedrock:\n  address: auto\n  port: 1\n'
+                                    '  clone-remote-port: true\n  transport: nethernet\n'
+                                    'advanced:\n  floodgate-key-file: auto\n')
+                        return cid
+                    if args[:2] == ('podman', 'inspect'):
+                        probe_step['inspected'] += 1
+                        if probe_step['cmd'][-1] == '--version':
+                            if probe_step['inspected'] == 1:
+                                return json.dumps([{'State': {'Running': True, 'Pid': 5385, 'ExitCode': 0}}])
+                            return json.dumps([{'State': {'Running': still_running, 'Pid': 5385 if still_running else 0, 'ExitCode': 0}}])
+                        if probe_step['cmd'][-1] == 'viaproxy.yml' and (work/'plugins/Geyser/config.yml').exists():
+                            return json.dumps([{'State': {'Running': True, 'Pid': 5386, 'ExitCode': 0}}])
+                        return json.dumps([{'State': {'Running': False, 'Pid': 0, 'ExitCode': 0}}])
+                    if args[:2] == ('podman', 'logs'):
+                        tail = probe_step['cmd'][-1]
+                        if tail == '--version':
+                            return 'openjdk 25.0.5\n'
+                        if tail == '--help':
+                            return '--backend-address --backend-version --bind-address\n'
+                        if tail == '--list-versions':
+                            return 'Supported backend server versions\n26.2\n==========\n'
+                        if tail == 'viaproxy.yml' and (work/'plugins/Geyser/config.yml').exists():
+                            return 'Binding proxy server to 127.0.0.1:25568\n'
+                        return ''
+                    if args[:2] == ('podman', 'rm'):
+                        return ''
+                    raise AssertionError(f'unexpected command: {args}')
+
+                def fake_boundary(_runtime, _service, pid='self'):
+                    if pid == 5385:
+                        raise FileNotFoundError('/proc/5385/cgroup')
+
+                with patch.dict(proxy['generate'].__globals__, RUN=run_dir, command=fake_command, boundary=fake_boundary):
+                    if still_running:
+                        with self.assertRaises(FileNotFoundError):
+                            proxy['generate'](work, '26.2', runtime)
+                    else:
+                        proxy['generate'](work, '26.2', runtime)
+
 
 class Signaling(unittest.TestCase):
     def test_transport(self):
