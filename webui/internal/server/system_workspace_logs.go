@@ -76,7 +76,7 @@ func (a *App) systemWorkspaceLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", "attachment; filename=justvoxel-"+category+"-"+id+".log")
+		w.Header().Set("Content-Disposition", `attachment; filename="justvoxel-`+category+`-`+id+`.txt"`)
 	}
 	_, _ = w.Write(data)
 }
@@ -145,7 +145,7 @@ func (a *App) systemWorkspaceFailedUnitJournal(w http.ResponseWriter, r *http.Re
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", `attachment; filename="justvoxel-failed-unit.log"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="justvoxel-failed-unit.txt"`)
 	}
 	_, _ = w.Write(data)
 }
