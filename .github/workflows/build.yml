@@ -133,6 +133,45 @@ jobs:
             --release-inventory "${work}/releases.json" \
             --title-file "${work}/title" --notes-file "${work}/notes.md")"
 
+          # Opt in through the final main commit message. Keep the original tag and images.
+          message="$(git log -1 --format=%B "${SOURCE_REVISION}")"
+          if [[ "${action}" == publish && "${message}" == *"[skip release]"* ]]; then
+            python3 - "${work}/releases.json" <<'PY'
+          import json, os, runpy, subprocess, sys
+          from pathlib import Path
+
+          notes = runpy.run_path("build_files/generate-release-notes.py")
+          pages = json.loads(Path(sys.argv[1]).read_text())
+          candidates = notes["release_candidates"](pages, os.environ["RELEASE_ID"])
+          tag = max(candidates, key=candidates.get)
+          release_id = candidates[tag][1]
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/{release_id}"
+          release = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+          if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
+              raise RuntimeError("Stable release changed during publication")
+
+          sha = os.environ["SOURCE_REVISION"]
+          marker = f"<!-- stable-hotfix:{sha} -->"
+          body = release["body"] or ""
+          if marker not in body:
+              message = notes["git"]("log", "-1", "--format=%B", sha, cwd=Path.cwd())
+              lines = message.replace("[skip release]", "").splitlines()
+              title = next((s.strip() for s in lines if s.strip() and not s.startswith("Merge pull request ")), "Stable update")
+              date = notes["git"]("log", "-1", "--format=%cs", sha, cwd=Path.cwd()).strip()
+              update = (
+                  f"\n\n## Post-release hotfix — {date}\n\n"
+                  f"- {notes['markdown_escape'](title)}\n\n"
+                  f"Available through the Stable update channel. "
+                  f"[Source]({notes['GITHUB']}/commit/{sha})\n\n{marker}\n"
+              )
+              subprocess.run(["gh", "api", "--method", "PATCH", endpoint, "--input", "-", "--silent"],
+                             input=json.dumps({"body": body + update}), text=True, check=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Stable hotfix {sha[:7]} recorded on {tag}. No new release created.", file=summary)
+          PY
+            exit 0
+          fi
+
           case "${action}" in
             existing)
               echo "Stable release ${RELEASE_ID} already exists for ${SOURCE_REVISION}." >> "${GITHUB_STEP_SUMMARY}"

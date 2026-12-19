@@ -109,6 +109,11 @@ if command -v visudo >/dev/null 2>&1; then
     visudo -cf /etc/sudoers.d/justvoxel-remote-access-status >/dev/null
 fi
 
+test -f /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules
+test "$(stat -c '%a %U %G' /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules)" = '644 root root'
+grep -Fq 'org.freedesktop.fwupd.refresh-remote' /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules
+grep -Fq 'subject.user === "fwupd-refresh"' /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules
+
 test -x /usr/lib/systemd/system-generators/zram-generator
 test -f /etc/systemd/zram-generator.conf
 grep -Fqx '[zram0]' /etc/systemd/zram-generator.conf

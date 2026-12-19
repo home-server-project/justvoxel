@@ -1,0 +1,10 @@
+// Allow the headless fwupd-refresh.service DynamicUser to refresh LVFS metadata
+// when no interactive local desktop session exists (EL10 fwupd sets
+// org.freedesktop.fwupd.refresh-remote allow_any=auth_admin).
+polkit.addRule(function(action, subject) {
+    if ((action.id === "org.freedesktop.fwupd.refresh-remote" ||
+         action.id === "org.freedesktop.fwupd.get-remotes") &&
+        subject.user === "fwupd-refresh") {
+        return polkit.Result.YES;
+    }
+});
