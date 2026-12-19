@@ -139,6 +139,7 @@ rm -f /tmp/nm-hsp-invalid.txt
 test "$(systemctl is-enabled NetworkManager.service)" = "enabled"
 test "$(systemctl is-enabled systemd-resolved.service)" = "enabled"
 test "$(systemctl is-enabled firewalld.service)" = "enabled"
+test "$(systemctl is-enabled justvoxel-loopback-dnat.service)" = "enabled"
 test "$(systemctl is-enabled sshd.service)" = "enabled"
 test "$(systemctl is-enabled justvoxel-web-bootstrap.service)" = "enabled"
 test "$(systemctl is-enabled justvoxel-minecraft-shutdown-guard.service)" = "enabled"
@@ -238,6 +239,11 @@ test -f /usr/lib/sysusers.d/justvoxel-web.conf
 grep -Fq 'u justvoxel-web ' /usr/lib/sysusers.d/justvoxel-web.conf
 test -f /usr/lib/tmpfiles.d/justvoxel-web.conf
 test -f /usr/lib/systemd/system/justvoxel-minecraft-shutdown-guard.service
+test -x /usr/sbin/nft
+test -f /usr/share/justvoxel/nftables/loopback-dnat.nft
+test "$(stat -c '%a %U %G' /usr/share/justvoxel/nftables/loopback-dnat.nft)" = '644 root root'
+grep -Fq 'oifname != "lo" ip saddr 127.0.0.0/8 ct status dnat masquerade' /usr/share/justvoxel/nftables/loopback-dnat.nft
+test -f /usr/lib/systemd/system/justvoxel-loopback-dnat.service
 if grep -Eq '^[[:blank:]]*(After|Before|Wants|Requires|Requisite|BindsTo|PartOf)[[:blank:]]*=.*\bminecraft\.service\b' /usr/lib/systemd/system/justvoxel-minecraft-shutdown-guard.service; then
     echo 'ERROR: shutdown guard must not depend on the fixed minecraft.service.' >&2
     exit 1

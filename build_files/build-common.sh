@@ -15,6 +15,8 @@ install -m0440 /ctx/system_files/etc/sudoers.d/justvoxel-ups-event /etc/sudoers.
 install -m0440 /ctx/system_files/etc/sudoers.d/justvoxel-remote-access-status /etc/sudoers.d/justvoxel-remote-access-status
 install -d -m0755 /usr/share/polkit-1/rules.d
 install -m0644 /ctx/system_files/usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules /usr/share/polkit-1/rules.d/50-justvoxel-fwupd-refresh.rules
+install -d -m0755 /usr/share/justvoxel/nftables
+install -m0644 /ctx/system_files/usr/share/justvoxel/nftables/loopback-dnat.nft /usr/share/justvoxel/nftables/loopback-dnat.nft
 
 if ! dnf repolist --enabled | grep -Eiq '(^|[[:space:]])crb([[:space:]]|$)'; then
     echo "ERROR: AlmaLinux CRB repository is not enabled."
@@ -79,6 +81,7 @@ systemctl --root=/ disable nordvpnd.socket nordvpnd.service
 systemctl enable NetworkManager.service 2>/dev/null || true
 systemctl enable systemd-resolved.service
 systemctl enable firewalld.service 2>/dev/null || true
+systemctl enable justvoxel-loopback-dnat.service
 systemctl enable sshd.service 2>/dev/null || true
 systemctl enable justvoxel-web-bootstrap.service
 systemctl enable justvoxel-minecraft-shutdown-guard.service

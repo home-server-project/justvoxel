@@ -27,6 +27,17 @@ for item in ('rpm -q playit', 'test -x /usr/bin/playit\n', 'test -x /usr/bin/pla
              'test ! -e /etc/playit/playit.toml'):
     assert item in validation, item
 assert 'systemctl start playit' not in validation
+nft_rule = Path('system_files/usr/share/justvoxel/nftables/loopback-dnat.nft').read_text()
+nft_unit = Path('system_files/usr/lib/systemd/system/justvoxel-loopback-dnat.service').read_text()
+assert 'table ip justvoxel_loopback_dnat' in nft_rule
+assert 'oifname != "lo" ip saddr 127.0.0.0/8 ct status dnat masquerade' in nft_rule
+assert 'ExecStart=/usr/sbin/nft -f /usr/share/justvoxel/nftables/loopback-dnat.nft' in nft_unit
+assert 'Before=playit.service' in nft_unit
+assert 'install -m0644 /ctx/system_files/usr/share/justvoxel/nftables/loopback-dnat.nft /usr/share/justvoxel/nftables/loopback-dnat.nft' in build
+assert 'systemctl enable justvoxel-loopback-dnat.service' in build
+assert 'test "$(systemctl is-enabled justvoxel-loopback-dnat.service)" = "enabled"' in validation
+assert 'test -x /usr/sbin/nft' in validation
+assert 'test -f /usr/share/justvoxel/nftables/loopback-dnat.nft' in validation
 assert "'Friendly network manager (nm-hsp)' 'Classic NetworkManager interface (nmtui)' 'Playit.gg public game access' 'Back'" in menu
 assert 'sudo /usr/bin/playit setup' in menu
 assert 'sudo /usr/bin/playit status' in menu

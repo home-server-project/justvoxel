@@ -1,0 +1,12 @@
+# Masquerade non-127.0.0.1 loopback sources (e.g. Playit.gg v2 synthetic
+# 127.x.y.z client bindings) after Podman/Netavark DNATs them to a bridged
+# container, since Netavark only marks exact 127.0.0.1/32 for masquerading.
+table ip justvoxel_loopback_dnat
+flush table ip justvoxel_loopback_dnat
+
+table ip justvoxel_loopback_dnat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname != "lo" ip saddr 127.0.0.0/8 ct status dnat masquerade
+    }
+}
