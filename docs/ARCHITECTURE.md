@@ -249,7 +249,7 @@ deployed recovery compatibility. See [AI-API-CONNECTIONS.md](AI-API-CONNECTIONS.
 
 The existing Management Agent optionally runs one outbound Telegram Bot API
 long-polling loop. It exposes no new network listener and uses no AI model,
-container or separate daemon. The authenticated primary-administrator WebUI
+container or separate daemon. An authenticated human administrator WebUI session (primary `voxel` or secondary `webui-admin`)
 configures it through the existing Unix socket. Credentials, numeric-ID approvals,
 one-time pairing evidence, expiring single-use callback bindings, update cursor,
 notification observations and pending reboot evidence use an additive singleton

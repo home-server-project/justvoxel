@@ -1,8 +1,9 @@
 # AI Agents & API Connections
 
 JustVoxel provides standard MCP and REST interfaces for AI agents and automation.
-Sign in as the primary `voxel` administrator and open **Control Center → AI & API
-Connections**. The gateway starts disabled. Configure a connection and enable the
+Sign in as the primary `voxel` administrator or a secondary WebUI administrator
+(`webui-admin`) and open **Control Center → AI & API Connections**. The gateway
+starts disabled. Configure a connection and enable the
 gateway before using it. You can configure multiple independent connections;
 there is no fixed connection-count limit. Names such as an AI product, a home
 automation service, or a script are labels and grant no special permissions.
@@ -26,7 +27,8 @@ Minecraft servers, and Enabled. Choose the permissions and servers, then select
 **Create**. OpenAI, Claude, Grok, Gemini and GitHub Copilot use normal JustVoxel
 OAuth login. Settings shows **Ready to connect**, a connection-specific MCP
 address and **Sign in with JustVoxel**. Copy the address into the AI app; sign in
-normally as the primary `voxel` administrator and select **Allow** after reviewing
+normally as the primary `voxel` administrator or a secondary WebUI administrator
+and select **Allow** after reviewing
 the connection permissions. The client receives tokens automatically; users never
 copy an access token. Other AI / MCP app and Automation / REST API still issue a
 scoped token in the one-time dialog. There is no authentication-method selector.
@@ -95,7 +97,7 @@ Use your appliance WebUI origin (scheme, host and port) with these paths:
 | Connection resource metadata | `/.well-known/oauth-protected-resource/mcp/<ConnectionID>` | Public HTTPS discovery |
 | Authorization server metadata | `/.well-known/oauth-authorization-server` | Public HTTPS discovery |
 | Public client registration | `/oauth/register` | Public HTTPS registration; no client secret |
-| Sign-in and consent | `/oauth/authorize` | Normal browser login; primary `voxel` approval |
+| Sign-in and consent | `/oauth/authorize` | Normal browser login; human administrator approval |
 | Code exchange / refresh | `/oauth/token` | Public client binding, PKCE and opaque credentials |
 
 OpenAPI is filtered to the connection's current capabilities. Each operation has
@@ -166,7 +168,7 @@ actions of each kind per connection**, with a **15-minute cooldown** for each
 kind. The existing appliance-wide Operator cooldown also applies, so separate
 connections cannot evade it. Failed/refused actions do not consume allowance.
 These counters are independent of `web_users` IDs and of other connections.
-Raising/lowering a level does not reset usage. The primary administrator can use
+Raising/lowering a level does not reset usage. An authenticated human administrator can use
 **Reset restart / backup allowances**; this resets counts while preserving the
 established cooldown timestamps. Level 3/4 use Administrator operation policy.
 
@@ -196,7 +198,7 @@ the dialog identifies the connection and warns about privileged control of
 services, storage, network/firewall and availability. Slide fully, acknowledge
 with the switch, then select **Enable Level 4**. The final button stays disabled
 until both are satisfied. Cancel leaves the saved permission unchanged.
-Only the authenticated primary human administrator can approve this transition.
+Only an authenticated human administrator (primary `voxel` or secondary `webui-admin`) can approve this transition.
 
 ## Branded providers: JustVoxel sign-in
 
@@ -205,7 +207,7 @@ New branded connections use `oauth_local`, separate from existing external
 `https://<host>/mcp/<ConnectionID>`; the ID is public routing information, not a
 credential. Copy that address from Settings into the provider/app, sign in using
 the normal JustVoxel login, review the configured access level and Minecraft
-scope, then select **Allow**. Only the primary human `voxel` administrator can
+scope, then select **Allow**. Only an authenticated human administrator (primary `voxel` or secondary `webui-admin`) can
 approve. No model-provider API key is required, and no JustVoxel access token is
 shown or copied by the user.
 
@@ -359,7 +361,7 @@ OpenClaw or another vendor, nor for every subscription from those providers.
 | --- | --- |
 | 401 / authentication required | Gateway enabled; connection enabled/unexpired; current token; exact OAuth issuer/audience/scope/binding; reachable pinned JWKS; appliance clock |
 | 403 / operation absent | Current level, selected instance scope, all-instance requirement; refresh MCP tool list/OpenAPI after Apply |
-| Level 4 Apply refused | Slide and acknowledge in the special primary-administrator dialog each time you enter from a lower level |
+| Level 4 Apply refused | Slide and acknowledge in the special administrator confirmation dialog each time you enter from a lower level |
 | Token unavailable in settings | It is shown once. Rotate and update the client; the old token stops working |
 | Restart/backup refused | Operator limits, personal/global cooldown, player safety, active locks or operation state; review WebUI before retrying |
 | Plan/apply fails | Use current discovery, opaque selectors from the same connection, exact plan fingerprint and required confirmation; inspect operation/recovery in WebUI |
