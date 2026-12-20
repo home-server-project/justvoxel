@@ -322,10 +322,19 @@ class BackendStandaloneRecovery(unittest.TestCase):
                 self.assertFalse((self.root/'plugins/Geyser-Spigot.jar').exists())
                 self.assertEqual((self.root/'plugins/floodgate-spigot.jar').read_bytes(), self.jar)
                 self.assertEqual((self.root/'plugins/floodgate/key.pem').read_bytes(), b'0123456789abcdef')
-                self.assertEqual((self.root/'plugins/floodgate/config.yml').read_bytes(),
-                                 b'key-file-name: key.pem\nusername-prefix: "."\nreplace-spaces: true\nconfig-version: 3\n')
-                # A second publication reads deployed evidence without rewriting it.
+                config = (self.root/'plugins/floodgate/config.yml').read_text()
+                for setting in ('key-file-name: key.pem', 'username-prefix: "."', 'replace-spaces: true',
+                                'disconnect:\n  invalid-key:', '  invalid-arguments-length:',
+                                'player-link:\n  enabled: false', '  enable-global-linking: false',
+                                'metrics:\n  enabled: false\n  uuid: "00000000-0000-0000-0000-000000000000"',
+                                'config-version: 3'):
+                    self.assertIn(setting, config)
+                self.assertNotIn('send-floodgate-data:', config)
+                # Upgrade an enrolled backend with the old four-line config in place.
+                (self.root/'plugins/floodgate/config.yml').write_bytes(
+                    b'key-file-name: key.pem\nusername-prefix: "."\nreplace-spaces: true\nconfig-version: 3\n')
                 self.enroll()
+                self.assertEqual((self.root/'plugins/floodgate/config.yml').read_text(), config)
                 self.assertEqual(self.snapshot.read_bytes(), evidence_bytes)
                 self.assert_unowned()
                 self.leave()

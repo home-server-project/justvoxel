@@ -41,7 +41,7 @@ func batchTestStartup(t *testing.T, f *pluginInstallFixture, failProject string,
 	command := pluginInstallCommand
 	failed := false
 	pluginInstallCommand = func(ctx context.Context, program string, args ...string) ([]byte, error) {
-		if program != "/usr/libexec/justvoxel/mjust/verify-minecraft-stack" {
+		if program != "/usr/libexec/justvoxel/mjust/verify-minecraft-stack" || slices.Contains(args, "--plugin-preflight") {
 			return command(ctx, program, args...)
 		}
 		if _, err := command(ctx, program, args...); err != nil {
@@ -741,5 +741,78 @@ func TestPluginBatchRetriesInactiveParentFinalizationWithoutReplay(t *testing.T)
 	if j.Batch.Items[0].OperationID != item.OperationID || j.Batch.FinalRuntime != runtime ||
 		strings.Count(strings.Join(f.commands, "\n"), "instance-backup create "+batchTestInstance) != 1 {
 		t.Fatalf("reconciliation lost durable success or replayed the queue: %+v, %v", j.Batch, f.commands)
+	}
+}
+
+func TestPluginBatchStackPreflightStopsBeforeDowntime(t *testing.T) {
+	f, selections := batchInstallFixture(t, 2)
+	id, _ := batchTestReview(t, f, selections)
+	_, lock := batchTestBegin(t, f, id)
+	original := pluginInstallCommand
+	probes := 0
+	pluginInstallCommand = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if strings.HasSuffix(command, "/verify-minecraft-stack") {
+			probes++
+			if !slices.Equal(args, []string{"--instance", batchTestInstance, "--plugin-preflight", "1.21.8"}) {
+				t.Fatal(args)
+			}
+			assertPluginMaintenanceBlocked(t)
+			return []byte("ERROR: Network Floodgate could not be verified.\n"), errors.New("exit status 1")
+		}
+		return original(ctx, command, args...)
+	}
+	f.s.runPluginBatch(id, lock, false, session{})
+	j := batchTestResult(t, f, id, "halted", "failed", "not_attempted")
+	item := j.Batch.Items[0]
+	if probes != 1 || !f.active || f.backup || item.Stage != "preflight" || !strings.Contains(item.Reason, "Network Floodgate") {
+		t.Fatal(j.Batch, f.commands)
+	}
+	if current, err := f.s.operations.currentMinecraftMaintenance(); err != nil || current != nil {
+		t.Fatal("preflight stranded maintenance", current, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.data, "plugins", "p1.jar")); !os.IsNotExist(err) {
+		t.Fatal("preflight placed a JAR", err)
+	}
+}
+
+func TestPluginBatchRecheckUpdatesHaltedReport(t *testing.T) {
+	f, selections := batchInstallFixture(t, 2)
+	original := pluginInstallCommand
+	batchTestStartup(t, f, "p1", true)
+	id, _ := batchTestReview(t, f, selections)
+	_, lock := batchTestBegin(t, f, id)
+	f.s.runPluginBatch(id, lock, false, session{})
+	j := batchTestResult(t, f, id, "halted", "failed", "not_attempted")
+	item := j.Batch.Items[0]
+	if j.State != operationNeedsAttention || j.Batch.Reason != pluginBatchRecoveryRequired {
+		t.Fatal(j.Batch)
+	}
+	recheck := func() *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		f.s.adminPluginInstallAcknowledge(rr, pluginTestRequest("POST", "/", fmt.Sprintf(`{"operation_id":%q}`, item.OperationID)))
+		return rr
+	}
+	pluginInstallCommand = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if strings.HasSuffix(command, "/verify-minecraft-stack") {
+			return []byte("ERROR: Network Floodgate could not be verified.\nAuthorization: Bearer private-recheck\n"), errors.New("exit status 1")
+		}
+		return original(ctx, command, args...)
+	}
+	if rr := recheck(); rr.Code != http.StatusConflict {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	log, err := f.s.operations.readDiagnosticLog("plugins", item.OperationID)
+	if err != nil || !strings.Contains(string(log), "runtime_recovery_verification") ||
+		!strings.Contains(string(log), "Network Floodgate") || strings.Contains(string(log), "private-recheck") {
+		t.Fatal("missing or unsafe re-check diagnostic", err)
+	}
+	pluginInstallCommand = original
+	if rr := recheck(); rr.Code != http.StatusOK {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	j = batchTestResult(t, f, id, "halted", "failed", "not_attempted")
+	if j.State != operationResolved || !strings.Contains(j.Batch.Reason, "Recovery verified") ||
+		j.Batch.Items[0].Recovery != "previous_state_verified" || j.Batch.Items[1].OperationID != "" {
+		t.Fatal("stale recovery reason or batch replay", j.Batch)
 	}
 }

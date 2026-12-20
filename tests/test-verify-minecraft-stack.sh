@@ -497,6 +497,38 @@ for software in fabric neoforge; do
     done
 done
 unset SESSION_LOG NORMAL_LOADER_VERIFICATION REQUIRE_SESSION_ID
+# Real Paper /plugins formatting from a Network rollback. GeyserUpdater is
+# distinct from Geyser, but a running updater must block *new* installations.
+network_fixture() {
+    JV_NETWORK_MEMBER=yes BEDROCK_ENABLED=yes MINECRAFT_SERVER_TYPE=paper \
+        PLUGIN_RESPONSE="$1" bash "${fixture_dir}/verify" "${@:2}" 26.2
+}
+healthy=$'§x\e[36m\e[31mℹ \e[37mServer Plugins (4):\n\e[0mBukkit Plugins:\n\e[30m- \e[32mfloodgate\e[0m, \e[32mGeyserUpdater\e[0m, \e[32mViaBackwards\e[0m, \e[32mViaVersion\e[0m'
+network_fixture "$healthy"
+network_fixture "$healthy" --content-install
+if network_fixture "$healthy" --plugin-preflight 2>"${fixture_dir}/preflight-error"; then
+    echo 'Active updater accepted before Network installation' >&2; exit 1
+fi
+grep -Fq 'Disable GeyserUpdater' "${fixture_dir}/preflight-error"
+network_fixture 'Plugins: §afloodgate§r, ViaVersion, ExampleGeyser' --plugin-preflight
+for invalid in \
+    "${healthy/GeyserUpdater/Geyser}" "${healthy/GeyserUpdater/Geyser-Spigot}" \
+    "${healthy/floodgate/floodgateTools}" "${healthy/ViaVersion/ViaVersionPlus}" \
+    "${healthy/$'\e[32mfloodgate'/$'\e[31mfloodgate'}" \
+    $'Plugins: \e[1;91mfloodgate\e[0m, ViaVersion' \
+    $'Plugins: floodgate, \e[31mViaVersion\e[0m' \
+    'Plugins: flood§cgate§r, ViaVersion' \
+    'Plugins: §c§lfloodgate§r, ViaVersion' 'Plugins: floodgate, §cViaVersion'; do
+    if network_fixture "$invalid"; then
+        echo 'Network accepted a missing, disabled or conflicting plugin' >&2; exit 1
+    fi
+done
+for invalid in 'GeyserUpdater, floodgate, ViaVersion' $'\e[31mGeyser-Spigot\e[0m, floodgate, ViaVersion'; do
+    if JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes PLUGIN_RESPONSE="Plugins: $invalid" bash "${fixture_dir}/verify" 26.2; then
+        echo 'Standalone server accepted a missing or disabled Geyser' >&2; exit 1
+    fi
+done
+
 # Enrollment overrides saved standalone cross-play settings for Paper-family servers.
 for software in paper purpur pufferfish leaf; do
     case "${software}" in

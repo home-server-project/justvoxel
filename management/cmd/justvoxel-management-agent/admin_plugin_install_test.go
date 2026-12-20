@@ -158,6 +158,10 @@ func newPluginInstallFixtureFor(t *testing.T, software, version string) *pluginI
 			t.Fatal("legacy global backup invoked")
 			return nil, errors.New("legacy backup")
 		case command == "/usr/libexec/justvoxel/mjust/verify-minecraft-stack":
+			if slices.Contains(args, "--plugin-preflight") {
+				// The injected startup and rollback faults occur after downtime.
+				return nil, nil
+			}
 			if f.mutateOnVerify {
 				if err := os.WriteFile(filepath.Join(f.data, "plugins", "root.jar"), []byte("changed manually"), 0600); err != nil {
 					t.Fatal(err)
@@ -736,7 +740,7 @@ func TestPluginInstallFinalPlayerCheck(t *testing.T) {
 				t.Fatalf("interruption not protected: %s", journal.Status)
 			}
 			for _, command := range f.commands {
-				if !strings.HasPrefix(command, "systemctl is-active") {
+				if !strings.HasPrefix(command, "systemctl is-active") && command != "/usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance jv-a1b2c3 --plugin-preflight 1.21.8" {
 					t.Fatalf("mutation before final player check: %s", command)
 				}
 			}
@@ -756,6 +760,10 @@ func TestPluginInstallSuccessAndOriginalServiceState(t *testing.T) {
 			assertPluginStaging(t, f, journal, false)
 			if journal.State != operationSucceeded || f.active != running || !f.backup {
 				t.Fatalf("state %s active %v: %s", journal.State, f.active, journal.Status)
+			}
+			preflight := slices.Index(f.commands, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance jv-a1b2c3 --plugin-preflight 1.21.8")
+			if (preflight >= 0) != running || running && preflight >= slices.Index(f.commands, "instance-backup create jv-a1b2c3") {
+				t.Fatalf("wrong live stack preflight order: %v", f.commands)
 			}
 			if running && (!slices.Contains(f.commands, "podman kill --signal SIGUSR1 minecraft-jv-a1b2c3") || !slices.Contains(f.commands, "systemctl --no-block stop -- minecraft-jv-a1b2c3.service")) {
 				t.Fatalf("missing selected-instance Java graceful shutdown: %v", f.commands)
@@ -2671,5 +2679,34 @@ func TestBlueMapEntitiesExactNonstandardRootReview(t *testing.T) {
 				t.Fatal("read-only artifact rejection mutated runtime")
 			}
 		})
+	}
+}
+
+func TestPluginNetworkUpdaterReview(t *testing.T) {
+	f := newPluginInstallFixture(t)
+	f.addJar(t, "root", "release", "root.jar", "GeyserUpdater", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin")
+	plan := f.plan(t)
+	if err := reviewRootPluginArtifact(context.Background(), plan); err != nil {
+		t.Fatal("standalone updater was blocked", err)
+	}
+	record, err := instanceRuntimes.readRecord(plan.Server.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.NetworkMember = true
+	dir, _, _ := instanceRuntimes.paths(plan.Server.InstanceID)
+	if err := instanceRuntimes.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviewRootPluginArtifact(context.Background(), plan); err == nil || !strings.Contains(err.Error(), "GeyserUpdater") {
+		t.Fatal("Network accepted updater", err)
+	}
+	for _, input := range [][3]string{{"GOBGotbW", "Other", "example.Other"}, {"other", "GeyserUpdater", "example.Other"}, {"other", "Other", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin"}} {
+		if err := checkNetworkUpdater(plan.Server, "Modrinth", input[0], input[1], input[2]); err == nil || !strings.Contains(err.Error(), "GeyserUpdater") {
+			t.Fatal(input, err)
+		}
+	}
+	if err := checkNetworkUpdater(plan.Server, "Modrinth", "other", "GeyserUpdaterTools", "example.Other"); err != nil {
+		t.Fatal("substring rejected", err)
 	}
 }

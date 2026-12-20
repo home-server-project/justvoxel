@@ -635,6 +635,26 @@ const pluginBlueMapReviewRejection = "BlueMap native add-on belongs in Plugins -
 
 const pluginDirectReviewRejection = "This release is not a direct Paper/Bukkit plugin and cannot be installed into the plugins directory."
 
+// Check the selected record, never a browser flag or a cached batch report.
+// Match the known Modrinth project and verified JAR descriptors independently.
+func checkNetworkUpdater(server pluginServerContext, source, project, name, main string) error {
+	if javaServerContentKind(server.ServerType) != "plugins" {
+		return nil
+	}
+	if pluginIdentity(source, project) != "Modrinth:GOBGotbW" && !strings.EqualFold(name, "GeyserUpdater") &&
+		main != "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin" {
+		return nil
+	}
+	record, err := instanceRuntimes.readRecord(server.InstanceID)
+	if err != nil || record.Runtime.Software != server.ServerType {
+		return batchSafety(errors.New("Minecraft Network membership could not be verified"))
+	}
+	if record.NetworkMember {
+		return errors.New("GeyserUpdater conflicts with Minecraft Network. JustVoxel manages Geyser and Floodgate for this server")
+	}
+	return nil
+}
+
 // Review the exact requested artifact and every required mod artifact.
 // Installation independently inspects staged artifacts before downtime;
 // Review creates no operation.
@@ -676,6 +696,9 @@ func reviewRootPluginArtifact(ctx context.Context, plan pluginInstallPlan) error
 				return inspectErr
 			}
 			return errors.New(pluginDirectReviewRejection)
+		}
+		if err := checkNetworkUpdater(plan.Server, artifact.Source, artifact.ProjectID, identity.Name, identity.Main); err != nil {
+			return err
 		}
 		if pluginSource(artifact.Source) == "Hangar" && managedPluginDescriptor(artifact.Filename, identity.Name, identity.Main) != "" {
 			return errors.New("This plugin is JustVoxel managed; use its existing server mechanism")
@@ -1336,7 +1359,7 @@ func verifyPluginRuntimeWithReadiness(ctx context.Context, id, version, mode str
 		if err := waitForPluginReadiness(ctx, id); err != nil {
 			return err
 		}
-	} else {
+	} else if mode != "--plugin-preflight" {
 		deadline := time.NewTimer(900 * time.Second)
 		defer deadline.Stop()
 		for {
@@ -1936,6 +1959,13 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	if err := revalidatePluginInstall(ctx, s, plan); err != nil {
 		return failUntouched(err)
 	}
+	// Check every staged identity (including dependencies and direct uploads)
+	// again under the maintenance lock, before any backup or service change.
+	for _, a := range plan.Artifacts {
+		if err := checkNetworkUpdater(plan.Server, a.Source, a.ProjectID, a.PluginName, a.Main); err != nil {
+			return failUntouched(err)
+		}
+	}
 	var contextFingerprint string
 	if batch == nil {
 		server, path, fingerprint, err := pluginInstallContext(ctx, plan.Server.InstanceID)
@@ -1953,6 +1983,17 @@ func executePluginInstall(ctx context.Context, s *server, id string, plan plugin
 	originallyRunning, err := pluginServiceActive(ctx, pluginInstanceID(ctx))
 	if err != nil {
 		return failUntouched(batchSafety(err))
+	}
+	// An existing stack failure must not turn into an unprovable rollback.
+	// Run the bounded verifier before the final player check, never start a
+	// stopped instance here, and halt the batch on a shared prerequisite.
+	if originallyRunning && preflight.Target == "plugins" {
+		if err := s.operations.pluginProgress(id, "preflight", "Checking the running Minecraft stack before plugin installation."); err != nil {
+			return failUntouched(batchSafety(err))
+		}
+		if err := verifyPluginRuntimeMode(ctx, plan.Server.InstanceID, plan.Server.MinecraftVersion, "--plugin-preflight"); err != nil {
+			return failUntouched(batchSafety(err))
+		}
 	}
 	ownedBefore := len(manifest.Artifacts)
 	if err := applyPluginInstallOwnership(&manifest, plan); err != nil {
@@ -2763,6 +2804,7 @@ func (s *server) acknowledgePluginPreflight(w http.ResponseWriter, r *http.Reque
 	}
 	if active {
 		if err := verifyPluginRuntime(r.Context(), pluginInstanceID(r.Context()), evidence.MinecraftVersion); err != nil {
+			recordPluginFailure(s.operations, journal.OperationID, "runtime_recovery_verification", err)
 			writeError(w, 409, "Minecraft runtime could not be verified")
 			return
 		}
@@ -2970,9 +3012,7 @@ func (s *server) adminPluginInstallRecovery(w http.ResponseWriter, r *http.Reque
 			version = tx.MinecraftVersion
 		}
 		if err := verifyPluginRuntime(ctx, id, version); err != nil {
-			if restore {
-				recordPluginFailure(s.operations, journal.OperationID, "runtime_recovery_verification", err)
-			}
+			recordPluginFailure(s.operations, journal.OperationID, "runtime_recovery_verification", err)
 			writeError(w, 409, "Minecraft runtime could not be verified")
 			return
 		}
@@ -2982,9 +3022,7 @@ func (s *server) adminPluginInstallRecovery(w http.ResponseWriter, r *http.Reque
 				expected = append(expected, a.PluginName)
 			}
 			if err := verifyContentStartup(ctx, id, dataPath, expected, pluginTarget(tx.Target), serverContext); err != nil {
-				if restore {
-					recordPluginFailure(s.operations, journal.OperationID, "runtime_recovery_startup", err)
-				}
+				recordPluginFailure(s.operations, journal.OperationID, "runtime_recovery_startup", err)
 				writeError(w, 409, "Installed plugin runtime state could not be verified")
 				return
 			}

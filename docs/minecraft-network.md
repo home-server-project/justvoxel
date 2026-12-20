@@ -393,7 +393,15 @@ ordinary configuration change does not silently update them. Download failures
 and checksum mismatches fail closed.
 
 Paper-family Floodgate uses shared private identity material on the proxy and backend plugins.
-Paper-family backend Geyser binaries are suspended while enrolled. Container-written configuration is
+Paper-family backend Geyser binaries are suspended while enrolled. JustVoxel
+writes the backend Floodgate configuration at startup with account linking
+and metrics disabled. Velocity handles forwarding. On enrolled servers, Plugins
+blocks installing or enabling GeyserUpdater because it can recreate the
+standalone Geyser JAR. If it is already active, disable it in **Plugins & Mods**
+before installing more plugins. Disable and Remove remain available for managed
+entries. Standalone servers keep their own settings.
+
+Container-written configuration is
 regenerated from authoritative state before infrastructure startup, because
 upstream configuration loaders may normalize their own files.
 

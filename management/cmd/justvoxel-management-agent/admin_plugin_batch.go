@@ -436,6 +436,8 @@ func (s *server) adminPluginBatchStatus(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, response)
 }
 
+const pluginBatchRecoveryRequired = "The current installation requires verified recovery"
+
 type pluginBatchSafetyError struct{ error }
 
 func (e *pluginBatchSafetyError) Unwrap() error { return e.error }
@@ -582,7 +584,7 @@ func (s *server) runPluginBatchItem(ctx context.Context, j operationJournal, loc
 			}
 		}
 		if operationIsCurrent(child.State) {
-			return item, "unknown", errors.New("The current installation requires verified recovery")
+			return item, "unknown", errors.New(pluginBatchRecoveryRequired)
 		}
 		if pluginBatchMustHalt(installErr) {
 			// A verified rollback does not make an unsafe prerequisite suitable

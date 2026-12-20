@@ -361,7 +361,16 @@ func (s *operationStore) finishPluginBatchLocked(parent operationJournal, report
 	}
 	parent.FinishedAt = report.CompletedAt
 	for _, item := range report.Items {
-		if child, ok := s.operations[item.OperationID]; ok && operationIsCurrent(child.State) {
+		child, ok := s.operations[item.OperationID]
+		if !ok {
+			continue
+		}
+		// Also covers a restart after child resolution but before parent finalization.
+		if child.State == operationResolved && child.BatchResolution != nil &&
+			(report.Outcome == "running" || report.Outcome == "halted" && report.Reason == pluginBatchRecoveryRequired) {
+			report.Outcome, report.Reason = "halted", "Recovery verified. Remaining projects were not attempted."
+		}
+		if operationIsCurrent(child.State) {
 			parent.State, parent.Stage, parent.Status = operationNeedsAttention, "child_recovery", "The batch stopped. Use the current plugin installation recovery actions."
 			parent.FinishedAt = ""
 		}
@@ -403,9 +412,6 @@ func (s *operationStore) completePluginBatchRecoveryLocked(child operationJourna
 		}
 	}
 	report.CurrentItem, report.FinalRuntime = 0, child.BatchResolution.Runtime
-	if report.Outcome == "running" {
-		report.Outcome, report.Reason = "halted", "Installation required administrator recovery"
-	}
 	if err := s.finishPluginBatchLocked(parent, report); err != nil {
 		log.Printf("Plugin batch %s: recovery report could not be saved. Maintenance remains reserved.", parent.OperationID)
 	}

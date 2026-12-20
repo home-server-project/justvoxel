@@ -488,6 +488,12 @@ After staging, the installer revalidates the reviewed plan and authoritative
 context. It shares persistent Minecraft maintenance exclusion with reset/update
 and acquires `/run/justvoxel-minecraft-maintenance.lock`, coordinating with CLI
 maintenance. A busy lock leaves Minecraft and plugin files untouched.
+For a running plugin server the installer checks the existing Minecraft stack
+under that lock before the final player check. If verification fails, Minecraft
+stays running, no cold backup or plugin placement begins, and the batch stops.
+Review **System → Logs → Plugins** for the failed check. Stopped servers stay
+stopped until the normal installation and startup verification.
+
 The final player check runs under that lock immediately before backup. Unknown
 player status fails closed. Review shows online player count/names and warns
 about interruption; its final Install action confirms the existing player-aware
@@ -784,6 +790,8 @@ during runtime verification is reported against the current project. The Agent
 continues with the next project after verifying rollback and restoration of the
 original running or stopped state. An unverified child installation
 keeps the existing Plugins recovery actions available and stops the queue.
+After successful recovery, the report confirms verification and retains the
+original failed item. Remaining selections do not resume automatically.
 After an Agent restart, the batch report retains durable outcomes and the queue
 ends. If saving a finished batch's parent report fails temporarily, the Agent
 retries finalization from the existing operation state while holding maintenance

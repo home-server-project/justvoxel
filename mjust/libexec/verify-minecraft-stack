@@ -25,9 +25,11 @@ else
     JV_INSTANCE_UNIT=minecraft.service
 fi
 content_install=no
+plugin_preflight=no
 runtime_only=no
 case "${1:-}" in
     --content-install) content_install=yes; shift ;;
+    --plugin-preflight) plugin_preflight=yes; shift ;;
     --switch|--switch-clone)
         [[ ${switch_verification} == yes && -n ${JV_INSTANCE_ID:-} && ${JV_NETWORK_MEMBER} == no && $# == 2 &&
            ( $2 == "${MINECRAFT_VERSION}" || $2 == LATEST || ${MINECRAFT_VERSION} == LATEST ) ]] || verification_failed 40
@@ -354,14 +356,63 @@ if [[ ${runtime_only} == yes ]]; then
 fi
 plugins="$(podman exec "${probe_container}" rcon-cli plugins)" || verification_failed 49
 printf 'Plugins: %s\n' "${plugins}"
-if [[ ${BEDROCK_ENABLED} == yes || -z ${JV_INSTANCE_ID:-} ]] || ! jq -e '.runtime.omit_viaversion == true' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
-    [[ ${plugins} == *ViaVersion* && ${plugins} != *§cViaVersion* ]] || { verification_failed 50 'ERROR: ViaVersion could not be verified.'; }
-fi
+# Paper sends a decorated, multi-line list. Match complete plugin names,
+# retaining the colour at the name, not the reset following it. Never interpret
+# a plugin's name as shell input. Disabled Geyser still counts as present.
+inventory="$(python3 -I - 3<<<"$plugins" <<'PY'
+import os, re
+
+with os.fdopen(3, encoding="utf-8") as stream:
+    response = stream.read(65537)
+if len(response) > 65536:
+    raise SystemExit(1)
+
+decoration = re.compile(r"(§[0-9a-fk-orx]|\x1b\[[0-9;]*m)", re.I)
+states = dict.fromkeys(("viaversion", "floodgate", "geyser", "geyserupdater"), "missing")
+red = False
+for token in re.split(r"[\s,:]+", response):
+    name = []
+    for index, part in enumerate(decoration.split(token)):
+        if not part or (part == "*" and not name):
+            continue
+        if index % 2 == 0:
+            if not name:
+                disabled = red
+            name.append(part)
+        elif part.startswith("§"):
+            if part[1].lower() in "0123456789abcdefr":
+                red = part[1].lower() in "4c"
+        else:
+            for code in part[2:-1].split(";"):
+                value = int(code or "0")
+                if value in (0, 39) or 30 <= value <= 37 or 90 <= value <= 97:
+                    red = value in (31, 91)
+    key = "".join(name).lower().removeprefix("*")
+    if key == "geyser-spigot":
+        key = "geyser"
+    if key in states:
+        # A colour change inside the name cannot prove it was enabled.
+        states[key] = "disabled" if disabled or len(name) != 1 or states[key] != "missing" else "enabled"
+print(*states.values())
+PY
+)" || verification_failed 50 'ERROR: Plugin inventory could not be verified.'
+read -r via_status floodgate_status geyser_status updater_status <<<"$inventory"
+network_backend=no
 if [[ ${JV_NETWORK_MEMBER:-no} == yes && ${MINECRAFT_SERVER_TYPE-paper} =~ ^(paper|purpur|pufferfish|leaf)$ ]]; then
-    [[ ${plugins,,} == *floodgate* && ${plugins,,} != *§cfloodgate* ]] || { echo 'ERROR: Network Floodgate could not be verified.' >&2; exit 1; }
-    [[ ${plugins,,} != *geyser* ]] || { echo 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.' >&2; exit 1; }
+    [[ $floodgate_status == enabled ]] || verification_failed 50 'ERROR: Network Floodgate could not be verified.'
+    network_backend=yes
+fi
+if [[ ${BEDROCK_ENABLED} == yes || -z ${JV_INSTANCE_ID:-} ]] || ! jq -e '.runtime.omit_viaversion == true' "/etc/justvoxel/instances/${JV_INSTANCE_ID}/config.json" >/dev/null 2>&1; then
+    [[ $via_status == enabled ]] || verification_failed 50 'ERROR: ViaVersion could not be verified.'
+fi
+if [[ $network_backend == yes ]]; then
+    [[ $geyser_status == missing ]] || verification_failed 50 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.'
+    # Block new installs without stranding recovery or preventing Disable.
+    if [[ $plugin_preflight == yes && $updater_status == enabled ]]; then
+        verification_failed 50 'ERROR: Disable GeyserUpdater before installing plugins on a Minecraft Network backend.'
+    fi
 elif [[ ${BEDROCK_ENABLED} == yes ]]; then
-    [[ ${plugins} == *Geyser* && ${plugins,,} == *floodgate* && ${plugins} != *§cGeyser* && ${plugins,,} != *§cfloodgate* ]] || { verification_failed 50 'ERROR: Cross-play plugins could not be verified.'; }
+    [[ $geyser_status == enabled && $floodgate_status == enabled ]] || verification_failed 50 'ERROR: Cross-play plugins could not be verified.'
     geyser="$(podman exec "${probe_container}" rcon-cli 'geyser version')" || verification_failed 50
     printf 'Geyser: %s\n' "${geyser}"
     [[ ${content_install} == yes || ( ${geyser} == *Geyser* && ${geyser,,} == *version* && ${geyser,,} != *'unknown command'* ) ]] || {
