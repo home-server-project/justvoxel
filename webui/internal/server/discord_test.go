@@ -28,7 +28,7 @@ func TestDiscordWorkspacePrimaryAdministratorBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		role, name string
 		allowed    bool
-	}{{"viewer", "Viewer", false}, {"operator", "Operator", false}, {"administrator", "other", false}, {"administrator", "voxel", true}} {
+	}{{"viewer", "Viewer", false}, {"operator", "Operator", false}, {"webui-admin", "son", true}, {"administrator", "other", true}, {"administrator", "voxel", true}} {
 		f := &discordTestAPI{filesTestAPI: filesTestAPI{role: tc.role, username: tc.name}}
 		a, err := New(f, Config{})
 		if err != nil {

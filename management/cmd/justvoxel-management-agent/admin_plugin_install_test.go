@@ -158,6 +158,10 @@ func newPluginInstallFixtureFor(t *testing.T, software, version string) *pluginI
 			t.Fatal("legacy global backup invoked")
 			return nil, errors.New("legacy backup")
 		case command == "/usr/libexec/justvoxel/mjust/verify-minecraft-stack":
+			if slices.Contains(args, "--plugin-preflight") {
+				// The injected startup and rollback faults occur after downtime.
+				return nil, nil
+			}
 			if f.mutateOnVerify {
 				if err := os.WriteFile(filepath.Join(f.data, "plugins", "root.jar"), []byte("changed manually"), 0600); err != nil {
 					t.Fatal(err)
@@ -736,7 +740,7 @@ func TestPluginInstallFinalPlayerCheck(t *testing.T) {
 				t.Fatalf("interruption not protected: %s", journal.Status)
 			}
 			for _, command := range f.commands {
-				if !strings.HasPrefix(command, "systemctl is-active") {
+				if !strings.HasPrefix(command, "systemctl is-active") && command != "/usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance jv-a1b2c3 --plugin-preflight 1.21.8" {
 					t.Fatalf("mutation before final player check: %s", command)
 				}
 			}
@@ -756,6 +760,10 @@ func TestPluginInstallSuccessAndOriginalServiceState(t *testing.T) {
 			assertPluginStaging(t, f, journal, false)
 			if journal.State != operationSucceeded || f.active != running || !f.backup {
 				t.Fatalf("state %s active %v: %s", journal.State, f.active, journal.Status)
+			}
+			preflight := slices.Index(f.commands, "/usr/libexec/justvoxel/mjust/verify-minecraft-stack --instance jv-a1b2c3 --plugin-preflight 1.21.8")
+			if (preflight >= 0) != running || running && preflight >= slices.Index(f.commands, "instance-backup create jv-a1b2c3") {
+				t.Fatalf("wrong live stack preflight order: %v", f.commands)
 			}
 			if running && (!slices.Contains(f.commands, "podman kill --signal SIGUSR1 minecraft-jv-a1b2c3") || !slices.Contains(f.commands, "systemctl --no-block stop -- minecraft-jv-a1b2c3.service")) {
 				t.Fatalf("missing selected-instance Java graceful shutdown: %v", f.commands)
@@ -2669,6 +2677,60 @@ func TestBlueMapEntitiesExactNonstandardRootReview(t *testing.T) {
 			}
 			if len(f.commands) != 0 {
 				t.Fatal("read-only artifact rejection mutated runtime")
+			}
+		})
+	}
+}
+
+func TestPluginNetworkUpdaterIdentities(t *testing.T) {
+	for _, tc := range []struct{ source, project, name, main, want string }{
+		{"Modrinth", "GOBGotbW", "", "", "GeyserUpdater"},
+		{"Modrinth", "VWyu13c2", "", "", "GeyserUpdater"},
+		{"Modrinth", "6tCGspl8", "", "", "GeyserAutoUpdater"},
+		{"", "jf0esW6T", "", "", "AutoUpdateGeyser"},
+		{"Hangar", "123", "autoupdategeyser", "", "AutoUpdateGeyser"},
+		{"CurseForge", "456", "GeyserAutoUpdater", "", "GeyserAutoUpdater"},
+		{"Hangar", "123", "GeyserUpdater", "", "GeyserUpdater"},
+		{"Modrinth", "other", "Other", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin", "GeyserUpdater"},
+		{"Hangar", "123", "Other", "com.projectg.geyserupdater.spigot.SpigotUpdater", "GeyserUpdater"},
+		{"CurseForge", "456", "Other", "spigot.AutoUpdateGeyser", "AutoUpdateGeyser"},
+		{"Hangar", "6tCGspl8", "", "", ""},
+		{"Modrinth", "6tCGspL8", "", "", ""},
+		{"Modrinth", "other", "GeyserUpdaterTools", "example.GeyserUpdater", ""},
+		{"CurseForge", "456", "GeyserAutoUpdaterAPI", "spigot.AutoUpdateGeyserAPI", ""},
+		{"Hangar", "123", "FloodgateExtras", "example.FloodgateExtras", ""},
+	} {
+		if got := networkUpdaterName(tc.source, tc.project, tc.name, tc.main); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}
+
+func enrollPluginTestServer(t *testing.T, id string) {
+	t.Helper()
+	record, err := instanceRuntimes.readRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.NetworkMember = true
+	dir, _, _ := instanceRuntimes.paths(id)
+	if err := instanceRuntimes.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPluginNetworkUpdaterReview(t *testing.T) {
+	for _, name := range []string{"GeyserUpdater", "GeyserAutoUpdater", "AutoUpdateGeyser"} {
+		t.Run(name, func(t *testing.T) {
+			f := newPluginInstallFixture(t)
+			f.addJar(t, "root", "release", "root.jar", name, "example.Updater")
+			plan := f.plan(t)
+			if err := reviewRootPluginArtifact(context.Background(), plan); err != nil {
+				t.Fatal("standalone updater was blocked", err)
+			}
+			enrollPluginTestServer(t, plan.Server.InstanceID)
+			if err := reviewRootPluginArtifact(context.Background(), plan); err == nil || !strings.Contains(err.Error(), name+" conflicts with Minecraft Network") {
+				t.Fatal("Network updater review", err)
 			}
 		})
 	}

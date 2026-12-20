@@ -15,7 +15,7 @@ func (a *App) registerDiscordRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/discord", a.discordAdmin)
 }
 func (a *App) discordAdmin(w http.ResponseWriter, r *http.Request) {
-	session, _, ok := a.fileBrowserIdentity(w, r)
+	session, _, ok := a.administratorIdentity(w, r)
 	if !ok {
 		return
 	}

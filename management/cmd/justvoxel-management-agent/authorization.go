@@ -74,3 +74,18 @@ func (s *server) requirePrimaryAdministrator(w http.ResponseWriter, r *http.Requ
 	}
 	return sess, true
 }
+
+// Human WebUI administrator sessions (primary voxel or secondary WebUI administrator)
+// may manage AI & API Connections, OAuth consent, Telegram, and Discord; external API,
+// bot, and local-root principals remain excluded.
+func (s *server) requireHumanAdministrator(w http.ResponseWriter, r *http.Request) (session, bool) {
+	sess, ok := s.requireAdministrator(w, r)
+	if !ok {
+		return session{}, false
+	}
+	if sess.ConnectionID != "" || (sess.AuthSource != authSourceSystem && sess.AuthSource != authSourceSeparate && sess.AuthSource != authSourceWebUI) {
+		writeError(w, http.StatusForbidden, "administrator WebUI session required")
+		return session{}, false
+	}
+	return sess, true
+}

@@ -372,6 +372,11 @@ func resolvePluginManagePlan(ctx context.Context, server pluginServerContext, pa
 	if action == "enable" && p.State != "disabled" || action == "disable" && p.State != "enabled" {
 		return p, errors.New("Plugin state does not allow the requested action")
 	}
+	if action == "enable" {
+		if err := checkNetworkUpdater(server, p.Entry.Source, p.Entry.ProjectID, p.Entry.PluginName, p.Entry.Main); err != nil {
+			return p, err
+		}
+	}
 	for _, parent := range p.Entry.RequiredBy {
 		// Orphan relationships may remain after removal of the parent.
 		for _, e := range manifest.Artifacts {

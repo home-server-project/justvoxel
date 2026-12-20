@@ -279,10 +279,8 @@ func TestDiscordAdministrationRequiresPrimaryHumanWebUISession(t *testing.T) {
 	for _, actor := range []session{
 		{Username: "viewer", Role: roleViewer, AuthSource: authSourceSeparate},
 		{Username: "operator", Role: roleOperator, AuthSource: authSourceSystem},
-		{Username: "other", Role: roleAdministrator, AuthSource: authSourceSystem},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceExternal},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceLocalRoot},
-		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceWebUI},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceSystem, ConnectionID: "api-principal"},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceSystem, MustChange: true},
 		telegramActor(456),
@@ -291,16 +289,19 @@ func TestDiscordAdministrationRequiresPrimaryHumanWebUISession(t *testing.T) {
 		for _, body := range []any{nil, map[string]any{"action": "credential", "token": discordTestToken}, map[string]any{"action": "verify"}, map[string]any{"action": "disconnect"}} {
 			rr := discordAdminRequest(s, actor, body)
 			if rr.Code != 401 && rr.Code != 403 {
-				t.Fatal("non-primary/non-human principal accepted", rr.Code, actor.AuthSource)
+				t.Fatal("non-administrator/non-human principal accepted", rr.Code, actor.AuthSource)
 			}
 		}
 	}
-	for _, source := range []authSource{authSourceSystem, authSourceSeparate} {
-		actor := administratorSession(time.Now())
-		actor.AuthSource = source
+	for _, actor := range []session{
+		{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceSystem},
+		{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceSeparate},
+		{Username: "other", Role: roleWebUIAdmin, AuthSource: authSourceWebUI},
+	} {
+		actor.Created, actor.LastSeen = time.Now(), time.Now()
 		rr := discordAdminRequest(s, actor, map[string]any{"action": "credential", "token": discordTestToken})
 		if rr.Code != 200 {
-			t.Fatal("primary human session rejected", source, rr.Code)
+			t.Fatal("human administrator session rejected", actor.Username, actor.Role, actor.AuthSource, rr.Code)
 		}
 	}
 	// The real local root socket path also must not configure Discord.

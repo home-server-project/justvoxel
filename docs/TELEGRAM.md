@@ -24,7 +24,7 @@ backend state.
 
 Create a dedicated bot using Telegram's BotFather. Do not run another polling
 app or webhook with the same bot. Sign in as the primary `voxel` administrator
-and open **Control Center → AI & API Connections → Add → Telegram**.
+or a secondary WebUI administrator (`webui-admin`) and open **Control Center → AI & API Connections → Add → Telegram**.
 
 1. Enter **Bot Token**.
 2. Choose **Save**. JustVoxel automatically verifies the bot identity and checks
@@ -57,7 +57,7 @@ are never authority. Telegram private-chat user IDs are the identities used for
 all requests and notifications. Groups and mismatched/forwarded button users are
 rejected. Unapproved users are silently ignored. Only an exact active, unexpired,
 unclaimed pairing challenge receives the acknowledgement that the request was
-received and still requires primary-administrator approval in JustVoxel.
+received and still requires administrator approval in JustVoxel.
 
 Tokens are stored in the existing root-owned private WebUI SQLite database,
 whose directory is mode 0700 and database is mode 0600. The token input is cleared
@@ -188,7 +188,7 @@ unconfirmed; review appliance status rather than blindly retrying it. Existing
 operation locks, fingerprints and recovery evidence remain authoritative.
 
 If Telegram-only settings become unreadable, **Disconnect** remains available to
-the authenticated primary administrator. It removes only Telegram credentials
+an authenticated human administrator. It removes only Telegram credentials
 and approvals; it does not edit appliance operation journals. Factory Reset
 revocation also removes malformed Telegram-only settings without trusting them,
 so they cannot permanently block reset recovery.

@@ -180,10 +180,26 @@ func TestTelegramPairChallengeExpiresAndIsNotRedisplayed(t *testing.T) {
 }
 func TestTelegramAdministrationRejectsNonHumanAndNonPrimaryPrincipals(t *testing.T) {
 	s := telegramTestServer(t)
-	for _, actor := range []session{{Username: "viewer", Role: roleViewer, AuthSource: authSourceWebUI}, {Username: "other", Role: roleAdministrator, AuthSource: authSourceSystem}, {Username: "voxel", Role: roleAdministrator, AuthSource: authSourceExternal}, {Username: "voxel", Role: roleAdministrator, AuthSource: authSourceLocalRoot}, telegramActor(456)} {
+	for _, actor := range []session{
+		{Username: "viewer", Role: roleViewer, AuthSource: authSourceWebUI},
+		{Username: "operator", Role: roleOperator, AuthSource: authSourceWebUI},
+		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceExternal},
+		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceLocalRoot},
+		telegramActor(456),
+	} {
 		rr := telegramAdminRequest(s, actor, map[string]any{"action": "pair"})
 		if rr.Code == 200 {
-			t.Fatal("non-primary/human admin accepted", actor)
+			t.Fatal("non-administrator/non-human principal accepted", actor)
+		}
+	}
+	for _, actor := range []session{
+		{Username: "son", Role: roleWebUIAdmin, AuthSource: authSourceWebUI},
+		{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceSystem},
+		{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceSeparate},
+	} {
+		rr := telegramAdminRequest(s, actor, nil)
+		if rr.Code != 200 {
+			t.Fatal("human administrator rejected", actor, rr.Code)
 		}
 	}
 }

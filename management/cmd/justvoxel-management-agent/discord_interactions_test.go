@@ -308,6 +308,45 @@ func TestDiscordSelectBoundAndSafePresentation(t *testing.T) {
 		t.Fatal("unsafe mentions")
 	}
 }
+func TestDiscordAdminApprovalPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		actor session
+		want  int
+	}{
+		{"secondary WebUI admin", session{Username: "other", Role: roleWebUIAdmin, AuthSource: authSourceWebUI}, 200},
+		{"operator", session{Username: "operator", Role: roleOperator, AuthSource: authSourceWebUI}, 403},
+		{"viewer", session{Username: "viewer", Role: roleViewer, AuthSource: authSourceWebUI}, 403},
+		{"Discord bot", session{Username: "discord:777", Role: roleAdministrator, AuthSource: authSourceDiscord}, 403},
+		{"Telegram bot", session{Username: "telegram:777", Role: roleAdministrator, AuthSource: authSourceTelegram}, 403},
+		{"external API", session{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceExternal}, 403},
+		{"connected API", session{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceSystem, ConnectionID: "external"}, 403},
+		{"local root", session{Username: systemAdminUsername, Role: roleAdministrator, AuthSource: authSourceLocalRoot}, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rt, v := discordBoundFixture(t)
+			discordHandleTest(t, s, rt, v, "777", "request", "")
+			actor := tc.actor
+			actor.Created, actor.LastSeen = time.Now(), time.Now()
+			rr := discordAdminRequest(s, actor, map[string]any{"action": "admin_approve", "user_id": "777"})
+			if rr.Code != tc.want {
+				t.Fatalf("approval returned %d, want %d", rr.Code, tc.want)
+			}
+			current, err := s.store.discordRead()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 200 {
+				if !current.administrator("777") || len(current.Pending) != 0 {
+					t.Fatal("approval did not move the pending user to administrators")
+				}
+			} else if len(current.Administrators) != 0 || len(current.Pending) != 1 || current.Pending[0].UserID != "777" {
+				t.Fatal("denied approval changed the pending request or administrators")
+			}
+		})
+	}
+}
+
 func TestDiscordAdminRequestsAndPrimaryApproval(t *testing.T) {
 	s, rt, v := discordBoundFixture(t)
 	for index := 0; index < 2; index++ {
@@ -323,17 +362,6 @@ func TestDiscordAdminRequestsAndPrimaryApproval(t *testing.T) {
 	actor := administratorSession(time.Now())
 	if rr := discordAdminRequest(s, actor, map[string]any{"action": "admin_approve", "user_id": "777", "name": "Forged"}); rr.Code != 400 {
 		t.Fatal("browser metadata trusted")
-	}
-	other := administratorSession(time.Now())
-	other.Username = "other"
-	discordSession := administratorSession(time.Now())
-	discordSession.AuthSource = authSourceDiscord
-	external := administratorSession(time.Now())
-	external.ConnectionID = "external"
-	for _, identity := range []session{other, discordSession, external} {
-		if rr := discordAdminRequest(s, identity, map[string]any{"action": "admin_approve", "user_id": "777"}); rr.Code != 403 {
-			t.Fatal("nonprimary approval", rr.Code)
-		}
 	}
 	for _, action := range []string{"admin_reject", "admin_approve", "admin_remove"} {
 		if action == "admin_approve" {

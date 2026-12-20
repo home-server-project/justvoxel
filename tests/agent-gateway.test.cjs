@@ -31,8 +31,9 @@ class Node {
   setAttribute(name, value) { this[name] = value; }
 }
 
-test('workspace reuses movable workspace infrastructure and primary-only Control Center tile', () => {
-  assert.match(header, /data-primary-admin-only data-agent-gateway-open/);
+test('workspace reuses movable workspace infrastructure and admin-only Control Center tile', () => {
+  assert.match(header, /class="control-tile nav-admin-only" type="button" data-agent-gateway-open/);
+  assert.doesNotMatch(header, /data-primary-admin-only data-agent-gateway-open/);
   assert.match(header, /class="workspace-window system-workspace-dialog" data-workspace-window="agent-gateway"/);
   const setup = js.match(/^  const workspace = setupWorkspaceWindow\(dialog, .*$/m);
   assert.ok(setup, 'uses the existing workspace');
@@ -53,8 +54,8 @@ test('workspace reuses movable workspace infrastructure and primary-only Control
   onClose();
   assert.equal(calls.at(-1), 'reset');
   assert.match(js, /if \(!primary\(\)\) return;/);
-  assert.match(transport, /a\.fileBrowserIdentity\(w,\s*r\)/);
-  assert.match(backend, /s\.requirePrimaryAdministrator\(w,\s*r\)/);
+  assert.match(transport, /a\.administratorIdentity\(w,\s*r\)/);
+  assert.match(backend, /s\.requireHumanAdministrator\(w,\s*r\)/);
   assert.doesNotMatch(js, /\.style\.|<style|insertRule|cssText/);
 });
 

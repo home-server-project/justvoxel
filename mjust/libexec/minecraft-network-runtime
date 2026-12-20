@@ -2596,7 +2596,31 @@ def publish_backend_profile(profile,root,uid,gid,record,state):
     patches = {'patches':[{'file':path,'ops':[{'$put':{'path':parent,'key':field,'value':{'enabled':True,'online-mode':True,'secret':secret}}}]}]}
     atomic(root+'/.justvoxel-network-patches.json',json.dumps(patches).encode(),uid,gid)
     atomic(root+'/plugins/floodgate/key.pem',base64.b64decode(state['floodgate_key'],validate=True),uid,gid)
-    atomic(root+'/plugins/floodgate/config.yml',b'key-file-name: key.pem\nusername-prefix: "."\nreplace-spaces: true\nconfig-version: 3\n',uid,gid)
+    # Floodgate reads these nested settings even when linking and metrics
+    # are disabled. Only Velocity sends player data to the backends.
+    atomic(root+'/plugins/floodgate/config.yml',b"""key-file-name: key.pem
+username-prefix: "."
+replace-spaces: true
+
+disconnect:
+  invalid-key: "Please connect through the official Geyser"
+  invalid-arguments-length: "Expected {} arguments, got {}. Is Geyser up-to-date?"
+
+player-link:
+  enabled: false
+  require-link: false
+  enable-own-linking: false
+  allowed: false
+  link-code-timeout: 300
+  type: sqlite
+  enable-global-linking: false
+
+metrics:
+  enabled: false
+  uuid: "00000000-0000-0000-0000-000000000000"
+
+config-version: 3
+""",uid,gid)
     artifacts = private_json(ROOT+'/artifacts.json')
     data = read(ROOT+'/artifacts/floodgate-spigot.jar',MAX_JAR)
     if hashlib.sha256(data).hexdigest() != artifacts['floodgate-spigot.jar']:

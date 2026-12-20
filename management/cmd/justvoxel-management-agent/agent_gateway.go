@@ -596,7 +596,7 @@ func (s *server) gatewayLogs(w http.ResponseWriter, r *http.Request) {
 	s.minecraftLogs(w, r.WithContext(context.WithValue(r.Context(), gatewayPrincipalKey{}, actor)))
 }
 func (s *server) gatewayAdmin(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.requirePrimaryAdministrator(w, r)
+	actor, ok := s.requireHumanAdministrator(w, r)
 	if !ok {
 		return
 	}

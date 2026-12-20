@@ -420,7 +420,23 @@ type pluginRuntimeVerificationError struct {
 	switchStatus int
 }
 
-func (*pluginRuntimeVerificationError) Error() string {
+func (e *pluginRuntimeVerificationError) Error() string {
+	// Only fixed verifier messages can enter a journal or a batch response.
+	// Arbitrary RCON output stays in the bounded, redacted diagnostic log.
+	output := strings.TrimSpace(e.output)
+	for _, reason := range []string{
+		"Network Floodgate could not be verified",
+		"Backend Geyser must be absent while enrolled in Minecraft Network",
+		"Disable GeyserUpdater before installing plugins on a Minecraft Network backend",
+		"Disable GeyserAutoUpdater before installing plugins on a Minecraft Network backend",
+		"Disable AutoUpdateGeyser before installing plugins on a Minecraft Network backend",
+		"ViaVersion could not be verified",
+		"Cross-play plugins could not be verified",
+	} {
+		if strings.HasSuffix(output, "ERROR: "+reason+".") {
+			return reason
+		}
+	}
 	return "Existing Minecraft stack verification failed"
 }
 

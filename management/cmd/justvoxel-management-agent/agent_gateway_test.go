@@ -445,14 +445,33 @@ func TestGatewayOpaqueSelectorsAndSanitization(t *testing.T) {
 	}
 }
 func TestGatewayPrimaryHumanAdministrationAndLevel4Confirmation(t *testing.T) {
-	s := surfaceTestServer(t, roleAdministrator)
-	// A normal Administrator (tester) is not primary.
-	rr := httptest.NewRecorder()
-	s.gatewayAdmin(rr, surfaceRequest("GET", "/v1/admin/gateway", ""))
-	if rr.Code != 403 {
-		t.Fatal("non-primary administrator can manage connections")
+	// Human WebUI administrators (secondary webui-admin and primary administrator) may manage connections.
+	for _, role := range []principalRole{roleWebUIAdmin, roleAdministrator} {
+		s := surfaceTestServer(t, role)
+		rr := httptest.NewRecorder()
+		s.gatewayAdmin(rr, surfaceRequest("GET", "/v1/admin/gateway", ""))
+		if rr.Code != 200 {
+			t.Fatalf("human administrator role %s rejected: %d", role, rr.Code)
+		}
 	}
-	// External developer principals remain separate from primary human authority.
+	// Operators and viewers remain denied.
+	for _, role := range []principalRole{roleOperator, roleViewer} {
+		s := surfaceTestServer(t, role)
+		rr := httptest.NewRecorder()
+		s.gatewayAdmin(rr, surfaceRequest("GET", "/v1/admin/gateway", ""))
+		if rr.Code != 403 {
+			t.Fatalf("non-administrator role %s can manage connections: %d", role, rr.Code)
+		}
+	}
+	s := surfaceTestServer(t, roleAdministrator)
+	// Local root remains separate from human WebUI administrator sessions.
+	localRoot := httptest.NewRequest("GET", "/v1/admin/gateway", nil).WithContext(context.WithValue(context.Background(), peerUIDKey{}, uint32(0)))
+	rr := httptest.NewRecorder()
+	s.gatewayAdmin(rr, localRoot)
+	if rr.Code != 403 {
+		t.Fatal("local-root principal can manage connections")
+	}
+	// External developer principals remain separate from human administrator authority.
 	r := httptest.NewRequest("GET", "/v1/admin/gateway", nil).WithContext(context.WithValue(context.Background(), gatewayPrincipalKey{}, session{Username: systemAdminUsername, Role: roleAdministrator, ConnectionID: "external"}))
 	rr = httptest.NewRecorder()
 	s.gatewayAdmin(rr, r)

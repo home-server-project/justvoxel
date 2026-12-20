@@ -288,7 +288,7 @@ func TestGatewayBrowserAdministrationIsPrimaryOnlyAndCSRFProtected(t *testing.T)
 	for _, tc := range []struct {
 		role, name string
 		allowed    bool
-	}{{"viewer", "Viewer", false}, {"operator", "Operator", false}, {"administrator", "other", false}, {"administrator", "voxel", true}} {
+	}{{"viewer", "Viewer", false}, {"operator", "Operator", false}, {"webui-admin", "son", true}, {"administrator", "other", true}, {"administrator", "voxel", true}} {
 		a, f := newGatewayTestApp(t, 4)
 		f.role = tc.role
 		f.username = tc.name

@@ -16,13 +16,8 @@ func registerTelegramRoutes(mux *http.ServeMux, s *server) {
 	mux.HandleFunc("POST /v1/admin/telegram", s.telegramAdmin)
 }
 func (s *server) telegramAdmin(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.requirePrimaryAdministrator(w, r)
+	actor, ok := s.requireHumanAdministrator(w, r)
 	if !ok {
-		return
-	}
-	// Pairing and credentials require an authenticated human WebUI session.
-	if actor.AuthSource != authSourceSystem && actor.AuthSource != authSourceSeparate {
-		writeError(w, 403, "primary administrator WebUI session required")
 		return
 	}
 	s.telegramMu.Lock()

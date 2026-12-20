@@ -401,7 +401,7 @@ func (s *webUIStore) localOAuthExchange(origin string, p map[string]string) (loc
 }
 
 // Only the UID-restricted WebUI API can reach this endpoint. Browser approval
-// additionally requires the existing authoritative primary-administrator session.
+// additionally requires a human WebUI administrator session.
 func (s *server) gatewayLocalOAuth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var input localOAuthInput
@@ -421,12 +421,7 @@ func (s *server) gatewayLocalOAuth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if input.Action == "inspect" || input.Action == "decide" {
-		actor, ok := s.requirePrimaryAdministrator(w, r)
-		if !ok {
-			return
-		}
-		if actor.AuthSource != authSourceSystem && actor.AuthSource != authSourceSeparate {
-			writeError(w, 403, "primary human administrator session required")
+		if _, ok := s.requireHumanAdministrator(w, r); !ok {
 			return
 		}
 	}

@@ -6,7 +6,7 @@
   const workspaceOpen = () => dialog.open;
   const active = () => workspaceOpen() && !surface.hidden;
   const find = selector => dialog.querySelector(selector);
-  const primary = () => document.body.classList.contains('primary-administrator');
+  const primary = () => document.body.classList.contains('role-administrator');
   const token = find('[data-telegram-token]');
   const feedback = find('[data-telegram-feedback]');
   const challenge = find('[data-telegram-challenge]');
