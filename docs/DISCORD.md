@@ -1,7 +1,8 @@
 # Discord connection
 
-The primary WebUI administrator opens **AI & API Connections → Add → Discord**
-to configure a dedicated bot. The compact settings surface has **Bot Token**,
+The primary `voxel` administrator and users with the `webui-admin` role can
+configure a dedicated bot in **AI & API Connections → Add → Discord**.
+The compact settings surface has **Bot Token**,
 **Discord server**, and **Access** lanes. Save the token to verify it automatically.
 **Retry** is available after failed verification; check the token and connection
 before trying again. **Replace token** opens an empty password field; **Cancel**
@@ -36,8 +37,9 @@ exist, the select shows the first 25 sorted by friendly name and instance ID;
 additional servers remain available in JustVoxel WebUI.
 
 Any bound-server member has read-only access. **Request admin access** records a
-pending request. In the existing Discord connection surface, the primary WebUI
-administrator can approve or reject requests and remove approved administrators.
+pending request. In Discord settings, either the primary `voxel` administrator
+or a secondary WebUI administrator can approve or reject requests and remove
+approved Discord administrators. These actions require a human WebUI session.
 Requests and approved administrators update automatically while Discord settings
 are open. After approval, JustVoxel attempts to refresh the existing ephemeral
 Discord response with the administrator panel when that response is still valid.
@@ -92,8 +94,8 @@ JustVoxel Discord administrators can also request Minecraft access for themselve
 
 Discord membership, Minecraft whitelist access, and JustVoxel administration are
 separate. Submitting a community request does **not** automatically whitelist the
-player or grant JustVoxel administration. **Request admin access** remains the
-separate primary WebUI administrator approval workflow described above.
+player or grant JustVoxel administration. **Request admin access** follows
+the separate WebUI approval process described above.
 
 Java entry asks for **Minecraft Java username**. Surrounding whitespace is trimmed;
 the username must contain 1–16 ASCII letters, numbers, or underscores. This checks
