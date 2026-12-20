@@ -2682,31 +2682,56 @@ func TestBlueMapEntitiesExactNonstandardRootReview(t *testing.T) {
 	}
 }
 
-func TestPluginNetworkUpdaterReview(t *testing.T) {
-	f := newPluginInstallFixture(t)
-	f.addJar(t, "root", "release", "root.jar", "GeyserUpdater", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin")
-	plan := f.plan(t)
-	if err := reviewRootPluginArtifact(context.Background(), plan); err != nil {
-		t.Fatal("standalone updater was blocked", err)
+func TestPluginNetworkUpdaterIdentities(t *testing.T) {
+	for _, tc := range []struct{ source, project, name, main, want string }{
+		{"Modrinth", "GOBGotbW", "", "", "GeyserUpdater"},
+		{"Modrinth", "VWyu13c2", "", "", "GeyserUpdater"},
+		{"Modrinth", "6tCGspl8", "", "", "GeyserAutoUpdater"},
+		{"", "jf0esW6T", "", "", "AutoUpdateGeyser"},
+		{"Hangar", "123", "autoupdategeyser", "", "AutoUpdateGeyser"},
+		{"CurseForge", "456", "GeyserAutoUpdater", "", "GeyserAutoUpdater"},
+		{"Hangar", "123", "GeyserUpdater", "", "GeyserUpdater"},
+		{"Modrinth", "other", "Other", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin", "GeyserUpdater"},
+		{"Hangar", "123", "Other", "com.projectg.geyserupdater.spigot.SpigotUpdater", "GeyserUpdater"},
+		{"CurseForge", "456", "Other", "spigot.AutoUpdateGeyser", "AutoUpdateGeyser"},
+		{"Hangar", "6tCGspl8", "", "", ""},
+		{"Modrinth", "6tCGspL8", "", "", ""},
+		{"Modrinth", "other", "GeyserUpdaterTools", "example.GeyserUpdater", ""},
+		{"CurseForge", "456", "GeyserAutoUpdaterAPI", "spigot.AutoUpdateGeyserAPI", ""},
+		{"Hangar", "123", "FloodgateExtras", "example.FloodgateExtras", ""},
+	} {
+		if got := networkUpdaterName(tc.source, tc.project, tc.name, tc.main); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
 	}
-	record, err := instanceRuntimes.readRecord(plan.Server.InstanceID)
+}
+
+func enrollPluginTestServer(t *testing.T, id string) {
+	t.Helper()
+	record, err := instanceRuntimes.readRecord(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	record.NetworkMember = true
-	dir, _, _ := instanceRuntimes.paths(plan.Server.InstanceID)
+	dir, _, _ := instanceRuntimes.paths(id)
 	if err := instanceRuntimes.writeJSON(filepath.Join(dir, "config.json"), record, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := reviewRootPluginArtifact(context.Background(), plan); err == nil || !strings.Contains(err.Error(), "GeyserUpdater") {
-		t.Fatal("Network accepted updater", err)
-	}
-	for _, input := range [][3]string{{"GOBGotbW", "Other", "example.Other"}, {"other", "GeyserUpdater", "example.Other"}, {"other", "Other", "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin"}} {
-		if err := checkNetworkUpdater(plan.Server, "Modrinth", input[0], input[1], input[2]); err == nil || !strings.Contains(err.Error(), "GeyserUpdater") {
-			t.Fatal(input, err)
-		}
-	}
-	if err := checkNetworkUpdater(plan.Server, "Modrinth", "other", "GeyserUpdaterTools", "example.Other"); err != nil {
-		t.Fatal("substring rejected", err)
+}
+
+func TestPluginNetworkUpdaterReview(t *testing.T) {
+	for _, name := range []string{"GeyserUpdater", "GeyserAutoUpdater", "AutoUpdateGeyser"} {
+		t.Run(name, func(t *testing.T) {
+			f := newPluginInstallFixture(t)
+			f.addJar(t, "root", "release", "root.jar", name, "example.Updater")
+			plan := f.plan(t)
+			if err := reviewRootPluginArtifact(context.Background(), plan); err != nil {
+				t.Fatal("standalone updater was blocked", err)
+			}
+			enrollPluginTestServer(t, plan.Server.InstanceID)
+			if err := reviewRootPluginArtifact(context.Background(), plan); err == nil || !strings.Contains(err.Error(), name+" conflicts with Minecraft Network") {
+				t.Fatal("Network updater review", err)
+			}
+		})
 	}
 }

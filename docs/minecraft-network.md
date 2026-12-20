@@ -395,11 +395,20 @@ and checksum mismatches fail closed.
 Paper-family Floodgate uses shared private identity material on the proxy and backend plugins.
 Paper-family backend Geyser binaries are suspended while enrolled. JustVoxel
 writes the backend Floodgate configuration at startup with account linking
-and metrics disabled. Velocity handles forwarding. On enrolled servers, Plugins
-blocks installing or enabling GeyserUpdater because it can recreate the
-standalone Geyser JAR. If it is already active, disable it in **Plugins & Mods**
-before installing more plugins. Disable and Remove remain available for managed
-entries. Standalone servers keep their own settings.
+and metrics disabled. Velocity handles forwarding.
+
+On enrolled backends, **Plugins & Mods** blocks installation and activation of
+these known updaters because they can replace, recreate or stage updates to
+Geyser or Floodgate outside JustVoxel.
+
+- [Geyser and Floodgate auto uploader](https://modrinth.com/plugin/GOBGotbW) and [GeyserUpdater](https://modrinth.com/plugin/VWyu13c2) both use the name GeyserUpdater.
+- [Geyser Auto Updater](https://modrinth.com/plugin/6tCGspl8) stages updates for an existing Geyser installation.
+- [AutoUpdateGeyser](https://modrinth.com/plugin/jf0esW6T) can download missing Geyser and Floodgate files.
+
+JustVoxel checks exact Modrinth project IDs and known plugin names or main
+classes across providers. If a recognized updater is active, disable it before
+installing more plugins. Disable and Remove remain available for managed
+entries. This check leaves recovery and standalone servers unchanged.
 
 Container-written configuration is
 regenerated from authoritative state before infrastructure startup, because

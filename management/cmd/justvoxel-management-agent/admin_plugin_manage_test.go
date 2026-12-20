@@ -269,6 +269,45 @@ func TestManagedPluginPlanStateAndOwnershipBoundaries(t *testing.T) {
 		})
 	}
 }
+func TestPluginNetworkUpdaterManage(t *testing.T) {
+	for _, state := range []string{"enabled", "disabled"} {
+		t.Run(state, func(t *testing.T) {
+			f := newPluginManageFixture(t, state)
+			server := f.managePlan(t, "remove").Server
+			manifest, raw, err := readPluginManifest(f.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the unrelated fixture JAR to exercise the provider ID alone.
+			const project = "6tCGspl8"
+			manifest.Artifacts[0].ProjectID = project
+			if _, err := commitPluginManifest(f.data, raw, manifest); err != nil {
+				t.Fatal(err)
+			}
+			plan := func(action string) error {
+				_, err := resolvePluginManagePlan(context.Background(), server, f.data, action, project)
+				return err
+			}
+			if state == "disabled" {
+				if err := plan("enable"); err != nil {
+					t.Fatal("standalone enable", err)
+				}
+			}
+			enrollPluginTestServer(t, server.InstanceID)
+			if state == "disabled" {
+				if err := plan("enable"); err == nil || !strings.Contains(err.Error(), "GeyserAutoUpdater conflicts") {
+					t.Fatal("Network enable", err)
+				}
+			} else if err := plan("disable"); err != nil {
+				t.Fatal("Network disable", err)
+			}
+			if err := plan("remove"); err != nil {
+				t.Fatal("Network remove", err)
+			}
+		})
+	}
+}
+
 func TestManagedPluginDependencySafety(t *testing.T) {
 	for _, parentState := range []string{"enabled", "disabled", "missing", "duplicate"} {
 		for _, action := range []string{"disable", "remove"} {

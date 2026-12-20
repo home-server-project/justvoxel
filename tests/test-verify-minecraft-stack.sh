@@ -504,13 +504,22 @@ network_fixture() {
         PLUGIN_RESPONSE="$1" bash "${fixture_dir}/verify" "${@:2}" 26.2
 }
 healthy=$'§x\e[36m\e[31mℹ \e[37mServer Plugins (4):\n\e[0mBukkit Plugins:\n\e[30m- \e[32mfloodgate\e[0m, \e[32mGeyserUpdater\e[0m, \e[32mViaBackwards\e[0m, \e[32mViaVersion\e[0m'
-network_fixture "$healthy"
-network_fixture "$healthy" --content-install
-if network_fixture "$healthy" --plugin-preflight 2>"${fixture_dir}/preflight-error"; then
-    echo 'Active updater accepted before Network installation' >&2; exit 1
+for updater in GeyserUpdater GeyserAutoUpdater AutoUpdateGeyser; do
+    response="${healthy/GeyserUpdater/$updater}"
+    network_fixture "$response"
+    network_fixture "$response" --content-install
+    if network_fixture "$response" --plugin-preflight 2>"${fixture_dir}/preflight-error"; then
+        echo "Active $updater accepted before Network installation" >&2; exit 1
+    fi
+    grep -Fq "Disable $updater before installing" "${fixture_dir}/preflight-error"
+    network_fixture "Plugins: floodgate, ViaVersion, §c${updater}§r" --plugin-preflight
+done
+network_fixture 'Plugins: §afloodgate§r, ViaVersion, ExampleGeyser, GeyserAutoUpdaterTools, AutoUpdateGeyserAPI' --plugin-preflight
+if network_fixture 'Plugins: floodgate, ViaVersion, AutoUpdateGeyser, §cGeyserUpdater§r' --plugin-preflight; then
+    echo 'Disabled updater masked an active updater' >&2; exit 1
 fi
-grep -Fq 'Disable GeyserUpdater' "${fixture_dir}/preflight-error"
-network_fixture 'Plugins: §afloodgate§r, ViaVersion, ExampleGeyser' --plugin-preflight
+JV_NETWORK_MEMBER=no BEDROCK_ENABLED=yes PLUGIN_RESPONSE='Plugins: Geyser-Spigot, floodgate, ViaVersion, GeyserAutoUpdater' \
+    bash "${fixture_dir}/verify" --plugin-preflight 26.2
 for invalid in \
     "${healthy/GeyserUpdater/Geyser}" "${healthy/GeyserUpdater/Geyser-Spigot}" \
     "${healthy/floodgate/floodgateTools}" "${healthy/ViaVersion/ViaVersionPlus}" \

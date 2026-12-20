@@ -428,6 +428,8 @@ func (e *pluginRuntimeVerificationError) Error() string {
 		"Network Floodgate could not be verified",
 		"Backend Geyser must be absent while enrolled in Minecraft Network",
 		"Disable GeyserUpdater before installing plugins on a Minecraft Network backend",
+		"Disable GeyserAutoUpdater before installing plugins on a Minecraft Network backend",
+		"Disable AutoUpdateGeyser before installing plugins on a Minecraft Network backend",
 		"ViaVersion could not be verified",
 		"Cross-play plugins could not be verified",
 	} {

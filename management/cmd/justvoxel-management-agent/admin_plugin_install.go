@@ -635,14 +635,31 @@ const pluginBlueMapReviewRejection = "BlueMap native add-on belongs in Plugins -
 
 const pluginDirectReviewRejection = "This release is not a direct Paper/Bukkit plugin and cannot be installed into the plugins directory."
 
+// Match provider-qualified project IDs and exact JAR descriptors independently.
+// Keep the runtime names in verify-minecraft-stack in sync. Never infer an
+// updater from a filename, display title or a reference to Geyser.
+func networkUpdaterName(source, project, name, main string) string {
+	id := pluginIdentity(source, project)
+	switch {
+	case id == "Modrinth:GOBGotbW", id == "Modrinth:VWyu13c2", strings.EqualFold(name, "GeyserUpdater"),
+		main == "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin", main == "com.projectg.geyserupdater.spigot.SpigotUpdater":
+		return "GeyserUpdater"
+	case id == "Modrinth:6tCGspl8", strings.EqualFold(name, "GeyserAutoUpdater"):
+		return "GeyserAutoUpdater"
+	case id == "Modrinth:jf0esW6T", strings.EqualFold(name, "AutoUpdateGeyser"), main == "spigot.AutoUpdateGeyser":
+		return "AutoUpdateGeyser"
+	default:
+		return ""
+	}
+}
+
 // Check the selected record, never a browser flag or a cached batch report.
-// Match the known Modrinth project and verified JAR descriptors independently.
 func checkNetworkUpdater(server pluginServerContext, source, project, name, main string) error {
 	if javaServerContentKind(server.ServerType) != "plugins" {
 		return nil
 	}
-	if pluginIdentity(source, project) != "Modrinth:GOBGotbW" && !strings.EqualFold(name, "GeyserUpdater") &&
-		main != "org.geyserupdater.spigot.SpigotGeyserUpdaterPlugin" {
+	updater := networkUpdaterName(source, project, name, main)
+	if updater == "" {
 		return nil
 	}
 	record, err := instanceRuntimes.readRecord(server.InstanceID)
@@ -650,7 +667,7 @@ func checkNetworkUpdater(server pluginServerContext, source, project, name, main
 		return batchSafety(errors.New("Minecraft Network membership could not be verified"))
 	}
 	if record.NetworkMember {
-		return errors.New("GeyserUpdater conflicts with Minecraft Network. JustVoxel manages Geyser and Floodgate for this server")
+		return errors.New(updater + " conflicts with Minecraft Network. JustVoxel manages Geyser and Floodgate for this server")
 	}
 	return nil
 }

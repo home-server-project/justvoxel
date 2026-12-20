@@ -368,7 +368,11 @@ if len(response) > 65536:
     raise SystemExit(1)
 
 decoration = re.compile(r"(§[0-9a-fk-orx]|\x1b\[[0-9;]*m)", re.I)
-states = dict.fromkeys(("viaversion", "floodgate", "geyser", "geyserupdater"), "missing")
+states = dict.fromkeys(("viaversion", "floodgate", "geyser"), "missing")
+# Only fixed labels may leave the parser. Track each updater independently
+# so a disabled entry cannot mask an active updater in the same list.
+updaters = {s.lower(): s for s in ("GeyserUpdater", "GeyserAutoUpdater", "AutoUpdateGeyser")}
+active_updater = "none"
 red = False
 for token in re.split(r"[\s,:]+", response):
     name = []
@@ -390,13 +394,15 @@ for token in re.split(r"[\s,:]+", response):
     key = "".join(name).lower().removeprefix("*")
     if key == "geyser-spigot":
         key = "geyser"
+    if key in updaters and not disabled and len(name) == 1:
+        active_updater = updaters[key]
     if key in states:
         # A colour change inside the name cannot prove it was enabled.
         states[key] = "disabled" if disabled or len(name) != 1 or states[key] != "missing" else "enabled"
-print(*states.values())
+print(*states.values(), active_updater)
 PY
 )" || verification_failed 50 'ERROR: Plugin inventory could not be verified.'
-read -r via_status floodgate_status geyser_status updater_status <<<"$inventory"
+read -r via_status floodgate_status geyser_status active_updater <<<"$inventory"
 network_backend=no
 if [[ ${JV_NETWORK_MEMBER:-no} == yes && ${MINECRAFT_SERVER_TYPE-paper} =~ ^(paper|purpur|pufferfish|leaf)$ ]]; then
     [[ $floodgate_status == enabled ]] || verification_failed 50 'ERROR: Network Floodgate could not be verified.'
@@ -408,8 +414,8 @@ fi
 if [[ $network_backend == yes ]]; then
     [[ $geyser_status == missing ]] || verification_failed 50 'ERROR: Backend Geyser must be absent while enrolled in Minecraft Network.'
     # Block new installs without stranding recovery or preventing Disable.
-    if [[ $plugin_preflight == yes && $updater_status == enabled ]]; then
-        verification_failed 50 'ERROR: Disable GeyserUpdater before installing plugins on a Minecraft Network backend.'
+    if [[ $plugin_preflight == yes && $active_updater != none ]]; then
+        verification_failed 50 "ERROR: Disable ${active_updater} before installing plugins on a Minecraft Network backend."
     fi
 elif [[ ${BEDROCK_ENABLED} == yes ]]; then
     [[ $geyser_status == enabled && $floodgate_status == enabled ]] || verification_failed 50 'ERROR: Cross-play plugins could not be verified.'
