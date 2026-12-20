@@ -37,6 +37,18 @@ func (a *App) fileBrowserIdentity(w http.ResponseWriter, r *http.Request) (strin
 	return session, identity, true
 }
 
+func (a *App) administratorIdentity(w http.ResponseWriter, r *http.Request) (string, api.SessionInfo, bool) {
+	session, identity, ok := a.systemMonitorIdentity(w, r)
+	if !ok {
+		return "", api.SessionInfo{}, false
+	}
+	if identity.MustChange || !isAdministratorLevel(identity.Role) {
+		http.Error(w, translate(requestLocale(r), "ui.031cc7a3ec82"), http.StatusForbidden)
+		return "", api.SessionInfo{}, false
+	}
+	return session, identity, true
+}
+
 func (a *App) fileBrowserStatus(w http.ResponseWriter, r *http.Request) {
 	session, _, ok := a.fileBrowserIdentity(w, r)
 	if !ok {

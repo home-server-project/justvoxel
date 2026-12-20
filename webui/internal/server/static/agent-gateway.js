@@ -75,7 +75,7 @@
   let pendingLevel4 = null;
   let busy = false;
   let generation = 0;
-  const primary = () => document.body.classList.contains('primary-administrator');
+  const primary = () => document.body.classList.contains('role-administrator');
   const message = (text = "", kind = "") => jvNotify(feedback, kind, text);
   const text = (tag, value) => { const element = document.createElement(tag); element.textContent = value; return element; };
   const send = async payload => {

@@ -252,7 +252,7 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, oauthContinuePath("/login", requestID), http.StatusSeeOther)
 		return
 	}
-	if identity.Username != "voxel" || identity.Role != "administrator" || (identity.AuthSource != "system" && identity.AuthSource != "separate") {
+	if !isAdministratorLevel(identity.Role) || (identity.AuthSource != "system" && identity.AuthSource != "separate" && identity.AuthSource != "webui") {
 		http.Error(w, ui(w, "ui.cb1aab59bcd0"), 403)
 		return
 	}

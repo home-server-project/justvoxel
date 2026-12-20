@@ -14,12 +14,8 @@ func registerDiscordRoutes(mux *http.ServeMux, s *server) {
 
 func (s *server) discordAdmin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	actor, ok := s.requirePrimaryAdministrator(w, r)
+	actor, ok := s.requireHumanAdministrator(w, r)
 	if !ok {
-		return
-	}
-	if actor.AuthSource != authSourceSystem && actor.AuthSource != authSourceSeparate {
-		writeError(w, 403, "primary administrator WebUI session required")
 		return
 	}
 	var input struct {

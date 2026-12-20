@@ -18,7 +18,7 @@ func (a *App) registerTelegramRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/telegram", a.telegramAdmin)
 }
 func (a *App) telegramAdmin(w http.ResponseWriter, r *http.Request) {
-	session, _, ok := a.fileBrowserIdentity(w, r)
+	session, _, ok := a.administratorIdentity(w, r)
 	if !ok {
 		return
 	}

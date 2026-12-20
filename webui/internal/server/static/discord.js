@@ -6,7 +6,7 @@
   const find = selector => dialog.querySelector(selector);
   const workspaceOpen = () => dialog.open;
   const active = () => workspaceOpen() && !surface.hidden;
-  const primary = () => document.body.classList.contains('primary-administrator');
+  const primary = () => document.body.classList.contains('role-administrator');
   const token = find('[data-discord-token]');
   const feedback = find('[data-discord-feedback]');
   const gatewayFeedback = find('[data-gateway-feedback]');

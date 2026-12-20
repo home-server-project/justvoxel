@@ -231,14 +231,22 @@ func TestLocalOAuthPrimaryConsentAndResponses(t *testing.T) {
 	if !strings.Contains(rr.Header().Get("Content-Security-Policy"), "form-action 'self' https://app.example") {
 		t.Fatal("CSP blocks validated OAuth callback")
 	}
-	for _, role := range []string{"viewer", "operator", "administrator"} {
+	for _, role := range []string{"viewer", "operator"} {
 		f.role = role
 		f.username = "another-user"
 		rr = httptest.NewRecorder()
 		a.Handler().ServeHTTP(rr, localOAuthWebRequest("GET", "/oauth/authorize?request="+testOAuthRequest, "", true))
 		if rr.Code != 403 {
-			t.Fatal("nonprimary consent accepted")
+			t.Fatal("non-administrator consent accepted")
 		}
+	}
+	f.role = "webui-admin"
+	f.username = "another-user"
+	f.source = "webui"
+	rr = httptest.NewRecorder()
+	a.Handler().ServeHTTP(rr, localOAuthWebRequest("GET", "/oauth/authorize?request="+testOAuthRequest, "", true))
+	if rr.Code != 200 {
+		t.Fatalf("webui-admin consent rejected: %d", rr.Code)
 	}
 	f.role = "administrator"
 	f.username = "voxel"

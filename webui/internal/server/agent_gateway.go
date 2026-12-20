@@ -279,7 +279,7 @@ func (a *App) gatewayResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	}).ServeHTTP(w, r)
 }
 func (a *App) gatewayAdmin(w http.ResponseWriter, r *http.Request) {
-	session, _, ok := a.fileBrowserIdentity(w, r)
+	session, _, ok := a.administratorIdentity(w, r)
 	if !ok {
 		return
 	}

@@ -384,6 +384,7 @@ func TestLocalOAuthConsentRequiresPrimaryHumanSession(t *testing.T) {
 	for _, actor := range []session{
 		{Username: "viewer", Role: roleViewer, AuthSource: authSourceWebUI},
 		{Username: "operator", Role: roleOperator, AuthSource: authSourceWebUI},
+		{Username: "webui-admin", Role: roleWebUIAdmin, AuthSource: authSourceWebUI},
 		{Username: "another-admin", Role: roleAdministrator, AuthSource: authSourceSystem},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceExternal},
 		{Username: "voxel", Role: roleAdministrator, AuthSource: authSourceLocalRoot},
@@ -398,7 +399,7 @@ func TestLocalOAuthConsentRequiresPrimaryHumanSession(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer browser-session")
 		rr := httptest.NewRecorder()
 		s.gatewayLocalOAuth(rr, r)
-		allowed := actor.Username == "voxel" && actor.AuthSource == authSourceSystem && !actor.MustChange
+		allowed := actor.Role.isAdministratorLevel() && (actor.AuthSource == authSourceSystem || actor.AuthSource == authSourceSeparate || actor.AuthSource == authSourceWebUI) && !actor.MustChange
 		if (rr.Code == 200) != allowed {
 			t.Fatalf("incorrect approval boundary for %s/%s: %d", actor.Username, actor.AuthSource, rr.Code)
 		}
