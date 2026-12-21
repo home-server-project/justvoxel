@@ -25,10 +25,12 @@ Boot the physical machine from the prepared USB drive in UEFI mode.
 
 As a starting point, plan for four CPU threads or vCPUs and 8 GiB of RAM. We recommend 12–16 GiB for additional headroom. These are general recommendations. A small world with a few players may run with 4 GiB of RAM, though smooth gameplay cannot be guaranteed. Consider the Minecraft edition, world size, active player count, plugins, mods, view distance, and how many servers will run at the same time.
 
-For both VM and HWS, the recommended starting point is 32 GiB or more of storage. SSD/NVMe storage is recommended.
+For both VM and HWS, we recommend at least 32 GiB of storage, preferably on an SSD or NVMe drive.
 
-- **VM** — Create an x86_64 UEFI VM with one blank virtual disk. Attach the ISO as its boot media. You can add a separate backup disk after installation.
-- **HWS** — Back up important files and disconnect non-target disks where practical. Preparing the USB drive erases its contents. Boot the machine from the USB in UEFI mode.
+- **VM** — Create an x86_64 virtual machine with UEFI firmware, allocate the desired storage, and attach the JustVoxel ISO as boot media.
+- **HWS** — Boot your physical server from the prepared JustVoxel USB drive in UEFI mode.
+
+The graphical installer allows you to select the installation disk and choose between automatic and manual partitioning. Additional disks can remain connected during installation.
 
 ## Run the installer
 
