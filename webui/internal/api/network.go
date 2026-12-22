@@ -275,15 +275,11 @@ type RemoteAccessChange struct {
 
 func (c *Client) ChangeRemoteAccess(ctx context.Context, session, provider, action string) (RemoteAccessChange, error) {
 	var out RemoteAccessChange
-	client := c
-	if provider == "nordvpn" {
-		copyClient := *c
-		transport := *c.http
-		transport.Timeout = 35 * time.Second
-		copyClient.http = &transport
-		client = &copyClient
-	}
-	err := client.do(ctx, http.MethodPost, "/v1/admin/network/remote-access/"+url.PathEscape(provider), session, map[string]string{"action": action}, &out)
+	copyClient := *c
+	transport := *c.http
+	transport.Timeout = 35 * time.Second
+	copyClient.http = &transport
+	err := copyClient.do(ctx, http.MethodPost, "/v1/admin/network/remote-access/"+url.PathEscape(provider), session, map[string]string{"action": action}, &out)
 	return out, err
 }
 

@@ -2058,6 +2058,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       if (sequence !== loadSequence) return;
       updatePlayitPopup();
       openActivatedDashboards();
+      reconcileRemoteLoginState();
       renderNetwork();
       jvNotify(state);
       if (selectedTab === "Router") refreshRouter();
@@ -2237,6 +2238,17 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     } finally { button.disabled = false; }
   };
 
+  const reconcileRemoteLoginState = () => {
+    if (remoteProviders.some((provider) => provider.id === "netbird" && provider.connected)) {
+      netbirdLoginURL = "";
+      providerProgress.delete("netbird");
+    }
+    if (remoteProviders.some((provider) => provider.id === "tailscale" && provider.connected)) {
+      tailscaleLoginURL = "";
+      providerProgress.delete("tailscale");
+    }
+  };
+
   const refreshRemoteAccess = async (isCurrent = () => true) => {
     if (selectedTab === "Remote Access") {
       const setup = await requestJSON("/api/network/remote-access/playit/setup");
@@ -2248,14 +2260,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     remoteProviders = (remote?.providers || []).filter((provider) => ["tailscale", "netbird", "playit", "nordvpn"].includes(provider.id));
     updatePlayitPopup();
     openActivatedDashboards();
-    if (remoteProviders.some((provider) => provider.id === "netbird" && provider.connected)) {
-      netbirdLoginURL = "";
-      providerProgress.delete("netbird");
-    }
-    if (remoteProviders.some((provider) => provider.id === "tailscale" && provider.connected)) {
-      tailscaleLoginURL = "";
-      providerProgress.delete("tailscale");
-    }
+    reconcileRemoteLoginState();
     renderNetwork();
   };
 
@@ -2264,12 +2269,15 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   const pollRemoteAccess = async () => {
     const sequence = ++remotePollSequence;
     const isCurrent = () => sequence === remotePollSequence && dialog.open && isAdministrator();
-    const deadline = Date.now() + (setupRunning() ? 610000 : (providerProgress.has("netbird") || providerProgress.has("tailscale")) ? 120000 : 20000);
+    const deadline = Date.now() + (setupRunning() ? 610000 : (providerProgress.has("netbird") || providerProgress.has("tailscale")) ? 185000 : 20000);
     try {
       while (isCurrent() && Date.now() < deadline &&
              (remoteProviders.some(providerTransitional) || setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale"))) {
         await new Promise((resolve) => setTimeout(resolve, setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale") ? 2000 : 750));
         if (!isCurrent()) return;
+        await refreshRemoteAccess(isCurrent);
+      }
+      if (isCurrent() && Date.now() >= deadline && (providerProgress.has("netbird") || providerProgress.has("tailscale"))) {
         await refreshRemoteAccess(isCurrent);
       }
       if (isCurrent()) {
@@ -2443,6 +2451,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
         });
       } else {
         if (id === "playit" && provider.dataset.action === "deactivate") closePlayitPopup();
+        if (id === "tailscale" && provider.dataset.action === "deactivate") tailscaleLoginURL = "";
+        if (id === "netbird" && provider.dataset.action === "deactivate") netbirdLoginURL = "";
         const action = provider.dataset.action;
         if (action === "activate" && providerDashboards[id]) {
           providerProgress.set(id, jvT("ui.e7785e94e602"));
@@ -2577,6 +2587,20 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   });
   closeButton?.addEventListener("click", () => workspace?.close());
   refreshButton?.addEventListener("click", loadNetwork);
+  const hasPendingRemoteObservation = () =>
+    Boolean(tailscaleLoginURL || netbirdLoginURL || providerProgress.has("tailscale") || providerProgress.has("netbird") || setupRunning());
+  const refreshPendingRemoteOnReturn = () => {
+    if (!dialog.open || selectedTab !== "Remote Access" || remoteBusy || !isAdministrator() || !hasPendingRemoteObservation()) return;
+    refreshRemoteAccess().then(() => {
+      if (dialog.open && selectedTab === "Remote Access" && !remoteBusy && hasPendingRemoteObservation()) {
+        void pollRemoteAccess();
+      }
+    }).catch(() => {});
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshPendingRemoteOnReturn();
+  });
+  window.addEventListener("focus", refreshPendingRemoteOnReturn);
 
   const params = new URLSearchParams(window.location.search);
   const routerDeepLink = window.location.pathname === "/" && [...params].length === 2 &&
