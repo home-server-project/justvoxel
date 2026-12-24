@@ -28,6 +28,7 @@ type networkAPI interface {
 func (a *App) registerNetworkWorkspaceRoutes(mux *http.ServeMux) {
 	a.registerRouterOSRoutes(mux)
 	mux.HandleFunc("GET /api/network", a.networkStatus)
+	mux.HandleFunc("POST /api/network/remote-access/playit/nethernet", a.networkPlayitNetherNet)
 	mux.HandleFunc("POST /api/network/remote-access/playit/relink", a.networkPlayitRelink)
 	mux.HandleFunc("GET /api/network/remote-access/playit/setup", a.networkPlayitSetup)
 	mux.HandleFunc("POST /api/network/remote-access/playit/setup", a.networkPlayitSetup)
@@ -609,6 +610,68 @@ func (a *App) networkNordLogin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeNetworkWebError(w, http.StatusServiceUnavailable, message)
+		return
+	}
+	writeNetworkWebJSON(w, http.StatusOK, result)
+}
+
+type networkPlayitNetherNetAPI interface {
+	PlayitNetherNet(context.Context, string, string, int, string) (api.PlayitNetherNetResult, error)
+}
+
+func (a *App) networkPlayitNetherNet(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16384)
+	if !a.validCSRF(r) {
+		writeNetworkWebError(w, http.StatusForbidden, "invalid CSRF token")
+		return
+	}
+	session, ok := a.networkAdministratorSession(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" || r.ParseForm() != nil {
+		writeNetworkWebError(w, http.StatusBadRequest, ui(w, "network.playit.nethernet.invalid_token"))
+		return
+	}
+	for key, values := range r.PostForm {
+		if (key != "csrf" && key != "action" && key != "port" && key != "token") || len(values) != 1 {
+			r.PostForm.Del("token")
+			r.Form.Del("token")
+			writeNetworkWebError(w, http.StatusBadRequest, ui(w, "network.playit.nethernet.invalid_token"))
+			return
+		}
+	}
+	action := r.PostForm.Get("action")
+	portText := r.PostForm.Get("port")
+	token := r.PostForm.Get("token")
+	r.PostForm.Del("token")
+	r.Form.Del("token")
+	if action != "save" && action != "clear" {
+		token = ""
+		writeNetworkWebError(w, http.StatusBadRequest, ui(w, "network.playit.nethernet.invalid_token"))
+		return
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1024 || port > 65535 {
+		token = ""
+		writeNetworkWebError(w, http.StatusBadRequest, ui(w, "network.playit.nethernet.invalid_port"))
+		return
+	}
+	if (action == "save" && !api.ValidPlayitNetherNetToken(token)) || (action == "clear" && token != "") {
+		token = ""
+		writeNetworkWebError(w, http.StatusBadRequest, ui(w, "network.playit.nethernet.invalid_token"))
+		return
+	}
+	client, ok := a.api.(networkPlayitNetherNetAPI)
+	if !ok {
+		token = ""
+		writeNetworkWebError(w, http.StatusServiceUnavailable, ui(w, "network.playit.nethernet.save_failed"))
+		return
+	}
+	result, err := client.PlayitNetherNet(r.Context(), session, action, port, token)
+	token = ""
+	if err != nil {
+		writeNetworkWebError(w, http.StatusServiceUnavailable, ui(w, "network.playit.nethernet.save_failed"))
 		return
 	}
 	writeNetworkWebJSON(w, http.StatusOK, result)

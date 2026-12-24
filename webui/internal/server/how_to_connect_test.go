@@ -293,6 +293,33 @@ func TestConnectionGuideCustomDomainIsClientPresentationOnly(t *testing.T) {
 		t.Fatalf("connection guide accepted a mutation: %d", response.Code)
 	}
 }
+func TestConnectionGuidePlayitNetherNetPort(t *testing.T) {
+	status := guideFixture()
+	status.Minecraft.Bedrock = true
+	provider := api.RemoteAccessProvider{
+		ID:             "playit",
+		Connected:      true,
+		ServiceActive:  true,
+		Summary:        "2 tunnels",
+		NetherNetPorts: []int{19139},
+		Tunnels: []api.PlayitTunnel{
+			{DisplayAddress: "java.playit.gg:40123", Destination: "127.0.0.1:25571"},
+			{DisplayAddress: "bedrock.playit.gg:50123", Destination: "127.0.0.1:19139"},
+		},
+	}
+	method := newConnectionGuide(status, api.RemoteAccessStatus{Providers: []api.RemoteAccessProvider{provider}}, "").Methods[4]
+	if !method.Available || len(method.Endpoints) != 2 {
+		t.Fatalf("%+v", method)
+	}
+	if method.Endpoints[1].Edition != "Bedrock" || method.Endpoints[1].Address != "bedrock.playit.gg" || method.Endpoints[1].Port != "19132" || method.Endpoints[1].JoinAddress != "bedrock.playit.gg:19132" {
+		t.Fatalf("expected NetherNet join port 19132, got %+v", method.Endpoints[1])
+	}
+	provider.NetherNetPorts = nil
+	method = newConnectionGuide(status, api.RemoteAccessStatus{Providers: []api.RemoteAccessProvider{provider}}, "").Methods[4]
+	if method.Endpoints[1].Port != "50123" || method.Endpoints[1].JoinAddress != "bedrock.playit.gg:50123" {
+		t.Fatalf("expected raw port 50123 without NetherNet token, got %+v", method.Endpoints[1])
+	}
+}
 func TestConnectionGuidePlayitMapping(t *testing.T) {
 	status := guideFixture()
 	status.Minecraft.Bedrock = true

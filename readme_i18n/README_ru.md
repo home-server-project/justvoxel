@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Общий вид центра управления JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Общий вид центра управления JustVoxel">
 </p>
+
+<details>
+  <summary><strong>📸 Удобное управление. — Настоящие снимки JustVoxel, от настройки до расширенного администрирования.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Рабочая область JustVoxel в стиле рабочего стола с Центром управления на фоне воксельного пейзажа" width="100%"></a><br><sub><strong>Центр управления</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Одиннадцать запущенных экземпляров сервера Minecraft с данными о памяти, игровыми портами и элементами управления запуском и остановкой" width="100%"></a><br><sub><strong>Серверы Minecraft</strong> — Независимые серверы в одной системе.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Область поиска плагинов и модов JustVoxel с фильтрами поставщиков и сведениями о совместимости" width="100%"></a><br><sub><strong>Плагины и моды</strong> — Просматривайте поддерживаемых поставщиков и совместимые выпуски.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Выбор простой или расширенной настройки при создании сервера Minecraft" width="100%"></a><br><sub><strong>Простая настройка</strong> — Начните с рекомендуемых настроек по умолчанию.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Мастер расширенной настройки Minecraft с вариантами серверного ПО" width="100%"></a><br><sub><strong>Расширенная настройка</strong> — Выберите ПО, ресурсы, хранилище и другие параметры.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Область миграции с поддерживаемыми вариантами преобразования серверного ПО" width="100%"></a><br><sub><strong>Миграция сервера</strong> — Проверьте совместимые варианты смены ПО и клонирования.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Перемещаемые окна хранилища, обновлений ОС и настройки сети Minecraft со скрытыми подробностями развёртывания" width="100%"></a><br><sub><strong>Система и сеть Minecraft</strong> — Управляйте хранилищем, обновлениями и участием в сети.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Поставщики удалённого доступа, интеграции обмена сообщениями и состояние системы со скрытыми подробностями развёртывания" width="100%"></a><br><sub><strong>Удалённый доступ и интеграции</strong> — Сеть, боты и состояние системы в одной рабочей области.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>На снимках показано демонстрационное развёртывание. Некоторые его подробности скрыты.</sub></p>
+</details>
 
 JustVoxel — специализированная платформа для самостоятельного размещения серверов Minecraft. Установите её на совместимый ПК, ноутбук, физический сервер, виртуальную машину или на хостинг, который позволяет использовать собственный образ ОС. После этого управлять Minecraft можно из браузера.
 

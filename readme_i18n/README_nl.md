@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Overzicht van het JustVoxel-beheercentrum"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Overzicht van het JustVoxel-beheercentrum">
 </p>
+
+<details>
+  <summary><strong>📸 Ontworpen voor eenvoudig beheer. — Echte schermafbeeldingen van JustVoxel, van installatie tot geavanceerd beheer.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Bureaubladachtige JustVoxel-werkruimte met het Bedieningscentrum tegen een voxellandschap" width="100%"></a><br><sub><strong>Bedieningscentrum</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Elf actieve Minecraft-serverinstanties met geheugengebruik, gamepoorten en bediening voor onder meer starten en stoppen" width="100%"></a><br><sub><strong>Minecraft-servers</strong> — Onafhankelijke servers op één systeem.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="JustVoxel-werkruimte voor het zoeken naar plug-ins en mods met filters voor aanbieders en compatibiliteitsinformatie" width="100%"></a><br><sub><strong>Plug-ins en mods</strong> — Blader door ondersteunde aanbieders en compatibele versies.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Keuze tussen eenvoudige en geavanceerde configuratie voor het maken van een Minecraft-server" width="100%"></a><br><sub><strong>Eenvoudige configuratie</strong> — Begin met de aanbevolen standaardinstellingen.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Geavanceerde configuratiewizard voor Minecraft met opties voor serversoftware" width="100%"></a><br><sub><strong>Geavanceerde configuratie</strong> — Kies software, bronnen, opslag en meer.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Migratiewerkruimte met ondersteunde conversies tussen soorten serversoftware" width="100%"></a><br><sub><strong>Servermigratie</strong> — Bekijk compatibele softwarewissels en kloonopties.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Verplaatsbare vensters voor opslag, systeemupdates en Minecraft-netwerkconfiguratie, met afgeschermde installatiedetails" width="100%"></a><br><sub><strong>Systeem en Minecraft-netwerk</strong> — Beheer opslag, updates en netwerklidmaatschap.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Aanbieders van toegang op afstand, berichtenintegraties en systeemstatus, met afgeschermde installatiedetails" width="100%"></a><br><sub><strong>Toegang op afstand en integraties</strong> — Netwerk, bots en systeemstatus in één werkruimte.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>De schermafbeeldingen tonen een demonstratie-installatie. Enkele installatiespecifieke details zijn afgeschermd.</sub></p>
+</details>
 
 JustVoxel is een appliance die speciaal is gemaakt om zelf Minecraft-servers te hosten. Installeer JustVoxel op een compatibele pc, laptop, fysieke server of virtuele machine, of bij een hostingdienst die een eigen image van het besturingssysteem toestaat. Daarna beheer je Minecraft vanuit je browser.
 

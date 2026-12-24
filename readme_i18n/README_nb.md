@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Oversikt over JustVoxels kontrollsenter"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Oversikt over JustVoxels kontrollsenter">
 </p>
+
+<details>
+  <summary><strong>📸 Utformet for enkel administrasjon. — Ekte skjermbilder av JustVoxel, fra oppsett til avansert administrasjon.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Skrivebordslignende arbeidsflate i JustVoxel med kontrollsenteret foran et voksellandskap" width="100%"></a><br><sub><strong>Kontrollsenter</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Elleve aktive Minecraft-serverinstanser med minne, spillporter og kontroller for blant annet start og stopp" width="100%"></a><br><sub><strong>Minecraft-servere</strong> — Uavhengige servere på ett system.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="JustVoxels arbeidsflate for å finne programtillegg og modder, med leverandørfiltre og kompatibilitetsinformasjon" width="100%"></a><br><sub><strong>Programtillegg og modder</strong> — Bla gjennom støttede leverandører og kompatible versjoner.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Valg mellom enkelt og avansert oppsett ved opprettelse av en Minecraft-server" width="100%"></a><br><sub><strong>Enkelt oppsett</strong> — Kom i gang med anbefalte standardinnstillinger.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Avansert oppsettsveiviser for Minecraft med valg av serverprogramvare" width="100%"></a><br><sub><strong>Avansert oppsett</strong> — Velg programvare, ressurser, lagring og mer.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Migreringsflate med støttede konverteringer av serverprogramvare" width="100%"></a><br><sub><strong>Servermigrering</strong> — Se hvilke programvarebytter og kloninger som støttes.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Flyttbare vinduer for lagring, systemoppdateringer og oppsett av Minecraft-nettverk med skjulte installasjonsdetaljer" width="100%"></a><br><sub><strong>System og Minecraft-nettverk</strong> — Administrer lagring, oppdateringer og nettverksmedlemskap.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Leverandører av fjerntilgang, meldingsintegrasjoner og systemtilstand med skjulte installasjonsdetaljer" width="100%"></a><br><sub><strong>Fjerntilgang og integrasjoner</strong> — Nettverk, boter og systemtilstand på samme arbeidsflate.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Skjermbildene viser en demoinstallasjon. Enkelte detaljer om installasjonen er skjult.</sub></p>
+</details>
 
 JustVoxel er et dedikert system for å drifte egne Minecraft-servere. Installer det på en kompatibel PC, bærbar maskin, fysisk server eller virtuell maskin, eller bruk en driftstjeneste som lar deg bruke din egen operativsystemavbildning. Deretter administrerer du Minecraft fra nettleseren.
 

@@ -23,9 +23,10 @@ if [[ ${recovery_only} == no ]]; then
     /usr/libexec/justvoxel/mjust/validate-instance-start-memory "${id}" || fail
 fi
 config="/etc/justvoxel/instances/${id}/config.json"
-readarray -t values < <(jq -er '[.storage.data_path, (.runtime.uid|tostring), (.runtime.gid|tostring), (.runtime.bedrock_enabled|tostring), .runtime.software, .runtime.version, (.runtime.loader_version // "")] | .[]' "${config}")
-[[ ${#values[@]} == 7 ]] || fail
-DATA_PATH=${values[0]} MINECRAFT_UID=${values[1]} MINECRAFT_GID=${values[2]}
+readarray -t values < <(jq -er '[.storage.data_path, (.runtime.uid|tostring), (.runtime.gid|tostring), (.runtime.bedrock_enabled|tostring), .runtime.software, .runtime.version, (.runtime.loader_version // ""), ((.runtime.bedrock_port // 0)|tostring)] | .[]' "${config}")
+[[ ${#values[@]} == 8 ]] || fail
+DATA_PATH=${values[0]} MINECRAFT_UID=${values[1]} MINECRAFT_GID=${values[2]} BEDROCK_PORT=${values[7]}
+[[ ${BEDROCK_PORT} =~ ^[0-9]+$ ]] || fail
 [[ ${DATA_PATH} == /*/minecraft-instances/"${id}"/data && -d ${DATA_PATH} && ! -L ${DATA_PATH} && $(realpath -e -- "${DATA_PATH}") == "${DATA_PATH}" ]] || fail
 [[ ${MINECRAFT_UID} =~ ^[1-9][0-9]*$ && ${MINECRAFT_GID} =~ ^[1-9][0-9]*$ && ! -L ${DATA_PATH}/plugins ]] || fail
 # Network mode has its own Floodgate-only backend preparation. Standalone
@@ -329,6 +330,15 @@ finally:
     if os.path.exists(temporary):
         os.unlink(temporary)
 PY
+
+if [[ ${platform_name} == Geyser-Spigot ]]; then
+    container_token_path="/data/plugins/${platform_name}/playit-nxs.token"
+else
+    container_token_path="/data/config/${platform_name}/playit-nxs.token"
+fi
+if [[ -x /usr/libexec/justvoxel/mjust/playit-nethernet-geyser.py ]]; then
+    /usr/libexec/justvoxel/mjust/playit-nethernet-geyser.py "${config_root}/${platform_name}" "${BEDROCK_PORT}" "${MINECRAFT_UID}" "${MINECRAFT_GID}" "${container_token_path}" || fail
+fi
 
 if [[ ${MINECRAFT_SERVER_TYPE} == fabric || ${MINECRAFT_SERVER_TYPE} == neoforge ]]; then
     if [[ ${reuse} == no ]]; then

@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Översikt över JustVoxels kontrollcenter"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Översikt över JustVoxels kontrollcenter">
 </p>
+
+<details>
+  <summary><strong>📸 Utformat för enkel administration. — Riktiga skärmbilder från JustVoxel, från konfigurering till avancerad administration.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Skrivbordslik arbetsyta i JustVoxel med kontrollcentret framför en bakgrundsbild av ett voxellandskap" width="100%"></a><br><sub><strong>Kontrollcenter</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Elva aktiva Minecraft-serverinstanser med minne, spelportar och styrning av start och stopp" width="100%"></a><br><sub><strong>Minecraft-servrar</strong> — Oberoende servrar på ett och samma system.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="JustVoxels vy för insticksprogram och moddar med leverantörsfilter och kompatibilitetsinformation" width="100%"></a><br><sub><strong>Insticksprogram och moddar</strong> — Bläddra bland leverantörer som stöds och kompatibla versioner.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Val mellan enkel och avancerad konfigurering när en Minecraft-server skapas" width="100%"></a><br><sub><strong>Enkel konfigurering</strong> — Kom igång med rekommenderade standardvärden.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Guiden för avancerad Minecraft-konfigurering med val av serverprogramvara" width="100%"></a><br><sub><strong>Avancerad konfigurering</strong> — Välj programvara, resurser, lagring och mer.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Migreringsvy med de konverteringar av serverprogramvara som stöds" width="100%"></a><br><sub><strong>Servermigrering</strong> — Granska kompatibla programvarubyten och kloningsalternativ.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Flyttbara fönster för lagring, systemuppdateringar och Minecraft-nätverkets inställningar med maskerade installationsdetaljer" width="100%"></a><br><sub><strong>System och Minecraft-nätverk</strong> — Hantera lagring, uppdateringar och nätverksmedlemskap.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Leverantörer av fjärråtkomst, meddelandeintegrationer och systemhälsa med maskerade installationsdetaljer" width="100%"></a><br><sub><strong>Fjärråtkomst och integrationer</strong> — Nätverk, botar och systemhälsa på samma arbetsyta.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Skärmbilderna visar en demoinstallation. Vissa installationsspecifika detaljer har maskerats.</sub></p>
+</details>
 
 JustVoxel är ett dedikerat system för att driva egna Minecraft-servrar. Du kan installera det på en kompatibel PC, bärbar dator, fysisk server eller virtuell maskin, eller hos en värdtjänst där du får använda en egen operativsystemsavbildning. Sedan hanterar du Minecraft i webbläsaren.
 

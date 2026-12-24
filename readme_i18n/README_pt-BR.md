@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Visão geral da Central de Controle do JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Visão geral da Central de Controle do JustVoxel">
 </p>
+
+<details>
+  <summary><strong>📸 Feito para facilitar o gerenciamento. — Capturas reais do JustVoxel, da configuração à administração avançada.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Área de trabalho do JustVoxel em estilo desktop, com a Central de Controle sobre um papel de parede de uma paisagem de voxels" width="100%"></a><br><sub><strong>Central de Controle</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Onze instâncias de servidor Minecraft em execução, com memória, portas de jogo e controles de execução" width="100%"></a><br><sub><strong>Servidores Minecraft</strong> — Servidores independentes em um único sistema.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Área de descoberta de plugins e mods do JustVoxel com filtros por provedor e informações de compatibilidade" width="100%"></a><br><sub><strong>Plugins e mods</strong> — Explore os provedores disponíveis e suas versões compatíveis.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Opções de configuração simples e avançada para criar um servidor Minecraft" width="100%"></a><br><sub><strong>Configuração simples</strong> — Comece com as configurações padrão recomendadas.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Assistente de configuração avançada do Minecraft mostrando opções de software de servidor" width="100%"></a><br><sub><strong>Configuração avançada</strong> — Escolha software, recursos, armazenamento e muito mais.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Área de migração com as opções de conversão de software de servidor compatíveis" width="100%"></a><br><sub><strong>Migração de servidor</strong> — Confira as trocas de software e clonagens compatíveis.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Janelas móveis para armazenamento, atualizações do sistema operacional e configuração da rede Minecraft, com detalhes da instalação ocultados" width="100%"></a><br><sub><strong>Sistema e rede Minecraft</strong> — Gerencie armazenamento, atualizações e participação na rede.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Provedores de acesso remoto, integrações de mensagens e integridade do sistema, com detalhes da instalação ocultados" width="100%"></a><br><sub><strong>Acesso remoto e integrações</strong> — Rede, bots e integridade do sistema no mesmo espaço.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>As capturas mostram uma instalação de demonstração. Alguns detalhes específicos dessa instalação foram ocultados.</sub></p>
+</details>
 
 O JustVoxel é um sistema dedicado para hospedar seus próprios servidores de Minecraft. Instale-o em um PC, notebook, servidor físico, máquina virtual ou serviço de hospedagem compatível que permita usar sua própria imagem de sistema operacional. Depois, gerencie o Minecraft pelo navegador.
 

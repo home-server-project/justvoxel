@@ -77,6 +77,7 @@ type minecraftNetworkJournal struct {
 var networkUUIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 var networkJavaName = regexp.MustCompile(`^[A-Za-z0-9_]{1,16}$`)
 var networkBedrockName = regexp.MustCompile(`^[A-Za-z0-9_ ][A-Za-z0-9_ ]{0,15}$`)
+var networkFloodgateJoinPattern = regexp.MustCompile(`^\[[^\]]+\]\s+\[floodgate\]:\s+Floodgate player who is logged in as (\.[A-Za-z0-9_]{1,16}) (00000000-0000-0000-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) joined$`)
 
 // Probe only the configured local Java entrance; errors never reach public status.
 var networkTCPReady = func(ctx context.Context, javaPort int) bool {
@@ -550,6 +551,62 @@ func (s *server) minecraftNetworkRecover(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func parseNetworkBedrockXUID(raw json.RawMessage) (uint64, bool) {
+	trimmed := bytes.Trim(raw, " \t\r\n")
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	var digits string
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &digits); err != nil {
+			return 0, false
+		}
+	} else {
+		for _, b := range trimmed {
+			if b < '0' || b > '9' {
+				return 0, false
+			}
+		}
+		digits = string(trimmed)
+	}
+	x, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || x == 0 {
+		return 0, false
+	}
+	return x, true
+}
+
+func networkResolveRecentBedrock(ctx context.Context, b *instanceRuntimeBackend, name string) (minecraftNetworkPlayer, bool) {
+	if b == nil || b.command == nil {
+		return minecraftNetworkPlayer{}, false
+	}
+	wanted := "." + strings.ReplaceAll(name, " ", "_")
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := b.command(probeCtx, "journalctl", "--no-pager", "--quiet", "--output=cat", "-n", "2000", "--unit", "justvoxel-velocity.service")
+	if err != nil || len(out) == 0 {
+		return minecraftNetworkPlayer{}, false
+	}
+	lines := strings.Split(string(out), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		m := networkFloodgateJoinPattern.FindStringSubmatch(line)
+		if m == nil || !strings.EqualFold(m[1], wanted) {
+			continue
+		}
+		uuid := strings.ToLower(m[2])
+		if uuid == "00000000-0000-0000-0000-000000000000" {
+			continue
+		}
+		candidate := minecraftNetworkPlayer{UUID: uuid, Name: m[1]}
+		if _, err := networkMergePlayers(nil, []minecraftNetworkPlayer{candidate}); err != nil {
+			continue
+		}
+		return candidate, true
+	}
+	return minecraftNetworkPlayer{}, false
+}
+
 // Whitelist resolution is explicit and platform-aware. UUIDs never come from a
 // client. Removal uses the saved identity and needs no external lookup.
 func networkResolvePlayer(ctx context.Context, platform, name string) (minecraftNetworkPlayer, error) {
@@ -569,6 +626,9 @@ func networkResolvePlayer(ctx context.Context, platform, name string) (minecraft
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		if platform == "bedrock" && resp.StatusCode == http.StatusServiceUnavailable {
+			return p, instanceRuntimeFailure("Bedrock player is not in Geyser's cache yet. Have them try joining once, then click Add player again.")
+		}
 		return p, instanceRuntimeFailure("Player identity could not be verified.")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8193))
@@ -587,13 +647,13 @@ func networkResolvePlayer(ctx context.Context, platform, name string) (minecraft
 		p.UUID = v.ID[:8] + "-" + v.ID[8:12] + "-" + v.ID[12:16] + "-" + v.ID[16:20] + "-" + v.ID[20:]
 	} else {
 		var v struct {
-			XUID string `json:"xuid"`
+			XUID json.RawMessage `json:"xuid"`
 		}
 		if json.Unmarshal(data, &v) != nil {
 			return p, errInstanceRecovery
 		}
-		x, e := strconv.ParseUint(v.XUID, 10, 64)
-		if e != nil || x == 0 {
+		x, ok := parseNetworkBedrockXUID(v.XUID)
+		if !ok {
 			return p, errInstanceRecovery
 		}
 		h := fmt.Sprintf("%016x", x)
@@ -654,6 +714,11 @@ func (s *server) minecraftNetworkWhitelist(w http.ResponseWriter, r *http.Reques
 		}
 		if req.Action == "add" && !found {
 			p, e := networkResolvePlayer(ctx, req.Platform, req.Name)
+			if e != nil && req.Platform == "bedrock" {
+				if local, ok := networkResolveRecentBedrock(ctx, instanceRuntimes, req.Name); ok {
+					p, e = local, nil
+				}
+			}
 			if e != nil {
 				return e
 			}

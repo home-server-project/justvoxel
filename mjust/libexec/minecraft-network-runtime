@@ -27,6 +27,7 @@ import urllib.parse
 ROOT = '/etc/justvoxel/minecraft-network'
 INSTANCE_ROOT = '/etc/justvoxel/instances'
 CROSSPLAY_CACHE = '/var/lib/justvoxel-crossplay'
+PLAYIT_NETHERNET_HELPER = '/usr/libexec/justvoxel/mjust/playit-nethernet-geyser.py'
 PINNED_WHITELIST_SHA256 = '35c059c0913f2fa3cb75265edda4d84df84465c1ebebaefef3918e02be8bfbf5'
 MAX_JAR = 64 * 1024 * 1024
 BAKED_ROOT = '/usr/lib/justvoxel/minecraft-network'
@@ -279,6 +280,20 @@ def remove_legacy_config():
         os.unlink(legacy_config)
 
 
+def sync_velocity_playit_nethernet(bedrock_port):
+    if not bedrock_port or not os.path.isfile(PLAYIT_NETHERNET_HELPER):
+        return
+    import runpy
+    helper = runpy.run_path(PLAYIT_NETHERNET_HELPER)
+    helper['sync_geyser_playit_nethernet'](
+        ROOT+'/velocity/plugins/Geyser-Velocity',
+        int(bedrock_port),
+        1000,
+        1000,
+        '/server/plugins/Geyser-Velocity/playit-nxs.token',
+    )
+
+
 def publish(component=None):
     state = private_json(ROOT+'/state.json')
     if not state['config']['enabled']:
@@ -305,6 +320,7 @@ def publish(component=None):
         atomic(ROOT+'/velocity/plugins/'+name,data,1000,1000,0o644)
     if component in (None, 'velocity'):
         sync_velocity_runtime()
+        sync_velocity_playit_nethernet(state['config'].get('bedrock_port', 0))
     remove_legacy_config()
 
 

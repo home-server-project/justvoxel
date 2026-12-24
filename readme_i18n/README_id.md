@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Tampilan Pusat Kontrol JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Tampilan Pusat Kontrol JustVoxel">
 </p>
+
+<details>
+  <summary><strong>📸 Dirancang agar mudah dikelola. — Tangkapan layar asli JustVoxel, mulai dari penyiapan hingga administrasi tingkat lanjut.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Ruang kerja JustVoxel bergaya desktop yang menampilkan Pusat Kontrol di atas latar lanskap voxel" width="100%"></a><br><sub><strong>Pusat Kontrol</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Sebelas instans server Minecraft yang sedang berjalan, dengan informasi memori, port gim, dan kontrol pengoperasian" width="100%"></a><br><sub><strong>Server Minecraft</strong> — Server independen berjalan pada satu sistem.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Ruang kerja pencarian plugin dan mod JustVoxel dengan filter penyedia dan informasi kompatibilitas" width="100%"></a><br><sub><strong>Plugin dan mod</strong> — Lihat penyedia yang didukung dan versi yang kompatibel.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Pilihan penyiapan sederhana dan lanjutan untuk membuat server Minecraft" width="100%"></a><br><sub><strong>Penyiapan sederhana</strong> — Mulai dengan pengaturan bawaan yang direkomendasikan.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Asisten penyiapan lanjutan Minecraft yang menampilkan pilihan perangkat lunak server" width="100%"></a><br><sub><strong>Penyiapan lanjutan</strong> — Pilih perangkat lunak, sumber daya, penyimpanan, dan lainnya.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Ruang kerja migrasi yang menampilkan pilihan konversi perangkat lunak server yang didukung" width="100%"></a><br><sub><strong>Migrasi server</strong> — Tinjau pilihan pergantian dan kloning perangkat lunak yang kompatibel.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Jendela yang dapat dipindahkan untuk penyimpanan, pembaruan sistem operasi, dan konfigurasi jaringan Minecraft, dengan detail instalasi disamarkan" width="100%"></a><br><sub><strong>Sistem dan jaringan Minecraft</strong> — Kelola penyimpanan, pembaruan, dan keanggotaan jaringan.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Penyedia akses jarak jauh, integrasi perpesanan, dan kondisi sistem, dengan detail instalasi disamarkan" width="100%"></a><br><sub><strong>Akses jarak jauh dan integrasi</strong> — Jaringan, bot, dan kondisi sistem di satu ruang kerja.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Tangkapan layar menampilkan instalasi demo. Beberapa detail khusus instalasi telah disamarkan.</sub></p>
+</details>
 
 JustVoxel adalah sistem siap pakai khusus untuk menjalankan server Minecraft yang Anda host sendiri. Instal di PC, laptop, server fisik, mesin virtual, atau layanan hosting yang kompatibel dan mengizinkan penggunaan citra OS sendiri, lalu kelola Minecraft dari peramban.
 

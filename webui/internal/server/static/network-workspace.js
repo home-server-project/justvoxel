@@ -1090,6 +1090,146 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     document.body.appendChild(popup); jvOpenPopup(popup);
   };
 
+  const validPlayitNetherNetToken = (value) =>
+    typeof value === "string" && value.length >= 8 && value.length <= 4096 && !/[^\x21-\x7e]|['"]/.test(value);
+  let playitNetherNetDialog = null;
+  const defaultPlayitBedrockPort = (provider) => {
+    const configured = Array.isArray(provider?.nethernet_ports) ? provider.nethernet_ports : [];
+    if (configured.length && Number.isInteger(configured[0])) return configured[0];
+    const tunnels = Array.isArray(provider?.tunnels) ? provider.tunnels : [];
+    for (const tunnel of tunnels) {
+      if (tunnel?.is_disabled || typeof tunnel?.destination !== "string") continue;
+      const match = tunnel.destination.match(/:([0-9]+)$/);
+      if (!match) continue;
+      const port = Number.parseInt(match[1], 10);
+      if (port >= 1024 && port <= 65535 && port !== 25565) return port;
+    }
+    return 19132;
+  };
+  const showPlayitNetherNetDialog = (provider) => {
+    if (playitNetherNetDialog?.open || remoteBusy) return;
+    const configuredPorts = Array.isArray(provider?.nethernet_ports) ? provider.nethernet_ports : [];
+    const popup = document.createElement("dialog");
+    playitNetherNetDialog = popup;
+    popup.className = "jv-popup";
+    const body = document.createElement("div");
+    const title = document.createElement("h2");
+    title.id = "playit-nxs-title";
+    title.textContent = jvT("network.playit.nethernet.title");
+    popup.setAttribute("aria-labelledby", title.id);
+    const message = document.createElement("p");
+    message.textContent = jvT("network.playit.nethernet.description");
+    const details = document.createElement("div");
+    const portLabel = document.createElement("label");
+    portLabel.textContent = jvT("network.playit.nethernet.port_label");
+    const portInput = document.createElement("input");
+    portInput.type = "number";
+    portInput.min = "1024";
+    portInput.max = "65535";
+    portInput.step = "1";
+    portInput.value = String(defaultPlayitBedrockPort(provider));
+    portLabel.appendChild(portInput);
+    const tokenLabel = document.createElement("label");
+    tokenLabel.textContent = jvT("network.playit.nethernet.token_label");
+    const tokenInput = document.createElement("input");
+    tokenInput.type = "password";
+    tokenInput.maxLength = 4096;
+    tokenInput.autocomplete = "off";
+    tokenInput.spellcheck = false;
+    tokenInput.autocapitalize = "off";
+    tokenLabel.appendChild(tokenInput);
+    const note = document.createElement("small");
+    note.className = "muted";
+    note.textContent = jvT("network.playit.nethernet.token_help");
+    details.append(portLabel, tokenLabel, note);
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    const actions = document.createElement("div");
+    actions.className = "action-row";
+    let submitting = false;
+    const parsePort = () => {
+      const value = Number.parseInt(portInput.value, 10);
+      return Number.isInteger(value) && value >= 1024 && value <= 65535 && String(value) === portInput.value.trim() ? value : 0;
+    };
+    const cancel = document.createElement("button");
+    cancel.type = "button"; cancel.className = "secondary"; cancel.textContent = jvT("ui.19766ed6ccb2");
+    cancel.addEventListener("click", () => {
+      if (submitting) return;
+      tokenInput.value = "";
+      popup.close();
+    });
+    const clearButton = document.createElement("button");
+    clearButton.type = "button"; clearButton.className = "secondary"; clearButton.textContent = jvT("ui.83b12c2216ef");
+    const syncClearState = () => {
+      clearButton.disabled = submitting || !configuredPorts.includes(parsePort());
+    };
+    portInput.addEventListener("input", syncClearState);
+    syncClearState();
+    const saveButton = document.createElement("button");
+    saveButton.type = "button"; saveButton.textContent = jvT("ui.1509f561f241");
+    const submitAction = async (action) => {
+      if (remoteBusy || submitting) return;
+      const port = parsePort();
+      if (!port) {
+        status.textContent = jvT("network.playit.nethernet.invalid_port");
+        return;
+      }
+      let token = "";
+      if (action === "save") {
+        if (!validPlayitNetherNetToken(tokenInput.value)) {
+          tokenInput.value = "";
+          status.textContent = jvT("network.playit.nethernet.invalid_token");
+          return;
+        }
+        token = tokenInput.value;
+      }
+      tokenInput.value = "";
+      submitting = true;
+      portInput.disabled = true;
+      tokenInput.disabled = true;
+      cancel.disabled = true;
+      clearButton.disabled = true;
+      saveButton.disabled = true;
+      remoteBusy = true;
+      renderNetwork();
+      try {
+        const fields = { action, port: String(port) };
+        if (action === "save") fields.token = token;
+        await postForm("/api/network/remote-access/playit/nethernet", fields);
+        if (popup.open) popup.close();
+        await refreshRemoteAccess();
+      } catch (error) {
+        if (popup.open) {
+          status.textContent = error?.message || jvT("network.playit.nethernet.save_failed");
+        }
+      } finally {
+        token = "";
+        tokenInput.value = "";
+        submitting = false;
+        portInput.disabled = false;
+        tokenInput.disabled = false;
+        cancel.disabled = false;
+        saveButton.disabled = false;
+        syncClearState();
+        remoteBusy = false;
+        renderNetwork();
+      }
+    };
+    clearButton.addEventListener("click", () => { void submitAction("clear"); });
+    saveButton.addEventListener("click", () => { void submitAction("save"); });
+    actions.append(cancel, clearButton, saveButton);
+    cancel.dataset.popupDismiss = "";
+    jvPopupFrame(body, jvPopupHeader(jvT("ui.1744b96470b5"), title), actions, message, details, status);
+    popup.appendChild(body);
+    popup.addEventListener("close", () => {
+      tokenInput.value = "";
+      details.replaceChildren();
+      popup.remove();
+      if (playitNetherNetDialog === popup) playitNetherNetDialog = null;
+    });
+    document.body.appendChild(popup); jvOpenPopup(popup);
+  };
+
   const validNordAccessToken = (value) =>
     typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[^\x21-\x7e]/.test(value);
   let nordDialog = null;
@@ -1302,6 +1442,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
           card.appendChild(row(tunnel.is_disabled ? jvT("ui.0401b21b94d9") : jvT("ui.6f213980234a"), tunnel.display_address));
           card.appendChild(row(jvT("ui.16eb689dc945"), tunnel.destination));
         });
+        const nxsPorts = Array.isArray(provider.nethernet_ports) ? provider.nethernet_ports : [];
+        card.appendChild(row(jvT("network.playit.nethernet.label"), nxsPorts.length ? jvT("ui.84aebc69a1bf") + " (" + nxsPorts.join(", ") + ")" : jvT("ui.dd1841d29502")));
       }
       if (providerProgress.has(provider.id)) {
         const progress = document.createElement("p");
@@ -1381,6 +1523,13 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       dashboard.className = "button-link warning network-action-button";
       dashboard.textContent = { tailscale: jvT("ui.4691212b71d0"), netbird: jvT("ui.92a48aa76b62"), playit: jvT("ui.a661f3935b88"), nordvpn: jvT("ui.044dd47673b3") }[provider.id];
       actions.appendChild(dashboard);
+      if (provider.id === "playit") {
+        const nxsButton = actionButton(jvT("network.playit.nethernet.button"), "networkProvider", provider.id);
+        nxsButton.dataset.action = "nethernet";
+        nxsButton.className += " button-link";
+        nxsButton.disabled = !provider.installed || remoteBusy || setupRunning();
+        actions.appendChild(nxsButton);
+      }
       if (activate.parentElement === actions) actions.appendChild(activate);
       card.appendChild(actions);
       grid.appendChild(card);
@@ -2058,6 +2207,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
       if (sequence !== loadSequence) return;
       updatePlayitPopup();
       openActivatedDashboards();
+      reconcileRemoteLoginState();
       renderNetwork();
       jvNotify(state);
       if (selectedTab === "Router") refreshRouter();
@@ -2237,6 +2387,17 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     } finally { button.disabled = false; }
   };
 
+  const reconcileRemoteLoginState = () => {
+    if (remoteProviders.some((provider) => provider.id === "netbird" && provider.connected)) {
+      netbirdLoginURL = "";
+      providerProgress.delete("netbird");
+    }
+    if (remoteProviders.some((provider) => provider.id === "tailscale" && provider.connected)) {
+      tailscaleLoginURL = "";
+      providerProgress.delete("tailscale");
+    }
+  };
+
   const refreshRemoteAccess = async (isCurrent = () => true) => {
     if (selectedTab === "Remote Access") {
       const setup = await requestJSON("/api/network/remote-access/playit/setup");
@@ -2248,14 +2409,7 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
     remoteProviders = (remote?.providers || []).filter((provider) => ["tailscale", "netbird", "playit", "nordvpn"].includes(provider.id));
     updatePlayitPopup();
     openActivatedDashboards();
-    if (remoteProviders.some((provider) => provider.id === "netbird" && provider.connected)) {
-      netbirdLoginURL = "";
-      providerProgress.delete("netbird");
-    }
-    if (remoteProviders.some((provider) => provider.id === "tailscale" && provider.connected)) {
-      tailscaleLoginURL = "";
-      providerProgress.delete("tailscale");
-    }
+    reconcileRemoteLoginState();
     renderNetwork();
   };
 
@@ -2264,12 +2418,15 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   const pollRemoteAccess = async () => {
     const sequence = ++remotePollSequence;
     const isCurrent = () => sequence === remotePollSequence && dialog.open && isAdministrator();
-    const deadline = Date.now() + (setupRunning() ? 610000 : (providerProgress.has("netbird") || providerProgress.has("tailscale")) ? 120000 : 20000);
+    const deadline = Date.now() + (setupRunning() ? 610000 : (providerProgress.has("netbird") || providerProgress.has("tailscale")) ? 185000 : 20000);
     try {
       while (isCurrent() && Date.now() < deadline &&
              (remoteProviders.some(providerTransitional) || setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale"))) {
         await new Promise((resolve) => setTimeout(resolve, setupRunning() || providerProgress.has("netbird") || providerProgress.has("tailscale") ? 2000 : 750));
         if (!isCurrent()) return;
+        await refreshRemoteAccess(isCurrent);
+      }
+      if (isCurrent() && Date.now() >= deadline && (providerProgress.has("netbird") || providerProgress.has("tailscale"))) {
         await refreshRemoteAccess(isCurrent);
       }
       if (isCurrent()) {
@@ -2366,6 +2523,12 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
         else startPlayitAccountSetup(false);
         return;
       }
+      if (id === "playit" && provider.dataset.action === "nethernet") {
+        const current = remoteProviders.find((item) => item.id === id);
+        if (!current?.installed || setupRunning()) return;
+        showPlayitNetherNetDialog(current);
+        return;
+      }
       const needsSetup = id === "playit" && provider.dataset.action === "activate" &&
         !remoteProviders.find((item) => item.id === id)?.configured;
       if (needsSetup) {
@@ -2443,6 +2606,8 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
         });
       } else {
         if (id === "playit" && provider.dataset.action === "deactivate") closePlayitPopup();
+        if (id === "tailscale" && provider.dataset.action === "deactivate") tailscaleLoginURL = "";
+        if (id === "netbird" && provider.dataset.action === "deactivate") netbirdLoginURL = "";
         const action = provider.dataset.action;
         if (action === "activate" && providerDashboards[id]) {
           providerProgress.set(id, jvT("ui.e7785e94e602"));
@@ -2577,6 +2742,20 @@ h1{margin:0 0 14px;font-size:clamp(1.4rem,4vw,1.8rem);line-height:1.25}p{font-si
   });
   closeButton?.addEventListener("click", () => workspace?.close());
   refreshButton?.addEventListener("click", loadNetwork);
+  const hasPendingRemoteObservation = () =>
+    Boolean(tailscaleLoginURL || netbirdLoginURL || providerProgress.has("tailscale") || providerProgress.has("netbird") || setupRunning());
+  const refreshPendingRemoteOnReturn = () => {
+    if (!dialog.open || selectedTab !== "Remote Access" || remoteBusy || !isAdministrator() || !hasPendingRemoteObservation()) return;
+    refreshRemoteAccess().then(() => {
+      if (dialog.open && selectedTab === "Remote Access" && !remoteBusy && hasPendingRemoteObservation()) {
+        void pollRemoteAccess();
+      }
+    }).catch(() => {});
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshPendingRemoteOnReturn();
+  });
+  window.addEventListener("focus", refreshPendingRemoteOnReturn);
 
   const params = new URLSearchParams(window.location.search);
   const routerDeepLink = window.location.pathname === "/" && [...params].length === 2 &&

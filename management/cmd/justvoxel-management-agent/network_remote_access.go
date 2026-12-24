@@ -31,6 +31,7 @@ type remoteProvider struct {
 	Connected         bool           `json:"connected"`
 	IP                string         `json:"ip,omitempty"`
 	Tunnels           []playitTunnel `json:"tunnels,omitempty"`
+	NetherNetPorts    []int          `json:"nethernet_ports,omitempty"`
 }
 
 type remoteProviderMetadata struct {
@@ -295,7 +296,7 @@ var tailscaleLogin = func() (string, error) {
 			ready <- loginResult{err: err}
 		}
 	}()
-	timer := time.NewTimer(15 * time.Second)
+	timer := time.NewTimer(22 * time.Second)
 	defer timer.Stop()
 	select {
 	case result := <-ready:
@@ -401,6 +402,9 @@ func remoteProviderStatus(ctx context.Context, provider remoteProviderMetadata) 
 			status.Summary = "Stopping"
 		}
 	}
+	if provider.id == "playit" {
+		status.NetherNetPorts = playitNetherNetConfiguredPorts()
+	}
 	return status, nil
 }
 
@@ -467,7 +471,7 @@ func (s *server) networkRemoteAccessChange(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "Playit setup is in progress")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if provider.id == "playit" && request.Action == "deactivate" {
 		playitSetup.mu.Lock()

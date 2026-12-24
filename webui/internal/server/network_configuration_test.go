@@ -547,12 +547,59 @@ let refreshRemoteAccess = async () => { polls++; if (polls === 2) remoteProvider
   dialog.open = true; now = 0; playitSetup = { state: "waiting" };
   refreshRemoteAccess = async () => { polls++; playitSetup = { state: "complete" }; remoteProviders = [{ service_state: "active", configured: true }]; };
   await pollRemoteAccess(); assert.equal(polls, 1); assert(remoteProviders[0].configured);
+  // Tailscale login window matches the 3-minute agent wait and performs one final refresh at deadline.
+  polls = 0; now = 0; playitSetup = { state: "idle" };
+  remoteProviders = [{ id: "tailscale", service_state: "active", connected: false }];
+  providerProgress.set("tailscale", "Complete Tailscale login in your browser.");
+  refreshRemoteAccess = async () => {
+    polls++;
+    if (now >= 185000) {
+      remoteProviders = [{ id: "tailscale", service_state: "active", connected: true }];
+      providerProgress.delete("tailscale");
+    }
+  };
+  await pollRemoteAccess();
+  assert(now >= 185000, "tailscale poll deadline too short: " + now);
+  assert.equal(providerProgress.has("tailscale"), false, "final refresh should clear stale login progress");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 `
 	cmd := nodeTestCommand()
 	cmd.Stdin = strings.NewReader(program)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("polling behavior: %v\n%s", err, output)
+	}
+	if !strings.Contains(script, `reconcileRemoteLoginState();`) ||
+		strings.Count(script, `reconcileRemoteLoginState();`) < 2 ||
+		!strings.Contains(script, `document.addEventListener("visibilitychange"`) ||
+		!strings.Contains(script, `window.addEventListener("focus", refreshPendingRemoteOnReturn)`) {
+		t.Fatal("missing loadNetwork login reconciliation or tab-return refresh hooks")
+	}
+	recStart := strings.Index(script, "  const reconcileRemoteLoginState =")
+	recEnd := strings.Index(script, "  const refreshRemoteAccess =")
+	if recStart < 0 || recEnd <= recStart {
+		t.Fatal("reconcileRemoteLoginState missing")
+	}
+	recProgram := `
+const assert = require("node:assert/strict");
+let tailscaleLoginURL = "https://login.tailscale.com/a/abc";
+let netbirdLoginURL = "https://app.netbird.io/login?code=abc";
+const providerProgress = new Map([["tailscale", "stale"], ["netbird", "stale"]]);
+let remoteProviders = [{ id: "tailscale", connected: true }, { id: "netbird", connected: false }];
+` + script[recStart:recEnd] + `
+reconcileRemoteLoginState();
+assert.equal(tailscaleLoginURL, "");
+assert.equal(providerProgress.has("tailscale"), false);
+assert.equal(netbirdLoginURL, "https://app.netbird.io/login?code=abc");
+assert.equal(providerProgress.has("netbird"), true);
+remoteProviders = [{ id: "tailscale", connected: true }, { id: "netbird", connected: true }];
+reconcileRemoteLoginState();
+assert.equal(netbirdLoginURL, "");
+assert.equal(providerProgress.has("netbird"), false);
+`
+	recCmd := nodeTestCommand()
+	recCmd.Stdin = strings.NewReader(recProgram)
+	if output, err := recCmd.CombinedOutput(); err != nil {
+		t.Fatalf("reconcileRemoteLoginState behavior: %v\n%s", err, output)
 	}
 }
 

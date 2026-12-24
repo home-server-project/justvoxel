@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 제어 센터 개요"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="JustVoxel 제어 센터 개요">
 </p>
+
+<details>
+  <summary><strong>📸 관리가 쉬운 설계. — 설정부터 고급 관리까지 실제 JustVoxel 화면을 살펴보세요.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="복셀 풍경 배경 위에 제어 센터가 표시된 데스크톱 스타일의 JustVoxel 작업 공간" width="100%"></a><br><sub><strong>제어 센터</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="실행 중인 Minecraft 서버 인스턴스 11개와 메모리, 게임 포트, 시작 및 중지 등의 제어 항목" width="100%"></a><br><sub><strong>Minecraft 서버</strong> — 하나의 시스템에서 실행되는 독립 서버.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="제공업체 필터와 호환성 정보가 표시된 JustVoxel의 플러그인 및 모드 탐색 화면" width="100%"></a><br><sub><strong>플러그인 및 모드</strong> — 지원되는 제공업체와 호환 버전을 살펴보세요.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Minecraft 서버를 만들기 위한 간편 설정 및 고급 설정 선택 화면" width="100%"></a><br><sub><strong>간편 설정</strong> — 권장 기본값으로 시작하세요.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="서버 소프트웨어 옵션을 보여 주는 Minecraft 고급 설정 마법사" width="100%"></a><br><sub><strong>고급 설정</strong> — 소프트웨어, 리소스, 저장소 등을 선택하세요.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="지원되는 서버 소프트웨어 변환 옵션이 표시된 마이그레이션 화면" width="100%"></a><br><sub><strong>서버 마이그레이션</strong> — 호환되는 소프트웨어 전환 및 복제 옵션을 확인하세요.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="저장소, 운영체제 업데이트, Minecraft 네트워크 설정을 위한 이동 가능한 창. 배포 세부 정보는 가려짐" width="100%"></a><br><sub><strong>시스템 및 Minecraft 네트워크</strong> — 저장소, 업데이트, 네트워크 구성원 자격을 관리하세요.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="원격 액세스 제공업체, 메시징 연동 및 시스템 상태. 배포 세부 정보는 가려짐" width="100%"></a><br><sub><strong>원격 액세스 및 연동</strong> — 네트워크, 봇, 시스템 상태를 한 작업 공간에서 확인하세요.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>스크린샷은 시연용 배포 환경에서 촬영했습니다. 일부 배포 세부 정보는 가렸습니다.</sub></p>
+</details>
 
 JustVoxel은 직접 호스팅할 수 있는 Minecraft 전용 서버 어플라이언스입니다. 호환되는 PC, 노트북, 물리 서버, 가상 머신 또는 원하는 OS 이미지를 실행할 수 있는 호스팅 서비스에 설치한 뒤 브라우저에서 Minecraft를 관리하세요.
 

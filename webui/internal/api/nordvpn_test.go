@@ -54,3 +54,23 @@ func TestNordVPNTokenLoginFixedRequest(t *testing.T) {
 		t.Fatal("token login failed", err)
 	}
 }
+
+func TestChangeRemoteAccessTimeoutForAllProviders(t *testing.T) {
+	for _, provider := range []string{"tailscale", "netbird", "playit", "nordvpn"} {
+		t.Run(provider, func(t *testing.T) {
+			client := &Client{http: &http.Client{Timeout: 10 * time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deadline, ok := r.Context().Deadline()
+				if remaining := time.Until(deadline); !ok || remaining < 30*time.Second || remaining > 35*time.Second {
+					t.Fatalf("%s timeout remaining=%v ok=%v (want ~35s)", provider, remaining, ok)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: make(http.Header)}, nil
+			})}}
+			if _, err := client.ChangeRemoteAccess(context.Background(), "session", provider, "activate"); err != nil {
+				t.Fatalf("%s activate failed: %v", provider, err)
+			}
+			if client.http.Timeout != 10*time.Second {
+				t.Fatal("base client timeout mutated")
+			}
+		})
+	}
+}
