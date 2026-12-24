@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel 控制中心概览"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="JustVoxel 控制中心概览">
 </p>
+
+<details>
+  <summary><strong>📸 管理更轻松。 — JustVoxel 实拍截图，涵盖从初始设置到高级管理的各个环节。</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="JustVoxel 的桌面式工作区，体素风景壁纸上显示控制中心" width="100%"></a><br><sub><strong>控制中心</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="11 个正在运行的 Minecraft 服务器实例，显示内存、游戏端口及启停等控制项" width="100%"></a><br><sub><strong>Minecraft 服务器</strong> — 多个独立服务器在同一系统上运行。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="JustVoxel 的插件与模组发现工作区，含提供商筛选器及兼容性信息" width="100%"></a><br><sub><strong>插件与模组</strong> — 浏览受支持的提供商及兼容版本。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="创建 Minecraft 服务器时可选择简单或高级设置" width="100%"></a><br><sub><strong>简单设置</strong> — 使用推荐的默认设置快速开始。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Minecraft 高级设置向导，显示可选的服务器软件" width="100%"></a><br><sub><strong>高级设置</strong> — 选择软件、资源、存储等。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="迁移工作区，展示受支持的服务器软件转换选项" width="100%"></a><br><sub><strong>服务器迁移</strong> — 查看兼容的软件切换和克隆选项。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="可移动的存储、操作系统更新和 Minecraft 网络配置窗口，已遮盖部署细节" width="100%"></a><br><sub><strong>系统与 Minecraft 网络</strong> — 管理存储、更新和网络成员。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="远程访问提供商、消息集成与系统运行状况，已遮盖部署细节" width="100%"></a><br><sub><strong>远程访问与集成</strong> — 在同一工作区查看网络、机器人和系统运行状况。</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>截图来自演示部署，已遮盖部分部署细节。</sub></p>
+</details>
 
 JustVoxel 是一套专为自托管 Minecraft 服务器设计的系统。你可以将它安装在兼容的台式机、笔记本电脑、物理服务器或虚拟机上，也可以使用允许自定义操作系统镜像的托管服务。安装后即可通过浏览器管理 Minecraft。
 

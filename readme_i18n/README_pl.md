@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Widok centrum sterowania JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Widok centrum sterowania JustVoxel">
 </p>
+
+<details>
+  <summary><strong>📸 Zaprojektowany z myślą o łatwej administracji. — Rzeczywiste zrzuty ekranu z JustVoxel, od konfiguracji po zaawansowaną administrację.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Obszar roboczy JustVoxel przypominający pulpit, z centrum sterowania na tle wokselowego krajobrazu" width="100%"></a><br><sub><strong>Centrum sterowania</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Jedenaście działających serwerów Minecraft z informacjami o pamięci, portach gry i opcjach uruchamiania i zatrzymywania" width="100%"></a><br><sub><strong>Serwery Minecraft</strong> — Niezależne serwery działające w jednym systemie.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Wyszukiwarka wtyczek i modów JustVoxel z filtrami dostawców i informacjami o zgodności" width="100%"></a><br><sub><strong>Wtyczki i mody</strong> — Przeglądaj obsługiwanych dostawców i zgodne wersje.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Wybór prostej lub zaawansowanej konfiguracji przy tworzeniu serwera Minecraft" width="100%"></a><br><sub><strong>Prosta konfiguracja</strong> — Zacznij od zalecanych ustawień domyślnych.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Kreator zaawansowanej konfiguracji Minecrafta z wyborem oprogramowania serwera" width="100%"></a><br><sub><strong>Zaawansowana konfiguracja</strong> — Wybierz oprogramowanie, zasoby, pamięć masową i inne opcje.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Widok migracji z obsługiwanymi opcjami konwersji oprogramowania serwera" width="100%"></a><br><sub><strong>Migracja serwera</strong> — Sprawdź zgodne zmiany oprogramowania i możliwości klonowania.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Przenośne okna pamięci masowej, aktualizacji systemu i konfiguracji sieci Minecraft, z ukrytymi szczegółami wdrożenia" width="100%"></a><br><sub><strong>System i sieć Minecraft</strong> — Zarządzaj pamięcią masową, aktualizacjami i członkostwem w sieci.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Dostawcy dostępu zdalnego, integracje komunikatorów i kondycja systemu, z ukrytymi szczegółami wdrożenia" width="100%"></a><br><sub><strong>Dostęp zdalny i integracje</strong> — Sieć, boty i stan systemu w jednym obszarze roboczym.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Zrzuty pochodzą z wdrożenia demonstracyjnego. Część szczegółów tego wdrożenia została ukryta.</sub></p>
+</details>
 
 JustVoxel to system przeznaczony do prowadzenia własnych serwerów Minecraft. Zainstaluj go na zgodnym komputerze stacjonarnym, laptopie, serwerze fizycznym, maszynie wirtualnej lub u dostawcy hostingu, który pozwala uruchomić własny obraz systemu operacyjnego. Potem możesz zarządzać serwerami Minecraft z przeglądarki.
 

@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="Загальний вигляд центру керування JustVoxel"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="Загальний вигляд центру керування JustVoxel">
 </p>
+
+<details>
+  <summary><strong>📸 Створено для зручного керування. — Справжні знімки JustVoxel, від налаштування до розширеного адміністрування.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Робочий простір JustVoxel у стилі робочого столу з Центром керування на тлі воксельного краєвиду" width="100%"></a><br><sub><strong>Центр керування</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Одинадцять запущених екземплярів сервера Minecraft із показниками пам’яті, ігровими портами й елементами керування запуском і зупинкою" width="100%"></a><br><sub><strong>Сервери Minecraft</strong> — Незалежні сервери в одній системі.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Простір для пошуку плагінів і модів JustVoxel із фільтрами постачальників та інформацією про сумісність" width="100%"></a><br><sub><strong>Плагіни й моди</strong> — Переглядайте підтримуваних постачальників і сумісні версії.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Вибір простого або розширеного налаштування для створення сервера Minecraft" width="100%"></a><br><sub><strong>Просте налаштування</strong> — Почніть із рекомендованих типових налаштувань.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Майстер розширеного налаштування Minecraft із вибором серверного ПЗ" width="100%"></a><br><sub><strong>Розширене налаштування</strong> — Виберіть ПЗ, ресурси, сховище та інші параметри.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Простір міграції з підтримуваними варіантами перетворення серверного ПЗ" width="100%"></a><br><sub><strong>Міграція сервера</strong> — Перегляньте сумісні варіанти зміни ПЗ та клонування.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Пересувні вікна для сховища, оновлень ОС і налаштувань мережі Minecraft із прихованими відомостями про розгортання" width="100%"></a><br><sub><strong>Система й мережа Minecraft</strong> — Керуйте сховищем, оновленнями й участю в мережі.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Постачальники віддаленого доступу, інтеграції обміну повідомленнями й стан системи з прихованими відомостями про розгортання" width="100%"></a><br><sub><strong>Віддалений доступ та інтеграції</strong> — Мережа, боти й стан системи в одному робочому просторі.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>На знімках показано демонстраційне розгортання. Деякі його подробиці приховано.</sub></p>
+</details>
 
 JustVoxel — спеціалізована система для самостійного розміщення серверів Minecraft. Встановіть її на сумісний ПК, ноутбук, фізичний сервер, віртуальну машину або на хостингу, що дозволяє використовувати власний образ ОС. Після цього керуйте Minecraft із браузера.
 

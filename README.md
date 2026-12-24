@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Control Center overview"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="docs/images/justvoxel-showcase.webp" width="100%" alt="JustVoxel Control Center overview">
 </p>
+
+<details>
+  <summary><strong>📸 Made to be managed. — Real screenshots of the JustVoxel experience, from setup to advanced administration.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="docs/images/screenshots/control-center.webp"><img src="docs/images/screenshots/control-center.webp" alt="JustVoxel desktop-style workspace showing its Control Center over a voxel landscape wallpaper" width="100%"></a><br><sub><strong>Control Center</strong></sub></td>
+      <td align="center" width="50%"><a href="docs/images/screenshots/minecraft-servers.webp"><img src="docs/images/screenshots/minecraft-servers.webp" alt="Eleven running Minecraft server instances, showing memory, game ports and lifecycle controls" width="100%"></a><br><sub><strong>Minecraft Servers</strong> — Independent servers running on a single appliance.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="docs/images/screenshots/plugins-mods.webp"><img src="docs/images/screenshots/plugins-mods.webp" alt="JustVoxel Plugins and Mods discovery workspace with provider filters and compatibility information" width="100%"></a><br><sub><strong>Plugins &amp; Mods</strong> — Browse supported providers and compatible releases.</sub></td>
+      <td align="center" width="50%"><a href="docs/images/screenshots/simple-setup.webp"><img src="docs/images/screenshots/simple-setup.webp" alt="Simple and Advanced setup choices for creating a Minecraft server" width="100%"></a><br><sub><strong>Simple setup</strong> — Get started with recommended defaults.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="docs/images/screenshots/advanced-setup.webp"><img src="docs/images/screenshots/advanced-setup.webp" alt="Advanced Minecraft setup wizard showing server software choices" width="100%"></a><br><sub><strong>Advanced setup</strong> — Choose software, resources, storage and more.</sub></td>
+      <td align="center" width="50%"><a href="docs/images/screenshots/server-migration.webp"><img src="docs/images/screenshots/server-migration.webp" alt="Migration workspace showing supported server software conversion choices" width="100%"></a><br><sub><strong>Server migration</strong> — Review compatible software switches and clones.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="docs/images/screenshots/storage-network.webp"><img src="docs/images/screenshots/storage-network.webp" alt="Movable windows for storage, operating system updates and Minecraft network configuration; deployment details redacted" width="100%"></a><br><sub><strong>System &amp; Minecraft Network</strong> — Manage storage, updates and network membership.</sub></td>
+      <td align="center" width="50%"><a href="docs/images/screenshots/remote-access.webp"><img src="docs/images/screenshots/remote-access.webp" alt="Remote access providers, messaging integrations and system health; deployment details redacted" width="100%"></a><br><sub><strong>Remote access &amp; integrations</strong> — Networking, bots and health in one workspace.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Screenshots show a demonstration deployment. Some deployment-specific details have been redacted.</sub></p>
+</details>
 
 JustVoxel is a dedicated, self-hosted Minecraft server appliance. Install it on a compatible PC, laptop, physical server, virtual machine, or hosting service that lets you run your own OS image, then manage Minecraft from a browser.
 

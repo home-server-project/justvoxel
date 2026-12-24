@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="JustVoxel Kontrol Merkezi'ne genel bakış">
 </p>
+
+<details>
+  <summary><strong>📸 Kolay yönetim için tasarlandı. — İlk kurulumdan ileri düzey yönetime kadar gerçek JustVoxel ekran görüntüleri.</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="Voksel manzaralı duvar kâğıdı üzerinde Kontrol Merkezi’ni gösteren JustVoxel masaüstü tarzı çalışma alanı" width="100%"></a><br><sub><strong>Kontrol Merkezi</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="Bellek, oyun bağlantı noktaları ve çalıştırma denetimleriyle birlikte çalışan on bir Minecraft sunucusu örneği" width="100%"></a><br><sub><strong>Minecraft Sunucuları</strong> — Tek bir sistemde çalışan bağımsız sunucular.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="Sağlayıcı filtreleri ve uyumluluk bilgileriyle JustVoxel eklenti ve mod keşif alanı" width="100%"></a><br><sub><strong>Eklentiler ve modlar</strong> — Desteklenen sağlayıcılara ve uyumlu sürümlere göz at.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Minecraft sunucusu oluşturmak için basit ve gelişmiş kurulum seçenekleri" width="100%"></a><br><sub><strong>Basit kurulum</strong> — Önerilen varsayılan ayarlarla başla.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="Sunucu yazılımı seçeneklerini gösteren gelişmiş Minecraft kurulum sihirbazı" width="100%"></a><br><sub><strong>Gelişmiş kurulum</strong> — Yazılımı, kaynakları, depolamayı ve daha fazlasını seç.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="Desteklenen sunucu yazılımı dönüşümlerini gösteren taşıma alanı" width="100%"></a><br><sub><strong>Sunucu taşıma</strong> — Uyumlu yazılım değişikliklerini ve klonlama seçeneklerini incele.</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="Depolama, işletim sistemi güncellemeleri ve Minecraft ağı ayarları için taşınabilir pencereler ve gizlenmiş kurulum ayrıntıları" width="100%"></a><br><sub><strong>Sistem ve Minecraft ağı</strong> — Depolamayı, güncellemeleri ve ağ üyeliğini yönet.</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="Uzaktan erişim sağlayıcıları, mesajlaşma entegrasyonları ve sistem durumu, kurulum ayrıntıları gizlenmiş" width="100%"></a><br><sub><strong>Uzaktan erişim ve entegrasyonlar</strong> — Ağ, botlar ve sistem durumu tek çalışma alanında.</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>Görüntüler bir demo kurulumundan alınmıştır. Kuruluma özgü bazı ayrıntılar gizlenmiştir.</sub></p>
+</details>
 
 JustVoxel, kendi ortamınızda barındırabileceğiniz, Minecraft'a özel hazır bir sunucu sistemidir. Uyumlu bir PC'ye, dizüstü bilgisayara, fiziksel sunucuya, sanal makineye veya kendi işletim sistemi imajınızı çalıştırmanıza izin veren bir barındırma hizmetine kurun. Ardından Minecraft'ı tarayıcıdan yönetin.
 

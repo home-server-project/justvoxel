@@ -63,8 +63,33 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-1.webp" width="100%" alt="JustVoxel コントロールセンターの概要"><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-2.webp" width="100%" alt=""><img src="https://raw.githubusercontent.com/home-server-project/justvoxel/main/docs/images/justvoxel-overview-3.webp" width="100%" alt="">
+  <img src="../docs/images/justvoxel-showcase.webp" width="100%" alt="JustVoxel コントロールセンターの概要">
 </p>
+
+<details>
+  <summary><strong>📸 管理しやすい設計。 — セットアップから高度な管理まで、JustVoxel の実際の画面をご覧ください。</strong></summary>
+
+  <table>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/control-center.webp"><img src="../docs/images/screenshots/control-center.webp" alt="ボクセル風景の壁紙の上にコントロールセンターを表示した JustVoxel のデスクトップ風ワークスペース" width="100%"></a><br><sub><strong>コントロールセンター</strong></sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/minecraft-servers.webp"><img src="../docs/images/screenshots/minecraft-servers.webp" alt="稼働中の 11 個の Minecraft サーバーインスタンスと、メモリ、ゲーム用ポート、起動・停止などの操作項目" width="100%"></a><br><sub><strong>Minecraft サーバー</strong> — 一つのシステムで稼働する独立したサーバー。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/plugins-mods.webp"><img src="../docs/images/screenshots/plugins-mods.webp" alt="プロバイダーで絞り込み、互換性を確認できる JustVoxel のプラグインと MOD の検索画面" width="100%"></a><br><sub><strong>プラグインと MOD</strong> — 対応プロバイダーと互換性のあるリリースを確認できます。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/simple-setup.webp"><img src="../docs/images/screenshots/simple-setup.webp" alt="Minecraft サーバーを作成する際のかんたん設定と詳細設定の選択肢" width="100%"></a><br><sub><strong>かんたん設定</strong> — 推奨の初期設定で始められます。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/advanced-setup.webp"><img src="../docs/images/screenshots/advanced-setup.webp" alt="サーバーソフトウェアの候補を表示した Minecraft の詳細設定ウィザード" width="100%"></a><br><sub><strong>詳細設定</strong> — ソフトウェア、リソース、ストレージなどを選べます。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/server-migration.webp"><img src="../docs/images/screenshots/server-migration.webp" alt="サーバーソフトウェアの対応する変換先を表示した移行画面" width="100%"></a><br><sub><strong>サーバーの移行</strong> — 互換性のあるソフトウェアの切り替えやクローン作成の選択肢を確認できます。</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/storage-network.webp"><img src="../docs/images/screenshots/storage-network.webp" alt="ストレージ、OS 更新、Minecraft ネットワーク設定の移動可能なウィンドウ。環境固有の情報は非表示" width="100%"></a><br><sub><strong>システムと Minecraft ネットワーク</strong> — ストレージ、更新、ネットワークへの参加を管理できます。</sub></td>
+      <td align="center" width="50%"><a href="../docs/images/screenshots/remote-access.webp"><img src="../docs/images/screenshots/remote-access.webp" alt="リモートアクセスのプロバイダー、メッセージサービス連携、システムの稼働状態。環境固有の情報は非表示" width="100%"></a><br><sub><strong>リモートアクセスと連携</strong> — ネットワーク、ボット、稼働状態を一つのワークスペースで確認できます。</sub></td>
+    </tr>
+  </table>
+
+  <p align="center"><sub>画像はデモ環境のものです。環境固有の情報の一部は伏せています。</sub></p>
+</details>
 
 JustVoxel は、Minecraft サーバーのセルフホスティング専用アプライアンスです。対応する PC、ノート PC、物理サーバー、仮想マシン、または独自の OS イメージを使えるホスティングサービスにインストールすれば、ブラウザーから Minecraft を管理できます。
 
