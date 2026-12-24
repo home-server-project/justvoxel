@@ -554,6 +554,15 @@ def provision(action, instance, *selection):
                         shutil.rmtree(work)
                     populate(work, root, configs)
                     configure(work, 'backend', game)
+                    helper = Path(__file__).with_name('playit-nethernet-geyser.py')
+                    if helper.is_file():
+                        runpy.run_path(str(helper))['sync_geyser_playit_nethernet'](
+                            work/'plugins/Geyser',
+                            int(runtime['bedrock_port']),
+                            1000,
+                            1000,
+                            '/proxy/plugins/Geyser/playit-nxs.token',
+                        )
                     target = work/'plugins/Geyser/key.pem'
                     provision_key(target, key)
                     os.chown(target, 1000, 1000)

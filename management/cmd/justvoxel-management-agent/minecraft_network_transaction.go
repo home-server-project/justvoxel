@@ -941,7 +941,7 @@ func networkQuadlets(n minecraftNetworkState) map[string][]byte {
 	if !n.Config.Enabled {
 		return map[string][]byte{}
 	}
-	unit := "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Container]\nNetwork=" + minecraftNetworkName + ".network\n"
+	unit := "[Unit]\nWants=network-online.target\nAfter=network-online.target playit.service tailscaled.service netbird.service\n[Container]\nNetwork=" + minecraftNetworkName + ".network\n"
 	guard := "\n[Service]\nExecStartPre=" + minecraftNetworkHelper + " check\nRestart=always\nRestartSec=10\nTimeoutStartSec=900\nTimeoutStopSec=240\n[Install]\nWantedBy=multi-user.target\n"
 	return map[string][]byte{
 		minecraftNetworkName + ".network": []byte("[Network]\nNetworkName=" + minecraftNetworkName + "\nDriver=bridge\n"),

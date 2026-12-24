@@ -31,6 +31,7 @@ type remoteProvider struct {
 	Connected         bool           `json:"connected"`
 	IP                string         `json:"ip,omitempty"`
 	Tunnels           []playitTunnel `json:"tunnels,omitempty"`
+	NetherNetPorts    []int          `json:"nethernet_ports,omitempty"`
 }
 
 type remoteProviderMetadata struct {
@@ -400,6 +401,9 @@ func remoteProviderStatus(ctx context.Context, provider remoteProviderMetadata) 
 		} else if status.ServiceState == "deactivating" {
 			status.Summary = "Stopping"
 		}
+	}
+	if provider.id == "playit" {
+		status.NetherNetPorts = playitNetherNetConfiguredPorts()
 	}
 	return status, nil
 }

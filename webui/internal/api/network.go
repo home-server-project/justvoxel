@@ -233,6 +233,7 @@ type RemoteAccessProvider struct {
 	Connected         bool           `json:"connected"`
 	IP                string         `json:"ip,omitempty"`
 	Tunnels           []PlayitTunnel `json:"tunnels,omitempty"`
+	NetherNetPorts    []int          `json:"nethernet_ports,omitempty"`
 }
 
 type PlayitTunnel struct {
@@ -332,5 +333,38 @@ func (c *Client) NordVPNTokenLogin(ctx context.Context, session, token string) (
 	transport.Timeout = 35 * time.Second
 	client.http = &transport
 	err := client.do(ctx, http.MethodPost, "/v1/admin/network/remote-access/nordvpn", session, map[string]string{"action": "token-login", "token": token}, &out)
+	return out, err
+}
+
+type PlayitNetherNetResult struct {
+	OK             bool     `json:"ok"`
+	NetherNetPorts []int    `json:"nethernet_ports,omitempty"`
+	Restarted      []string `json:"restarted,omitempty"`
+}
+
+func ValidPlayitNetherNetToken(value string) bool {
+	if len(value) < 8 || len(value) > 4096 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b < 0x21 || b > 0x7e || b == '\'' || b == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) PlayitNetherNet(ctx context.Context, session, action string, port int, token string) (PlayitNetherNetResult, error) {
+	var out PlayitNetherNetResult
+	client := *c
+	transport := *c.http
+	transport.Timeout = 35 * time.Second
+	client.http = &transport
+	payload := map[string]any{"action": action, "port": port}
+	if token != "" {
+		payload["token"] = token
+	}
+	err := client.do(ctx, http.MethodPost, "/v1/admin/network/remote-access/playit/nethernet", session, payload, &out)
 	return out, err
 }

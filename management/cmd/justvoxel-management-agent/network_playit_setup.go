@@ -87,6 +87,7 @@ func (w *playitClaimWriter) Write(data []byte) (int, error) {
 }
 
 func registerPlayitSetupRoutes(mux *http.ServeMux, s *server) {
+	mux.HandleFunc("POST /v1/admin/network/remote-access/playit/nethernet", s.networkPlayitNetherNet)
 	mux.HandleFunc("POST /v1/admin/network/remote-access/playit/relink", s.networkPlayitRelink)
 	mux.HandleFunc("GET /v1/admin/network/remote-access/playit/setup", s.networkPlayitSetup)
 	mux.HandleFunc("POST /v1/admin/network/remote-access/playit/setup", s.networkPlayitSetup)

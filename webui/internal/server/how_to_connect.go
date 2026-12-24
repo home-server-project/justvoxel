@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -317,6 +318,16 @@ func newConnectionGuide(status api.Status, remote api.RemoteAccessStatus, server
 						edition = "Bedrock"
 					}
 					if edition == "" {
+						continue
+					}
+					if edition == "Bedrock" && slices.Contains(provider.NetherNetPorts, number) {
+						host := tunnel.DisplayAddress
+						if splitHost, _, splitErr := net.SplitHostPort(tunnel.DisplayAddress); splitErr == nil {
+							host = splitHost
+						}
+						if validConnectionHost(host) {
+							method.Endpoints = append(method.Endpoints, connectionEndpoint{Edition: "Bedrock", Address: host, Port: "19132", JoinAddress: net.JoinHostPort(host, "19132")})
+						}
 						continue
 					}
 					if endpoint, ok := playitConnectionEndpoint(tunnel.DisplayAddress, edition); ok {
