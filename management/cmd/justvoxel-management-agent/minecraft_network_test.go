@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2127,5 +2128,136 @@ func TestMinecraftNetworkWhitelistTransactionPreservesStandaloneState(t *testing
 				t.Fatal("reconfiguration or re-enrollment synchronized backend players", err, n.Whitelist)
 			}
 		})
+	}
+}
+
+func TestMinecraftNetworkResolveBedrockXUIDNumberAndString(t *testing.T) {
+	oldClient := pluginDownloadClient
+	t.Cleanup(func() { pluginDownloadClient = oldClient })
+
+	makeResp := func(status int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: status,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	var status int
+	var payload string
+	pluginDownloadClient = &http.Client{Transport: pluginTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.geysermc.org" {
+			t.Fatalf("unexpected lookup host: %s", r.URL.String())
+		}
+		return makeResp(status, payload), nil
+	})}
+
+	const wantUUID = "00000000-0000-0000-0009-01f0a6c45bee"
+
+	for _, tc := range []struct {
+		name     string
+		input    string
+		payload  string
+		wantName string
+	}{
+		{name: "number", input: "Player212707124", payload: `{"xuid":2535407892061166}`, wantName: ".Player212707124"},
+		{name: "string", input: "Player212707124", payload: `{"xuid":"2535407892061166"}`, wantName: ".Player212707124"},
+		{name: "string with space", input: "Cool Player", payload: `{"xuid":"2535407892061166"}`, wantName: ".Cool_Player"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, payload = http.StatusOK, tc.payload
+			got, err := networkResolvePlayer(context.Background(), "bedrock", tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.UUID != wantUUID || got.Name != tc.wantName {
+				t.Fatalf("got %+v, want UUID=%s Name=%s", got, wantUUID, tc.wantName)
+			}
+		})
+	}
+
+	for _, bad := range []string{
+		`{"xuid":0}`,
+		`{"xuid":"0"}`,
+		`{"xuid":-1}`,
+		`{"xuid":"abc"}`,
+		`{"xuid":null}`,
+		`{"xuid":{}}`,
+	} {
+		t.Run("invalid/"+bad, func(t *testing.T) {
+			status, payload = http.StatusOK, bad
+			if got, err := networkResolvePlayer(context.Background(), "bedrock", "Player212707124"); err == nil {
+				t.Fatalf("expected error for %s, got %+v", bad, got)
+			}
+		})
+	}
+
+	status, payload = http.StatusServiceUnavailable, `{"message":"Unable to find user in our cache."}`
+	if _, err := networkResolvePlayer(context.Background(), "bedrock", "Player212707124"); err == nil || !strings.Contains(err.Error(), "not in Geyser's cache yet") {
+		t.Fatalf("expected cache-miss message for 503, got %v", err)
+	}
+}
+
+func TestMinecraftNetworkWhitelistBedrockFallbackFromVelocityJournal(t *testing.T) {
+	f, c := networkTransactionFixture(t)
+	if err := networkApply(context.Background(), f.backend, c); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := networkLockFixture(t, f)
+
+	oldClient := pluginDownloadClient
+	t.Cleanup(func() { pluginDownloadClient = oldClient })
+	pluginDownloadClient = &http.Client{Transport: pluginTestTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"message":"Unable to find user in our cache."}`)),
+		}, nil
+	})}
+
+	journal := strings.Join([]string{
+		`[03:47:01 INFO] [floodgate]: Floodgate player who is logged in as .Player212707124 00000000-0000-0000-0009-000000000001 joined`,
+		`[03:47:20 INFO] [floodgate]: Floodgate player who is logged in as .Cool_Player 00000000-0000-0000-0009-01f0a6c45bef joined`,
+		`[03:47:27 INFO] [floodgate]: Floodgate player who is logged in as .Player212707124 00000000-0000-0000-0009-01f0a6c45bee joined`,
+		`[03:47:28 INFO]: <Player> [floodgate]: Floodgate player who is logged in as .Player212707124 00000000-0000-0000-0009-deadbeef0001 joined`,
+		`[03:47:29 INFO]: [connected player] .Player212707124 (/100.95.67.8:0) has disconnected: You are not whitelisted on this server!`,
+	}, "\n")
+
+	original := f.backend.command
+	f.backend.command = func(ctx context.Context, command string, args ...string) ([]byte, error) {
+		if command == "journalctl" && slices.Contains(args, "justvoxel-velocity.service") {
+			return []byte(journal), nil
+		}
+		return original(ctx, command, args...)
+	}
+
+	rr := httptest.NewRecorder()
+	s.minecraftNetworkWhitelist(rr, authorizedRequest("POST", "/v1/minecraft/network/whitelist", `{"action":"add","platform":"bedrock","name":"Player212707124"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Player212707124 status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	s.minecraftNetworkWhitelist(rr, authorizedRequest("POST", "/v1/minecraft/network/whitelist", `{"action":"add","platform":"bedrock","name":"Cool Player"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Cool Player status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	n, err := networkRead(f.backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []minecraftNetworkPlayer{
+		{UUID: "00000000-0000-0000-0009-01f0a6c45bee", Name: ".Player212707124"},
+		{UUID: "00000000-0000-0000-0009-01f0a6c45bef", Name: ".Cool_Player"},
+	}
+	if !reflect.DeepEqual(n.Whitelist, want) {
+		t.Fatalf("whitelist = %+v, want %+v", n.Whitelist, want)
+	}
+
+	rr = httptest.NewRecorder()
+	s.minecraftNetworkWhitelist(rr, authorizedRequest("POST", "/v1/minecraft/network/whitelist", `{"action":"add","platform":"bedrock","name":"NeverJoined"}`))
+	if rr.Code == http.StatusOK || !strings.Contains(rr.Body.String(), "not in Geyser's cache yet") {
+		t.Fatalf("NeverJoined status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 }
