@@ -362,6 +362,10 @@ COMPONENT_BYTES = 0
 
 
 def numeric(value):
+    floor = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})-', value)
+    if floor:
+        parts = tuple(map(int, floor[1].split('.')))
+        return parts + (0,) * (4-len(parts)) + (-4, ())
     match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-(alpha|beta|rc)(?:[.-]([0-9]+(?:\.[0-9]+){0,2})(?:\.([a-z]))?)?)?(?:\+[A-Za-z0-9.-]+)?', value)
     if not match:
         raise ValueError('unrecognized dependency version')
@@ -403,10 +407,12 @@ def accepts(rule, value):
     match = re.fullmatch(r'\[([0-9.]+),([0-9.]+)?\)',rule)
     if match:
         return numeric(match[1]) <= numeric(value) and (not match[2] or numeric(value)<numeric(match[2]))
-    version = r'[0-9]+(?:\.[0-9]+){0,3}(?:-(?:alpha|beta|rc)(?:[.-][0-9]+(?:\.[0-9]+){0,2}(?:\.[a-z])?)?)?(?:\+[A-Za-z0-9.-]+)?'
+    version = r'(?:[0-9]+(?:\.[0-9]+){0,3}(?:-(?:alpha|beta|rc)(?:[.-][0-9]+(?:\.[0-9]+){0,2}(?:\.[a-z])?)?)?(?:\+[A-Za-z0-9.-]+)?|[0-9]+(?:\.[0-9]+){0,3}-)'
     if re.fullmatch(r'(?:>=|>|<=|<|=)?'+version+r'(?: (?:>=|>|<=|<|=)?'+version+r')*',rule):
-        for clause in rule.split():
-            match = re.fullmatch(r'(>=|>|<=|<|=)?('+version+r')',clause)
+        clauses = [re.fullmatch(r'(>=|>|<=|<|=)?('+version+r')',clause) for clause in rule.split()]
+        if any(clause[2].endswith('-') and clause[1] in (None,'=') for clause in clauses):
+            return False
+        for match in clauses:
             a,b = numeric(value),numeric(match[2])
             if not {None:a==b,'=':a==b,'>=':a>=b,'>':a>b,'<=':a<=b,'<':a<b}[match[1]]:
                 return False

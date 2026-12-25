@@ -116,6 +116,9 @@ func (c *Client) MinecraftInstanceVersionStatus(ctx context.Context, session, id
 	req.Header.Set("Accept", "application/json")
 	client := *c.http
 	client.Timeout = 95 * time.Second
+	if serverType == "" || serverType == "fabric" || serverType == "neoforge" {
+		client.Timeout = 5*time.Minute + 5*time.Second
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return out, fmt.Errorf("management API unavailable: %w", err)

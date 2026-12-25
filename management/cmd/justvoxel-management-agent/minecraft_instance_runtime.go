@@ -522,6 +522,7 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 		}
 		if c.PreserveContent || !javaServerManagedViaVersion(c.Software) {
 			source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+			source = regexp.MustCompile(`(?m)^MODRINTH_ALLOWED_VERSION_TYPE=.*\n`).ReplaceAllString(source, "")
 		} else if c.OmitViaVersion || c.OmitViaBackwards {
 			projects := make([]string, 0, 2)
 			if !c.OmitViaVersion {
@@ -532,6 +533,7 @@ func renderValidatedInstanceRuntimes(ctx minecraftInstanceRuntimeContext, ordere
 			}
 			if len(projects) == 0 {
 				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "")
+				source = regexp.MustCompile(`(?m)^MODRINTH_ALLOWED_VERSION_TYPE=.*\n`).ReplaceAllString(source, "")
 			} else {
 				source = regexp.MustCompile(`(?m)^MODRINTH_PROJECTS=.*\n`).ReplaceAllString(source, "MODRINTH_PROJECTS="+strings.Join(projects, ",")+"\n")
 			}

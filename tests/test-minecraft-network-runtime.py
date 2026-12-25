@@ -2361,5 +2361,13 @@ class NeoForgeSuspendedCrossplay(SuspendedCrossplayCases,unittest.TestCase):
             (Path(cache_dir)/('a'*64)).mkdir()
             self.assertNotEqual(with_rotated,runtime['availability_key'](self.instance))
 
+    def test_fabric_trailing_dash_bounds(self):
+        accepts = runtime['accepts']
+        self.assertTrue(accepts('>=1.21.11- <1.21.12-','1.21.11'))
+        self.assertTrue(accepts('>=1.21.11- <1.21.12-','1.21.11-alpha.1'))
+        self.assertFalse(accepts('>=1.21.11- <1.21.12-','1.21.12'))
+        self.assertFalse(accepts('>=1.21.11- <1.21.12-','1.21.12-alpha.1'))
+        self.assertFalse(accepts('=1.21.11-','1.21.11'))
+
 if __name__ == '__main__':
     unittest.main()

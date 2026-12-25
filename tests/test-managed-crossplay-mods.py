@@ -216,7 +216,7 @@ class ManagedModPreparation(unittest.TestCase):
 
     def test_candidate_separate_search(self):
         self.use_neoforge()
-        for reason in ('IncompleteSearch', 'Unsupported'):
+        for reason in ('IncompleteSearch', 'Unsupported', 'TransientPublisherError'):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 def missing():
                     raise self.ns[reason]('no result')
@@ -279,6 +279,79 @@ class ManagedModPreparation(unittest.TestCase):
                         archive.writestr(PROTOCOL_CLASS, protocol_class(*protocols, platform=platform))
                         archive.writestr('org/cloudburstmc/protocol/bedrock/codec/v9999/Bedrock_v9999.class', b'')
                     self.assertEqual(self.ns['bedrock_protocols'](data.getvalue()), list(protocols))
+
+    def test_legacy_protocol_class_and_duplicate_rejection(self):
+        legacy_name = 'org/geysermc/geyser/network/GameProtocol'
+        legacy_file = legacy_name + '.class'
+        legacy_bytes = protocol_class(924, 944, 975, 1001, platform='fabric')
+        # Rewrite the class internal name in the constant pool (UTF-8 length + bytes).
+        modern_internal = PROTOCOL_CLASS.removesuffix('.class').encode('ascii')
+        legacy_internal = legacy_name.encode('ascii')
+        import struct as _struct
+        legacy_bytes = legacy_bytes.replace(
+            _struct.pack('>H', len(modern_internal)) + modern_internal,
+            _struct.pack('>H', len(legacy_internal)) + legacy_internal,
+        )
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr(legacy_file, legacy_bytes)
+        self.assertEqual(self.ns['bedrock_protocols'](data.getvalue()), [924, 944, 975, 1001])
+
+        both = io.BytesIO()
+        with zipfile.ZipFile(both, 'w') as archive:
+            archive.writestr(PROTOCOL_CLASS, protocol_class(2259, platform='fabric'))
+            archive.writestr(legacy_file, legacy_bytes)
+        with self.assertRaisesRegex(self.ns['VerificationError'], 'duplicate'):
+            self.ns['bedrock_protocols'](both.getvalue())
+
+    def test_fabric_trailing_dash_bounds_and_one_arg_register(self):
+        accepts = self.ns['accepts']
+        self.assertTrue(accepts('>=1.21.11- <1.21.12-', '1.21.11', strict=True))
+        self.assertTrue(accepts('>=1.21.11- <1.21.12-', '1.21.11-alpha.1', strict=True))
+        self.assertFalse(accepts('>=1.21.11- <1.21.12-', '1.21.12', strict=True))
+        self.assertFalse(accepts('>=1.21.11- <1.21.12-', '1.21.12-alpha.1', strict=True))
+        with self.assertRaises(self.ns['VerificationError']):
+            accepts('=1.21.11-', '1.21.11', strict=True)
+
+        # Build a GameProtocol class mixing 2-arg register(codec, String[]) and 1-arg register(codec).
+        import struct as _struct
+        entries = []
+        def constant(tag, *refs):
+            entries.append(_struct.pack('>B' + 'H' * len(refs), tag, *refs))
+            return len(entries)
+        def utf(val):
+            constant(1, len(val))
+            entries[-1] += val.encode('ascii')
+            return len(entries)
+        def member(tag, owner_s, name_s, desc_s):
+            return constant(tag, constant(7, utf(owner_s)), constant(12, utf(name_s), utf(desc_s)))
+        owner = PROTOCOL_CLASS.removesuffix('.class')
+        this_class = constant(7, utf(owner))
+        superclass = constant(7, utf('java/lang/Object'))
+        string_cls = constant(7, utf('java/lang/String'))
+        pkg = 'org/geysermc/geyser/shaded/org/cloudburstmc/protocol/bedrock/codec'
+        codec_type = f'L{pkg}/BedrockCodec;'
+        reg2 = member(10, owner, 'register', f'({codec_type}[Ljava/lang/String;)V')
+        reg1 = member(10, owner, 'register', f'({codec_type})V')
+        c1 = member(9, f'{pkg}/v844/Bedrock_v844', 'CODEC', codec_type)
+        c2 = member(9, f'{pkg}/v898/Bedrock_v898', 'CODEC', codec_type)
+        lbl = constant(8, utf('1.21.10'))
+        bytecode = (
+            _struct.pack('>BH', 0xb2, c1) + bytes([0x04]) + _struct.pack('>BH', 0xbd, string_cls)
+            + bytes([0x59, 0x03, 0x12, lbl, 0x53]) + _struct.pack('>BH', 0xb8, reg2)
+            + _struct.pack('>BH', 0xb2, c2) + _struct.pack('>BH', 0xb8, reg1) + b'\xb1'
+        )
+        method_n, desc_n, code_n = utf('<clinit>'), utf('()V'), utf('Code')
+        body = _struct.pack('>HHI', 5, 0, len(bytecode)) + bytecode + bytes(4)
+        cls_bytes = (
+            _struct.pack('>IHHH', 0xcafebabe, 0, 69, len(entries) + 1) + b''.join(entries)
+            + _struct.pack('>11HI', 0x21, this_class, superclass, 0, 0, 1, 8, method_n, desc_n, 1, code_n, len(body))
+            + body + bytes(2)
+        )
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr(PROTOCOL_CLASS, cls_bytes)
+        self.assertEqual(self.ns['bedrock_protocols'](data.getvalue()), [844, 898])
 
     def test_protocol_class_errors(self):
         valid = protocol_class(2259)

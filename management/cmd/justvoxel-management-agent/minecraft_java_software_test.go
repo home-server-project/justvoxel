@@ -179,8 +179,8 @@ func TestNewJavaRuntimeIsolationAndIntegrations(t *testing.T) {
 				if !strings.Contains(env, "TYPE="+strings.ToUpper(software)+"\n") || !strings.Contains(env, "VERSION="+version+"\n") || !strings.Contains(quadlet, "itzg/minecraft-server:"+c.ImageTag) {
 					t.Fatal("missing exact software/game selection")
 				}
-				for _, forbidden := range []string{"MODRINTH_PROJECTS=", "PAPER_CHANNEL=", "GEYSER", "FLOODGATE", "PLUGINS="} {
-					if strings.Contains(env, forbidden) && !(software == "spigot" && forbidden == "MODRINTH_PROJECTS=") {
+				for _, forbidden := range []string{"MODRINTH_PROJECTS=", "MODRINTH_ALLOWED_VERSION_TYPE=", "PAPER_CHANNEL=", "GEYSER", "FLOODGATE", "PLUGINS="} {
+					if strings.Contains(env, forbidden) && !(software == "spigot" && (forbidden == "MODRINTH_PROJECTS=" || forbidden == "MODRINTH_ALLOWED_VERSION_TYPE=")) {
 						t.Fatalf("new type gained integration %s", forbidden)
 					}
 				}
@@ -404,6 +404,9 @@ func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
 		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion,paper:viabackwards\n") {
 			t.Fatalf("expected both Modrinth projects, got:\n%s", env)
 		}
+		if !strings.Contains(env, "\nMODRINTH_ALLOWED_VERSION_TYPE=beta\n") {
+			t.Fatalf("expected MODRINTH_ALLOWED_VERSION_TYPE=beta, got:\n%s", env)
+		}
 	})
 
 	t.Run("spigot-missing-viabackwards", func(t *testing.T) {
@@ -421,6 +424,9 @@ func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
 		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion\n") {
 			t.Fatalf("expected only paper:viaversion, got:\n%s", env)
 		}
+		if !strings.Contains(env, "\nMODRINTH_ALLOWED_VERSION_TYPE=beta\n") {
+			t.Fatalf("expected MODRINTH_ALLOWED_VERSION_TYPE=beta, got:\n%s", env)
+		}
 	})
 
 	t.Run("both-unavailable-no-bedrock-omits-line", func(t *testing.T) {
@@ -435,6 +441,9 @@ func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
 		}
 		if strings.Contains(env, "MODRINTH_PROJECTS=") {
 			t.Fatalf("expected MODRINTH_PROJECTS to be omitted, got:\n%s", env)
+		}
+		if strings.Contains(env, "MODRINTH_ALLOWED_VERSION_TYPE=") {
+			t.Fatalf("expected MODRINTH_ALLOWED_VERSION_TYPE to be omitted, got:\n%s", env)
 		}
 	})
 
@@ -451,6 +460,9 @@ func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
 		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion\n") {
 			t.Fatalf("expected paper:viaversion retained, got:\n%s", env)
 		}
+		if !strings.Contains(env, "\nMODRINTH_ALLOWED_VERSION_TYPE=beta\n") {
+			t.Fatalf("expected MODRINTH_ALLOWED_VERSION_TYPE=beta, got:\n%s", env)
+		}
 	})
 
 	t.Run("lookup-error-fails-open", func(t *testing.T) {
@@ -464,6 +476,9 @@ func TestManagedModrinthProjectsOmitUnavailableRelease(t *testing.T) {
 		_, env := renderEnv(t, backend, instanceRuntimeRecord{}, c)
 		if !strings.Contains(env, "\nMODRINTH_PROJECTS=paper:viaversion,paper:viabackwards\n") {
 			t.Fatalf("expected fail-open defaults, got:\n%s", env)
+		}
+		if !strings.Contains(env, "\nMODRINTH_ALLOWED_VERSION_TYPE=beta\n") {
+			t.Fatalf("expected MODRINTH_ALLOWED_VERSION_TYPE=beta, got:\n%s", env)
 		}
 	})
 
