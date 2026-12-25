@@ -181,6 +181,40 @@ for failure in tls timeout malformed missing_artifact invalid_artifact; do
         <<< "$(neo_fixture=${failure} resolve_switch_matrix_java_release neoforge 26.3)" >/dev/null
 done
 
+# Latest/Specific opt-in allows prerelease loaders for NeoForge and Fabric while
+# still preferring stable loaders whenever available.
+jq -e '.game == "26.3" and .loader == "26.3.0.99" and (has("channel") | not)' \
+    <<< "$(JV_ALLOW_PRERELEASE_LOADER=1 resolve_setup_java_runtime neoforge pinned 26.3)" >/dev/null
+curl() {
+    local exact=no response
+    [[ ${1:-} != --write-out ]] || { exact=yes; shift 2; }
+    case "${*: -1}" in
+        */neoforge/maven-metadata.xml)
+            case "${neo_fixture:-}" in
+                beta_only) printf '%s' '<metadata><versioning><versions><version>26.3.0.9-beta</version><version>26.3.0.100-beta</version></versions></versioning></metadata>' ;;
+                alpha_only) printf '%s' '<metadata><versioning><versions><version>26.3.0.2-alpha.1</version><version>26.3.0.2-alpha.10</version></versions></versioning></metadata>' ;;
+                *) setup_fixture_curl "$@" || return "$?" ;;
+            esac ;;
+        */neoforge/26.3.0.100-beta/*-installer.jar.sha1|*/neoforge/26.3.0.2-alpha.10/*-installer.jar.sha1)
+            printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+        https://meta.fabricmc.net/v2/versions/loader/26.3)
+            printf '%s' '[{"loader":{"version":"0.20.0-beta.1","stable":false}}]' ;;
+        https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.0-beta.1/server/json)
+            printf '%s' '{"inheritsFrom":"26.3","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotServer","libraries":[{"name":"net.fabricmc:fabric-loader:0.20.0-beta.1"}]}' ;;
+        *)
+            response="$(setup_fixture_curl "$@")" || return "$?"
+            printf '%s' "${response}" ;;
+    esac
+    if [[ ${exact} == yes ]]; then printf '\n200'; fi
+}
+jq -e '.game == "26.3" and .loader == "26.3.0.100-beta" and .channel == "BETA"' \
+    <<< "$(neo_fixture=beta_only JV_ALLOW_PRERELEASE_LOADER=1 resolve_setup_java_runtime neoforge pinned 26.3)" >/dev/null
+jq -e '.game == "26.3" and .loader == "26.3.0.2-alpha.10" and .channel == "ALPHA"' \
+    <<< "$(neo_fixture=alpha_only JV_ALLOW_PRERELEASE_LOADER=1 resolve_setup_java_runtime neoforge pinned 26.3)" >/dev/null
+reject resolve_setup_java_runtime fabric pinned 26.3
+jq -e '.game == "26.3" and .loader == "0.20.0-beta.1" and .channel == "BETA"' \
+    <<< "$(JV_ALLOW_PRERELEASE_LOADER=1 resolve_setup_java_runtime fabric pinned 26.3)" >/dev/null
+
 # A Switch lookup retries the same publisher request once for transient HTTP
 # failures. An authoritative 404 returns immediately.
 publisher_attempts="$(mktemp)"

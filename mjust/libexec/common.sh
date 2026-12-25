@@ -456,8 +456,8 @@ jv_crossplay_viaversion_supports() {
         return 5
     }
     result="$(jq -ers --arg project "${project}" --arg game "${game}" --arg geyser "${geyser}" --arg mode "${mode}" '
-        def compatible_release:
-            .status == "listed" and .version_type == "release" and
+        def compatible_version($vtype):
+            .status == "listed" and .version_type == $vtype and
             (.game_versions | index($game) != null and index($geyser) != null) and
             (.loaders | index("paper") != null);
         def primary_file:
@@ -466,12 +466,8 @@ jv_crossplay_viaversion_supports() {
             (.size | type == "number" and . > 0) and
             (.url | type == "string" and startswith("https://cdn.modrinth.com/data/" + $project + "/"));
         def strings: type == "array" and all(.[]; type == "string");
-        select(length == 1) | .[0] | select(type == "array" and
-            all(.[]; type == "object" and .project_id == $project and
-                (.status | type == "string") and (.version_type | type == "string") and
-                (.game_versions | strings) and (.loaders | strings) and (.files | type == "array"))) |
-        if $mode == "artifact" then
-            map(select(compatible_release and
+        def extract_artifacts($vtype):
+            map(select(compatible_version($vtype) and
                 (.id | type == "string" and test("^[A-Za-z0-9]{8}$")) and
                 (.date_published | type == "string") and
                 (.dependencies | type == "array" and all(.[]; .dependency_type == "optional" or .dependency_type == "embedded")))) |
@@ -480,10 +476,17 @@ jv_crossplay_viaversion_supports() {
                 select(.filename | test("^[A-Za-z0-9._+-]{1,195}[.]jar$")) |
                 select(.url == ("https://cdn.modrinth.com/data/" + $project + "/versions/" + $id + "/" + .filename)) |
                 select(.size <= 67108864 and (.hashes.sha512 | type == "string" and test("^[a-f0-9]{128}$"))) |
-                {project:"viaversion", url, sha512:.hashes.sha512}) | .[0] // empty | @json
+                {project:"viaversion", url, sha512:.hashes.sha512});
+        select(length == 1) | .[0] | select(type == "array" and
+            all(.[]; type == "object" and .project_id == $project and
+                (.status | type == "string") and (.version_type | type == "string") and
+                (.game_versions | strings) and (.loaders | strings) and (.files | type == "array"))) |
+        if $mode == "artifact" then
+            ((extract_artifacts("release") + extract_artifacts("beta")) | .[0] // empty | @json)
         else
-            if any(.[]; compatible_release and any(.files[]; primary_file)) then "verified"
-            elif any(.[]; compatible_release) then "artifact_unverified"
+            if any(.[]; compatible_version("release") and any(.files[]; primary_file)) then "verified"
+            elif any(.[]; compatible_version("beta") and any(.files[]; primary_file)) then "verified"
+            elif any(.[]; compatible_version("release") or compatible_version("beta")) then "artifact_unverified"
             else "unsupported" end
         end
     ' <<< "${metadata}" 2>/dev/null)" || return 6
@@ -1021,7 +1024,8 @@ java_server_version_available() {
 # Publisher-aware discovery. Every selected pin is checked by the existing
 # exact upstream verifier before it can leave this resolver.
 resolve_setup_loader() {
-    local software="$1" game="$2" metadata prefix
+    local software="$1" game="$2" allow_prerelease="${3:-no}" metadata prefix
+    [[ ${classify_exact_release:-0} != 1 ]] || allow_prerelease=no
     case "${software}" in
         paper|purpur|vanilla|spigot|pufferfish|leaf) return 0 ;;
         fabric|quilt)
@@ -1034,12 +1038,22 @@ resolve_setup_loader() {
                         (.stable == null or (.stable | type == "boolean"))))' <<< "${metadata}")" || return 6
                 [[ ${metadata} != '[]' ]] || return 3
             fi
-            jq -er --arg software "${software}" '
+            if jq -er --arg software "${software}" '
                 [.[] | .loader
                     | select(if $software == "fabric" then .stable == true else .stable != false end)
                     | .version | select(test("^[0-9]+([.][0-9]+){1,3}$"))]
                 | if $software == "quilt" then sort_by(split(".") | map(tonumber)) | last else first end
-                // empty' <<< "${metadata}" || return 7
+                // empty' <<< "${metadata}"; then
+                return 0
+            fi
+            if [[ ${software} == fabric && ${allow_prerelease} == yes ]]; then
+                jq -er '
+                    [.[] | .loader | .version
+                        | select(type == "string" and test("^[0-9]+([.][0-9]+){1,3}(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$"))]
+                    | first // empty' <<< "${metadata}" || return 7
+                return 0
+            fi
+            return 7
             ;;
         forge)
             metadata="$(java_publisher_catalog_response --connect-timeout 3 --max-time 8 -fsSL https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json)" || return "$?"
@@ -1070,17 +1084,30 @@ for element in catalogs[0]:
     if element.tag != "version" or len(element) or not (element.text or "").strip():
         sys.exit(6)
     if element.text.startswith(sys.argv[1]):
+        if re.fullmatch(r"[0-9]+(?:[.][0-9]+){2,3}(?:-[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*)?\+[A-Za-z0-9.-]+", element.text):
+            continue
         if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2,3}(?:-[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*)?", element.text):
             sys.exit(6)
         matched.append(element.text)
 if not matched:
     sys.exit(3)
 stable = [version for version in matched if re.fullmatch(r"[0-9]+(?:[.][0-9]+){2,3}", version)]
-if not stable:
+if stable:
+    stable.sort(key=lambda version: tuple(map(int, version.split("."))))
+    print(stable[-1])
+    sys.exit(0)
+if sys.argv[2] != "yes":
     sys.exit(9)
-stable.sort(key=lambda version: tuple(map(int, version.split("."))))
-print(stable[-1])
-' "${prefix}" <<< "${metadata}"
+def prerelease_key(version):
+    base, sep, suffix = version.partition("-")
+    parts = tuple(map(int, base.split(".")))
+    low = suffix.lower()
+    rank = 1 if "alpha" in low else 2 if "beta" in low else 3 if "rc" in low else 0
+    tokens = tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in re.split(r"[.-]", suffix))
+    return (parts, rank, tokens)
+matched.sort(key=prerelease_key)
+print(matched[-1])
+' "${prefix}" "${allow_prerelease}" <<< "${metadata}"
             ;;
         *) return 1 ;;
     esac
@@ -1121,6 +1148,7 @@ resolve_setup_java_runtime() {
         esac
     fi
     while IFS= read -r game; do
+        local loader_channel=''
         image="$(setup_java_image "${game}")" || continue
         [[ ${software} != spigot ]] || image+=-jdk
         if [[ ${classify_exact_release:-0} == 1 ]]; then
@@ -1129,11 +1157,18 @@ resolve_setup_java_runtime() {
                     mojang_release_available "${game}" || return "$?" ;;
             esac
         fi
-        loader="$(resolve_setup_loader "${software}" "${game}")" || {
+        if loader="$(resolve_setup_loader "${software}" "${game}" no)"; then
+            :
+        else
             outcome=$?
-            [[ ${classify_exact_release:-0} != 1 ]] || return "${outcome}"
-            continue
-        }
+            if [[ ${classify_exact_release:-0} != 1 && ${JV_ALLOW_PRERELEASE_LOADER:-0} == 1 && ( ${software} == fabric || ${software} == neoforge ) ]]; then
+                loader="$(resolve_setup_loader "${software}" "${game}" yes)" || continue
+                if [[ ${loader,,} == *alpha* ]]; then loader_channel=ALPHA; else loader_channel=BETA; fi
+            else
+                [[ ${classify_exact_release:-0} != 1 ]] || return "${outcome}"
+                continue
+            fi
+        fi
         validate_java_server_selection "${software}" pinned "${game}" "${loader}" "${image}" || continue
         if [[ ${software} == pufferfish ]]; then
             if [[ ${policy} == pinned ]]; then
@@ -1183,7 +1218,7 @@ resolve_setup_java_runtime() {
             fi
         fi
         reason=''
-        jq -cn --arg game "${game}" --arg loader "${loader}" --arg image "${image}" --arg reason "${reason}" --argjson publisher "${publisher}" --argjson fork "${pufferfish}" '{game:$game,loader:$loader,image:$image,reason:$reason} + $fork + $publisher'
+        jq -cn --arg game "${game}" --arg loader "${loader}" --arg image "${image}" --arg reason "${reason}" --arg channel "${loader_channel}" --argjson publisher "${publisher}" --argjson fork "${pufferfish}" '{game:$game,loader:$loader,image:$image,reason:$reason} + (if $channel != "" then {channel:$channel} else {} end) + $fork + $publisher'
         return
     done <<< "${releases}"
     return 1
@@ -1272,7 +1307,8 @@ resolve_latest_server_version() {
         purpur) purpur_metadata | jq -er '.versions | sort_by(split(".") | map(tonumber)) | last' ;;
         leaf) resolve_setup_java_runtime leaf latest '' | jq -er .game ;;
         # These publishers use Setup's single eligible release selection.
-        vanilla|pufferfish|spigot|fabric|forge|neoforge|quilt) resolve_recommended_server_version ;;
+        vanilla|pufferfish|spigot|forge|quilt) resolve_recommended_server_version ;;
+        fabric|neoforge) JV_ALLOW_PRERELEASE_LOADER=1 resolve_setup_java_runtime "${MINECRAFT_SERVER_TYPE}" recommended '' | jq -er .game ;;
         *) return 1 ;;
     esac
 }
@@ -1335,7 +1371,7 @@ render_runtime_files() {
     # JustVoxel verifies these binaries; the container only owns ViaVersion.
     replace_token "${env_tmp}" PLUGINS_LINE '# Cross-play binaries are managed by JustVoxel.'
     if [[ ${MINECRAFT_SERVER_TYPE} != paper ]]; then sed -i '/^PAPER_CHANNEL=/d' "${env_tmp}"; fi
-    if ! server_supports_viaversion; then sed -i '/^MODRINTH_PROJECTS=/d' "${env_tmp}"; fi
+    if ! server_supports_viaversion; then sed -i '/^MODRINTH_PROJECTS=/d; /^MODRINTH_ALLOWED_VERSION_TYPE=/d' "${env_tmp}"; fi
     if declare -F jv_trace_run >/dev/null; then jv_trace_run install -o root -g root -m0600 "${env_tmp}" "${JV_MC_ENV}"; else install -o root -g root -m0600 "${env_tmp}" "${JV_MC_ENV}"; fi
     rm -f "${env_tmp}"
 

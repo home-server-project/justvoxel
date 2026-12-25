@@ -474,7 +474,7 @@ setup_mod_runtime() (
     umask 077
     mkdir -m 700 -p "${directory}" || exit 1
     [[ ! -L $directory && $(stat -c '%u:%a' "$directory") == "$EUID:700" ]] || exit 1
-    key="$(printf '%s\0' "$@" | sha256sum)" || exit 1
+    key="$(printf '%s\0' "${JV_ALLOW_PRERELEASE_LOADER:-0}" "$@" | sha256sum)" || exit 1
     key=${key%% *}
     slot="$directory/${key:0:2}"
     exec 9>"$slot.lock" || exit 1
@@ -517,11 +517,21 @@ if (( $# == 3 )); then
             fi
             ;;
         leaf) resolved="${leaf_release}" ;;
-        fabric|neoforge) resolved="$(setup_mod_runtime "${target_type}" "${policy}" "$2" || printf '{}')" ;;
+        fabric|neoforge)
+            runtime_policy="${policy}"
+            allow_prerelease=0
+            if [[ ${policy} == latest ]]; then
+                runtime_policy=recommended
+                allow_prerelease=1
+            elif [[ ${policy} == pinned ]]; then
+                allow_prerelease=1
+            fi
+            resolved="$(JV_ALLOW_PRERELEASE_LOADER="${allow_prerelease}" setup_mod_runtime "${target_type}" "${runtime_policy}" "$2" || printf '{}')"
+            ;;
         *)
             runtime_policy="${policy}"
-            # Pufferfish publishes one verified recommendation.
-            if [[ ${target_type}:${policy} == pufferfish:latest ]]; then runtime_policy=recommended; fi
+            # Latest and Recommended share Setup's verified release for these publishers.
+            if [[ ${runtime_policy} == latest ]]; then runtime_policy=recommended; fi
             resolved="$(resolve_setup_java_runtime "${target_type}" "${runtime_policy}" "$2" || printf '{}')"
             ;;
     esac
@@ -587,13 +597,27 @@ if (( $# == 3 )); then
     exit 0
 fi
 discovered_runtime='{}'
+recommended_runtime='{}'
+latest_runtime='{}'
 if [[ ${target_type} == leaf ]]; then
     available="$(jq -r '.[0].game // empty' <<< "${catalog}")"
     available_channel="$(jq -r '.[0].channel // empty' <<< "${catalog}")"
     recommended="$(leaf_select_release recommended '' <<< "${catalog}" | jq -r .game || true)"
+elif [[ ${target_type} == fabric || ${target_type} == neoforge ]]; then
+    recommended_runtime="$(resolve_version_workspace_java_runtime "${target_type}" || printf '{}')"
+    latest_runtime="$(JV_ALLOW_PRERELEASE_LOADER=1 resolve_version_workspace_java_runtime "${target_type}" || printf '{}')"
+    if [[ -z $(jq -r '.game // empty' <<< "${latest_runtime}") ]]; then
+        latest_runtime="${recommended_runtime}"
+    fi
+    discovered_runtime="${latest_runtime}"
+    recommended="$(jq -r '.game // empty' <<< "${recommended_runtime}")"
+    available="$(jq -r '.game // empty' <<< "${latest_runtime}")"
+    available_channel="$(jq -r 'if .game then .channel // "RELEASE" else "" end' <<< "${latest_runtime}")"
 elif [[ ${target_type} == spigot ]] || server_is_mod_loader "${target_type}"; then
     # Latest and Recommended share Setup's verified release for these publishers.
     discovered_runtime="$(resolve_version_workspace_java_runtime "${target_type}" || printf '{}')"
+    recommended_runtime="${discovered_runtime}"
+    latest_runtime="${discovered_runtime}"
     available="$(jq -r '.game // empty' <<< "${discovered_runtime}")"
     recommended="${available}"
     available_channel=''
@@ -698,16 +722,27 @@ elif server_is_mod_loader "${target_type}"; then
     if [[ ${policy} == pinned ]]; then
         if [[ ${candidate} == "${MINECRAFT_VERSION}" && ${candidate} == "${installed}" ]] &&
             validate_java_server_selection "${target_type}" pinned "${candidate}" "${installed_loader}" "${target_image_tag}" &&
-            { [[ ${candidate} == "${available}" && ${installed_loader} == "$(jq -r '.loader // empty' <<< "${discovered_runtime}")" ]] ||
+            { [[ ${candidate} == "${available}" && ${installed_loader} == "$(jq -r '.loader // empty' <<< "${latest_runtime}")" ]] ||
+              [[ ${candidate} == "${recommended}" && ${installed_loader} == "$(jq -r '.loader // empty' <<< "${recommended_runtime}")" ]] ||
               server_version_available "${candidate}" >/dev/null; }; then
             loader="${installed_loader}"
-            candidate_channel=RELEASE
+            if [[ ${installed_loader,,} == *alpha* ]]; then
+                candidate_channel=ALPHA
+            elif [[ ${installed_loader} == *-* ]]; then
+                candidate_channel=BETA
+            else
+                candidate_channel=RELEASE
+            fi
         elif [[ -n ${candidate} ]]; then
             resolved_mod_runtime='{}'
-            if [[ ${candidate} == "${available}" && -n $(jq -r '.loader // empty' <<< "${discovered_runtime}") ]]; then
-                resolved_mod_runtime="${discovered_runtime}"
+            if [[ ${candidate} == "${recommended}" && -n $(jq -r '.loader // empty' <<< "${recommended_runtime}") ]]; then
+                resolved_mod_runtime="${recommended_runtime}"
+            elif [[ ${candidate} == "${available}" && -n $(jq -r '.loader // empty' <<< "${latest_runtime}") ]]; then
+                resolved_mod_runtime="${latest_runtime}"
             else
-                resolved_mod_runtime="$(resolve_setup_java_runtime "${target_type}" pinned "${candidate}" 2>/dev/null || printf '{}')"
+                allow_prerelease=0
+                [[ ${target_type} != fabric && ${target_type} != neoforge ]] || allow_prerelease=1
+                resolved_mod_runtime="$(JV_ALLOW_PRERELEASE_LOADER="${allow_prerelease}" resolve_setup_java_runtime "${target_type}" pinned "${candidate}" 2>/dev/null || printf '{}')"
             fi
             if [[ $(jq -r '.game // empty' <<< "${resolved_mod_runtime}") == "${candidate}" ]]; then
                 resolved_loader="$(jq -r '.loader // empty' <<< "${resolved_mod_runtime}")"
@@ -727,9 +762,14 @@ elif server_is_mod_loader "${target_type}"; then
             fi
         fi
     elif [[ -n ${candidate} ]]; then
+        selected_runtime="${latest_runtime}"
         candidate_channel="${available_channel}"
-        loader="$(jq -r '.loader // empty' <<< "${discovered_runtime}")"
-        resolved_image="$(jq -r '.image // empty' <<< "${discovered_runtime}")"
+        if [[ ${policy} == recommended ]]; then
+            selected_runtime="${recommended_runtime}"
+            candidate_channel="$(jq -r 'if .game then .channel // "RELEASE" else "" end' <<< "${selected_runtime}")"
+        fi
+        loader="$(jq -r '.loader // empty' <<< "${selected_runtime}")"
+        resolved_image="$(jq -r '.image // empty' <<< "${selected_runtime}")"
         if [[ ${explicit_image_tag} == no && -n ${resolved_image} ]]; then
             target_image_tag="${resolved_image}"
             MINECRAFT_IMAGE_TAG="${target_image_tag}"

@@ -201,6 +201,10 @@ VERSION_NUMBER = r'[0-9]+(?:\.[0-9]+){0,3}(?:-(?:alpha|beta|rc)(?:[.-][0-9]+)?)?
 
 
 def numeric(value):
+    floor = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})-', value)
+    if floor:
+        parts = tuple(map(int, floor[1].split('.')))
+        return parts + (0,) * (4 - len(parts)) + (-4, 0)
     match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?(?:\+[A-Za-z0-9.-]+)?', value)
     if not match:
         raise ValueError('Unrecognized dependency version')
@@ -230,8 +234,9 @@ def accepts(rule, value, *, strict=False):
             selected = numeric(value)
             return ((not lower or selected > numeric(lower) or match[1] == '[' and selected == numeric(lower))
                     and (not upper or selected < numeric(upper) or match[4] == ']' and selected == numeric(upper)))
-        clauses = [re.fullmatch(rf'(>=|>|<=|<|=)?({VERSION_NUMBER})', part) for part in rule.split()]
-        if clauses and all(clauses):
+        clause_version = rf'(?:{VERSION_NUMBER}|[0-9]+(?:\.[0-9]+){{0,3}}-)' if platform == 'fabric' else VERSION_NUMBER
+        clauses = [re.fullmatch(rf'(>=|>|<=|<|=)?({clause_version})', part) for part in rule.split()]
+        if clauses and all(clauses) and not any(clause[2].endswith('-') and clause[1] in (None, '=') for clause in clauses):
             selected = numeric(value)
             for clause in clauses:
                 bound = numeric(clause[2])
@@ -505,17 +510,22 @@ def official_geyser_build(release, expected, target=None):
 def bedrock_protocols(data):
     # Read the codec registrations in GameProtocol.<clinit> without loading
     # publisher code. Codec classes encode their protocol number in their name.
-    name = 'org/geysermc/geyser/network/bedrock/GameProtocol'
+    names = (
+        'org/geysermc/geyser/network/bedrock/GameProtocol',
+        'org/geysermc/geyser/network/GameProtocol',
+    )
+    by_file = {name + '.class': name for name in names}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        entries = [entry for entry in archive.infolist() if entry.filename == name + '.class']
+        entries = [entry for entry in archive.infolist() if entry.filename in by_file]
         if not entries:
             raise VerificationError('Geyser protocol class absent')
         if len(entries) != 1:
             raise VerificationError('duplicate Geyser protocol class')
         if entries[0].file_size > 65536:
             raise VerificationError('oversized Geyser protocol class')
+        matched = by_file[entries[0].filename]
         try:
-            return registered_protocols(io.BytesIO(archive.read(entries[0])), name.encode())
+            return registered_protocols(io.BytesIO(archive.read(entries[0])), matched.encode())
         except (IndexError, KeyError, TypeError, ValueError, struct.error, zipfile.BadZipFile) as error:
             raise VerificationError('unparseable Geyser protocol class') from error
 
@@ -611,7 +621,10 @@ def registered_protocols(stream, name):
                 codec = int(match[2]), signature
             if op == 0xb8 and (codec or (owner == name and member == b'register')):
                 if (not codec or owner != name or member != b'register'
-                        or signature != b'(' + codec[1] + b'[Ljava/lang/String;)V'):
+                        or signature not in (
+                            b'(' + codec[1] + b'[Ljava/lang/String;)V',
+                            b'(' + codec[1] + b')V',
+                        )):
                     raise VerificationError('unknown Geyser registration')
                 protocols.add(codec[0])
                 codec = None
@@ -747,14 +760,14 @@ def prepare_candidate():
     if os.listdir(staging):
         raise VerificationError('candidate staging is not empty')
     reserved_components = 2 + (2 if platform == 'fabric' else 1)
-    component_end = min(request_end, time.monotonic() + 30)
+    component_end = min(request_end, time.monotonic() + 45)
     available = jars_left
     jars_left = min(available, reserved_components + 2)
     initial = jars_left
     try:
         prepare_geyser()
         mode = 'native'
-    except (Unsupported, IncompleteSearch):
+    except (Unsupported, IncompleteSearch, TransientPublisherError):
         mode = 'proxy-candidate'
     finally:
         jars_left += available - initial
