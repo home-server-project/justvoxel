@@ -18,7 +18,10 @@ If the browser prevents closing, the wizard shows a message and Close tab button
 
 Setup resolves an exact stable Minecraft release. Spigot derives its JDK image
 from that release: java21-jdk for 1.20.5–1.21.11 and java25-jdk for 26.x. Mod loaders
-resolve a stable exact loader/build from their publisher metadata and verify the
+resolve a stable exact loader/build from their publisher metadata for
+Recommended, while Latest and Specific on Fabric and NeoForge fall back to
+verified prerelease (`beta`/`alpha`) loaders when no stable loader exists yet
+for that Minecraft release (labeled `Beta`/`Alpha`). JustVoxel verifies the
 exact game/loader pair using the existing upstream artifact verifier. The draft
 carries these pins through Review/Create. No manual loader control is needed.
 New server types use a pinned runtime; this does not enable ongoing game updates.
@@ -45,15 +48,21 @@ Advanced Setup makes Cross-play available for a valid Java selection on software
 with a managed Cross-play path. Enabling it checks the selected release against
 the current published Geyser Java target. Paper, Purpur, Pufferfish, Leaf, and
 Spigot can use the current target directly. Older releases can use managed
-ViaVersion when Modrinth lists a usable Paper-compatible ViaVersion release
-covering both the selected Minecraft version and the current Geyser target.
+ViaVersion when Modrinth lists a usable Paper-compatible ViaVersion build
+covering both the selected Minecraft version and the current Geyser target,
+preferring `release` builds and falling back to listed `beta` builds
+(`MODRINTH_ALLOWED_VERSION_TYPE=beta` in the runtime environment; `alpha` builds
+are not accepted).
 
 Minecraft Update → Version and Server Migration → Switch use the same
 compatibility check. Recommended follows the server software's release
 recommendation. Version checks an imported server's configured Specific
 version, and Switch checks the target software at the exact installed version.
-Version uses Setup's verified release for both Recommended and Latest on
-Fabric, Forge, NeoForge, and Quilt. For Spigot, Version saves the release
+Version uses the newest stable loader release for Recommended on Fabric and
+NeoForge, while Latest (and Specific) can also select a newer Minecraft release
+that currently only has a verified prerelease (`beta`/`alpha`) loader. Forge,
+Quilt, Spigot, and Pufferfish share Setup's verified release for both
+Recommended and Latest. For Spigot, Version saves the release
 preference separately and maintains components for the exact installed game
 version. It does not apply Spigot game-version changes. The individual status
 fields can still show verified game or component information when the overall
