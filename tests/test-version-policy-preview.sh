@@ -309,16 +309,27 @@ curl() {
                 wrong_schema) printf '{"game_versions":[]}'; return ;;
             esac
             jq -cn --arg older "${OLDER}" --arg target "${TARGET}" --arg mode "${VIA_MODE-no_match}" '
-                [{project_id:"P1OZGk5p",game_versions:[$older,$target],loaders:["paper"],
-                  version_type:"release",status:"listed",files:[{primary:true,filename:"ViaVersion.jar",size:1234,
-                  url:"https://cdn.modrinth.com/data/P1OZGk5p/versions/fixture/ViaVersion.jar"}]}]
-                | if $mode == "no_match" then .[0].game_versions = [$target]
-                  elif $mode == "stale" then .[0].game_versions = [$older]
-                  elif $mode == "wrong_platform" then .[0].loaders = ["fabric"]
-                  elif $mode == "unlisted" then .[0].status = "unlisted"
-                  elif $mode == "no_jar" then .[0].files = []
-                  elif $mode == "wrong_project" then .[0].project_id = "other"
-                  else . end'
+                def entry($id; $vtype; $date; $sha; $games):
+                    {project_id:"P1OZGk5p",id:$id,date_published:$date,dependencies:[],game_versions:$games,loaders:["paper"],
+                     version_type:$vtype,status:"listed",files:[{primary:true,filename:"ViaVersion.jar",size:1234,
+                     hashes:{sha512:$sha},
+                     url:("https://cdn.modrinth.com/data/P1OZGk5p/versions/" + $id + "/ViaVersion.jar")}]};
+                if $mode == "beta_match" then [entry("beta0001"; "beta"; "2026-12-25T09:00:00Z"; ("b" * 128); [$older,$target])]
+                elif $mode == "alpha_only" then [entry("alph0001"; "alpha"; "2026-12-25T09:00:00Z"; ("a" * 128); [$older,$target])]
+                elif $mode == "release_and_beta" then [
+                    entry("beta0002"; "beta"; "2026-12-25T10:00:00Z"; ("b" * 128); [$older,$target]),
+                    entry("rels0001"; "release"; "2026-12-16T10:00:00Z"; ("d" * 128); [$older,$target])
+                ]
+                else
+                    [entry("fixture1"; "release"; "2026-12-16T10:00:00Z"; ("c" * 128); [$older,$target])]
+                    | if $mode == "no_match" then .[0].game_versions = [$target]
+                      elif $mode == "stale" then .[0].game_versions = [$older]
+                      elif $mode == "wrong_platform" then .[0].loaders = ["fabric"]
+                      elif $mode == "unlisted" then .[0].status = "unlisted"
+                      elif $mode == "no_jar" then .[0].files = []
+                      elif $mode == "wrong_project" then .[0].project_id = "other"
+                      else . end
+                end'
             ;;
         *) echo 'Unexpected network request in preview fixture' >&2; return 1 ;;
     esac
@@ -355,11 +366,17 @@ for series in 47 58; do
             .managed_crossplay_available and (.crossplay_compatible | not) and .crossplay_supported_version == $target' <<< "${preview}" >/dev/null
     done
 
-    for via_mode in no_match offline invalid_json wrong_schema wrong_platform stale unlisted no_jar wrong_project; do
+    for via_mode in no_match alpha_only offline invalid_json wrong_schema wrong_platform stale unlisted no_jar wrong_project; do
         preview="$(TARGET_EXISTS=no VIA_MODE="${via_mode}" bash "${fixture_dir}/status" --server-type paper recommended '' yes)"
         jq -e --arg older "${OLDER}" '.selected_candidate == $older and .crossplay_enabled and
             (.crossplay_compatible | not) and .crossplay_supported_version == ""' <<< "${preview}" >/dev/null
     done
+    preview="$(VIA_MODE=beta_match bash "${fixture_dir}/status" --server-type paper recommended '' yes)"
+    jq -e --arg older "${OLDER}" '.selected_candidate == $older and .crossplay_enabled and .crossplay_compatible' <<< "${preview}" >/dev/null
+    artifact_json="$(VIA_MODE=release_and_beta bash -c 'source "$1"; jv_crossplay_viaversion_supports "$2" "$3" artifact' _ "${fixture_dir}/common.sh" "${OLDER}" "${TARGET}")"
+    jq -e '.url | endswith("/versions/rels0001/ViaVersion.jar")' <<< "${artifact_json}" >/dev/null
+    artifact_json="$(VIA_MODE=beta_match bash -c 'source "$1"; jv_crossplay_viaversion_supports "$2" "$3" artifact' _ "${fixture_dir}/common.sh" "${OLDER}" "${TARGET}")"
+    jq -e '.url | endswith("/versions/beta0001/ViaVersion.jar")' <<< "${artifact_json}" >/dev/null
     preview="$(VIA_MODE=match bash "${fixture_dir}/status" --server-type paper latest '' yes)"
     jq -e --arg newer "${NEWER}" --arg older "${OLDER}" '.selected_candidate == $newer and (.crossplay_compatible | not)
         and .crossplay_supported_version == $older' <<< "${preview}" >/dev/null
@@ -371,6 +388,10 @@ for series in 47 58; do
     jq -e --arg newer "${NEWER}" '.selected_candidate == $newer and .candidate_channel == "TESTING"' <<< "${preview}" >/dev/null
     preview="$(bash "${fixture_dir}/status" --server-type pufferfish latest '' no)"
     jq -e --arg older "${OLDER}" '.selected_candidate == $older and .pufferfish_build == 31' <<< "${preview}" >/dev/null
+    for software in spigot pufferfish fabric neoforge forge quilt; do
+        preview="$(bash "${fixture_dir}/status" --server-type "${software}" latest '' no)"
+        jq -e --arg older "${OLDER}" '.selected_candidate == $older and .server_supported' <<< "${preview}" >/dev/null
+    done
 
     for software in fabric neoforge; do
         case "${software}" in fabric) loader=0.55.6 ;; neoforge) loader="${TARGET}.12" ;; esac
@@ -435,3 +456,22 @@ result="$(VIA_MODE=invalid_json bash "${fixture_dir}/status" matrix-crossplay pa
 jq -e '(.compatible | not) and .reason == "viaversion_response_invalid"' <<< "${result}" >/dev/null
 result="$(FAILED_ARTIFACT=floodgate bash "${fixture_dir}/status" matrix-crossplay purpur "${TARGET}" '')"
 jq -e '(.compatible | not) and .reason == "floodgate_artifact_unverified"' <<< "${result}" >/dev/null
+
+# Verify Setup preview keeps Recommended stable-only while Latest resolves a
+# newer beta-only NeoForge loader without cache collisions in setup-versions.
+cat >> "${fixture_dir}/common.sh" <<'STUB'
+resolve_setup_java_runtime() {
+    if [[ $1 == neoforge && $2 == recommended && ${JV_ALLOW_PRERELEASE_LOADER:-0} == 1 ]]; then
+        jq -cn '{game:"26.4.1",loader:"26.4.1.5-beta",image:"java25",channel:"BETA"}'
+    elif [[ $1 == neoforge && $2 == recommended ]]; then
+        jq -cn '{game:"26.3",loader:"26.3.0.119",image:"java25"}'
+    else
+        return 1
+    fi
+}
+STUB
+rm -rf "${fixture_dir}/setup-versions"
+neo_rec="$(bash "${fixture_dir}/status" --server-type neoforge recommended '' no)"
+neo_lat="$(bash "${fixture_dir}/status" --server-type neoforge latest '' no)"
+jq -e '.selected_candidate == "26.3" and .loader_version == "26.3.0.119" and .candidate_channel == "RELEASE"' <<< "${neo_rec}" >/dev/null
+jq -e '.selected_candidate == "26.4.1" and .loader_version == "26.4.1.5-beta" and .candidate_channel == "BETA"' <<< "${neo_lat}" >/dev/null

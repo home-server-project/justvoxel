@@ -60,7 +60,7 @@ for software in paper purpur vanilla; do
     server_version_available 1.21.8
     if server_version_available 9.99; then echo 'Unknown release accepted' >&2; exit 1; fi
     if [[ ${software} == vanilla ]]; then
-        if grep -Eq 'PAPER_CHANNEL|MODRINTH_PROJECTS|PLUGINS=' "${JV_MC_ENV}"; then exit 1; fi
+        if grep -Eq 'PAPER_CHANNEL|MODRINTH_PROJECTS|MODRINTH_ALLOWED_VERSION_TYPE|PLUGINS=' "${JV_MC_ENV}"; then exit 1; fi
         if grep -Eq 'managed-crossplay-start|19132/udp' "${JV_QUADLET}"; then exit 1; fi
         [[ $(resolve_latest_server_version) == 1.21.8 ]]
         if server_version_available 26.3-snapshot; then echo 'Snapshot accepted' >&2; exit 1; fi
@@ -68,6 +68,7 @@ for software in paper purpur vanilla; do
         if write_main_config; then echo 'Vanilla Bedrock persisted' >&2; exit 1; fi
     else
         grep -Fxq MODRINTH_PROJECTS=paper:viaversion,paper:viabackwards "${JV_MC_ENV}"
+        grep -Fxq MODRINTH_ALLOWED_VERSION_TYPE=beta "${JV_MC_ENV}"
         grep -Fq managed-crossplay-start "${JV_QUADLET}"
         BEDROCK_ENABLED=yes
         write_main_config
