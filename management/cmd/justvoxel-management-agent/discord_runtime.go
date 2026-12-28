@@ -83,7 +83,7 @@ func newDiscordGateway(ctx context.Context, token string, handler gateway.EventH
 		stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		return &discordGatewayConn{Conn: conn, stop: stopConn}, nil
 	}
-	return gateway.New(token, handler, gateway.WithIntents(discordGatewayIntents), gateway.WithLogger(logger), gateway.WithDialer(&dialer), gateway.WithDefaultRateLimiterConfigOpts(gateway.WithRateLimiterLogger(logger)), gateway.WithCloseHandler(func(_ gateway.Gateway, _ error, _ bool) { closed() }))
+	return gateway.New(token, handler, func(_ gateway.Gateway, _ error) { closed() }, gateway.WithIntents(discordGatewayIntents), gateway.WithLogger(logger), gateway.WithDialer(&dialer), gateway.WithDefaultRateLimiterConfigOpts(gateway.WithRateLimiterLogger(logger)))
 }
 
 type discordGatewayConn struct {
