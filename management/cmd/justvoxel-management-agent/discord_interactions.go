@@ -156,7 +156,7 @@ func discordFailure() discordPanel {
 func discordComponentID(v discordState, op, id string) string {
 	return "jv:" + strconv.FormatInt(v.Generation, 10) + ":" + op + ":" + id
 }
-func discordButton(v discordState, label, op, id string) discord.InteractiveComponent {
+func discordButton(v discordState, label, op, id string) discord.ActionRowSubComponent {
 	return discord.NewSecondaryButton(label, discordComponentID(v, op, id))
 }
 func discordConfirmation(rt *discordRuntime, a discordPendingAction, name string) discordPanel {

@@ -3,7 +3,7 @@ module github.com/home-server-project/justvoxel/management
 go 1.26.0
 
 require (
-	github.com/disgoorg/disgo v0.20.0
+	github.com/disgoorg/disgo v0.21.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/msteinert/pam/v2 v2.1.0

@@ -178,7 +178,7 @@ func discordAdvancedButtons(v discordState, id string, items ...[2]string) []dis
 	rows := []discord.LayoutComponent{}
 	for len(items) > 0 {
 		n := min(5, len(items))
-		buttons := []discord.InteractiveComponent{}
+		buttons := []discord.ActionRowSubComponent{}
 		for _, item := range items[:n] {
 			buttons = append(buttons, discordButton(v, item[0], "adv_"+item[1], id))
 		}
@@ -198,7 +198,7 @@ func discordAdvancedConfirm(rt *discordRuntime, a discordPendingAction, text str
 	prefix := fmt.Sprintf("jv:%d:", a.Generation)
 	return discordPanel{text: text, components: []discord.LayoutComponent{discord.NewActionRow(discord.NewDangerButton("Confirm", prefix+"adv_confirm:"+nonce), discord.NewSecondaryButton("Cancel", prefix+"adv_cancel:"+nonce))}}
 }
-func discordAdvancedReviewChoice(rt *discordRuntime, a discordPendingAction, label string) (discord.InteractiveComponent, bool) {
+func discordAdvancedReviewChoice(rt *discordRuntime, a discordPendingAction, label string) (discord.ActionRowSubComponent, bool) {
 	a.ReviewOnly = true
 	nonce, ok := discordNewAction(rt, a, time.Now())
 	if !ok {
@@ -463,7 +463,7 @@ func (s *server) discordAdvancedLocked(ctx context.Context, rt *discordRuntime, 
 			}
 			if status.Staged != nil && status.RebootRequired && operationFingerprintPattern.MatchString(status.Staged.Digest) {
 				for _, seconds := range []int{60, 10} {
-					buttons := []discord.InteractiveComponent{}
+					buttons := []discord.ActionRowSubComponent{}
 					for _, backup := range []bool{true, false} {
 						a := action
 						a.Operation = "update_reboot"
